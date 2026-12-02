@@ -2,23 +2,43 @@
 
 agent-guard is a security control: it stands between a coding agent and the shortcuts the agent may take. A way to get around it is a vulnerability, even when no secret is exposed.
 
-## In scope
+## Reporting a vulnerability
 
-- **Bypasses:** an edit, command or claim that a documented rule should refuse but doesn't, because of how the guard parses or scopes it. This is different from a pattern no rule covers yet; for those, open a "Missed shortcut" issue.
-- **Tampering:** a way for an agent to disable, redirect or weaken the hooks, the policy or the rule packs.
-- **Sandbox escapes:** a way out of the sandbox in guarded builds, or a way to make the broker accept a change whose behaviour wasn't proven.
-- **Leaks:** secrets or file contents leaking into the event log. The log is meant to hold rule ids, paths, line numbers and hashes only.
-- **Installer flaws:** anything in the installer that leaves a host less safe than before, or that can't be undone.
-
-## Reporting
-
-Please report privately through **GitHub's private vulnerability reporting**: on this repository, open the Security tab and choose "Report a vulnerability". Include:
+**Please don't open a public issue, discussion or pull request for a vulnerability.** Report it privately through **GitHub's private vulnerability reporting**: on this repository, open the Security tab and choose ["Report a vulnerability"](https://github.com/RavenRepo/agent-guard/security/advisories/new). Include:
 
 - the version (`agent-guard version`), the client and its version;
 - the smallest event JSON or command that reproduces it;
 - what you expected, and what happened.
 
-We aim to acknowledge a report within 3 working days. We agree a fix and disclosure date with you, and credit you in the advisory unless you prefer otherwise.
+**What happens next:**
+
+| Step | Target |
+|---|---|
+| We acknowledge the report | 3 working days |
+| We confirm or decline it, with our reasoning | 10 working days |
+| A fix is released | 90 days, sooner for a bypass that is easy to use |
+
+We agree the disclosure date with you, publish a GitHub security advisory (with a CVE where one applies), and credit you unless you prefer otherwise. If a fix needs longer, we tell you why and agree a new date.
+
+## In scope
+
+- **Bypasses:** an edit, command or claim that a documented rule should refuse but doesn't, because of how the guard parses or scopes it. A pattern no rule covers yet is different: open a "Missed shortcut" issue for those.
+- **Tampering:** a way for an agent to disable, redirect or weaken the hooks, the policy or the rule packs.
+- **Sandbox escapes:** a way out of the sandbox in guarded builds, or a way to make the broker accept a change whose behaviour wasn't proven.
+- **Leaks:** secrets or file contents leaking into the event log. The log is meant to hold rule ids, paths, line numbers and hashes only.
+- **Installer flaws:** anything in the installer that leaves a host less safe than before, or that can't be undone.
+- **Supply chain:** a way to make this repository's workflows run untrusted code with write access, or to publish a release whose files don't match its tagged source.
+- **Instructions aimed at agents:** text in this repository (rule packs, docs, examples, fixtures) that tells an AI agent reading it to weaken a guard, or hides content from human reviewers.
+
+## Out of scope
+
+- Shortcuts no rule covers yet (open a "Missed shortcut" issue), and false positives (open a "False positive" issue).
+- Attacks that need the operator's account or root on the host. agent-guard treats the agent as untrusted; the operator who installs and configures it is trusted.
+- Scanner output without a demonstrated impact, missing best-practice headers on the project website, and denial of service against GitHub.
+
+## Safe harbour
+
+We won't pursue or support legal action against research done in good faith under this policy: you test against your own installation, avoid other people's data and systems, and give us reasonable time to fix before disclosing. If you're unsure whether something is in scope, ask through a private report first.
 
 ## Supported versions
 
@@ -28,3 +48,38 @@ Until 1.0, only the latest minor release receives security fixes.
 |---|---|
 | 0.3.x | Yes |
 | < 0.3 | No |
+
+## Verifying what you install
+
+agent-guard runs inside every agent session, and its installer runs as root, so check what you install:
+
+- **Install a release, not `main`:** `pipx install git+https://github.com/RavenRepo/agent-guard.git@v0.3.0`, or `git clone --branch v0.3.0`. Release tags can't be moved or deleted, and no branch can be created with a `v` name that would shadow one. Installing from git builds the package on your machine, which fetches the current `setuptools` from PyPI.
+- **Better, from the release after 0.3.0 on: install the verified wheel.** The release workflow builds the wheel, the sdist and a `SHA256SUMS` file from the tag (only for a commit already on `main`) and signs their build provenance. Check that a file came from that workflow and that tag, then install it:
+
+  ```sh
+  v=<version>
+  gh attestation verify "agent_guard-$v-py3-none-any.whl" --repo RavenRepo/agent-guard \
+    --signer-workflow RavenRepo/agent-guard/.github/workflows/release.yml \
+    --source-ref "refs/tags/v$v" --deny-self-hosted-runners
+  pipx install "./agent_guard-$v-py3-none-any.whl"
+  ```
+
+  `SHA256SUMS` is attested the same way. Verify it first, then `sha256sum -c --ignore-missing SHA256SUMS` checks whichever files you downloaded.
+
+## How the project protects itself
+
+- **Accounts:** the maintainer account uses two-factor authentication.
+- **The `main` branch:** changes arrive only by pull request, after CI passes, with linear history. Force pushes and deletion are blocked, and the rules apply to administrators too.
+- **Release tags** (`v*`) can't be moved or deleted, only a maintainer can create one, and no branch may take a `v` name.
+- **Releases:** the files are built by a job with a read-only token, from a tagged commit that must already be on `main`. A separate job, which runs no project code, signs their provenance and attaches them.
+- **Workflows:**
+  - only GitHub-owned actions are allowed, each pinned to a full commit SHA (enforced by a repository setting);
+  - every job gets the least `GITHUB_TOKEN` permission it needs, and checkouts don't keep credentials;
+  - no workflow runs on `pull_request_target`, or passes issue or pull request text to a shell or a model;
+  - workflows from outside contributors run only after a maintainer approves them.
+- **Dependencies:** agent-guard has no runtime dependencies. CI and releases install their build tools only from a hash-pinned list. Dependabot proposes version updates after a 7-day cooldown, so a hijacked release is usually caught and pulled first; security updates are not delayed.
+- **Scanning:**
+  - secret scanning with push protection;
+  - CodeQL code scanning on every pull request;
+  - a test that rejects hidden text in every tracked file and file name: bidirectional controls, invisible fillers, zero-width, control and tag characters, stacked variation selectors, and non-ASCII Python identifiers.
+- **Review:** with one maintainer, GitHub can't require a second approval. The maintainer reads and merges every pull request by hand, and nothing merges automatically.
