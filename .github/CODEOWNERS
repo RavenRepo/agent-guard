@@ -1,5 +1,7 @@
-# Every change is reviewed by a maintainer. Rules and the policy engine get the closest look.
+# Every change is reviewed by a maintainer. Rules, the policy engine, the installer and the build pipeline get the closest look.
 * @RavenRepo
 /agentguard/rulepacks/ @RavenRepo
 /agentguard/rules.py @RavenRepo
 /install/ @RavenRepo
+/.github/ @RavenRepo
+/SECURITY.md @RavenRepo

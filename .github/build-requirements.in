@@ -1,0 +1,3 @@
+# Inputs for build-requirements.txt (the hash-pinned build tools used by CI and releases).
+build
+setuptools>=77
