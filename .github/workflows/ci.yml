@@ -35,10 +35,12 @@ jobs:
         # Sandbox and client tests skip on hosted runners (no bubblewrap user services, no coding clients).
         run: tests/run.sh
       - name: Package builds and installs with its rule pack
-        # Build tools come only from the hash-pinned list and only as wheels, since building one from source would fetch
-        # unpinned build dependencies; --no-isolation stops the package build fetching an unpinned setuptools.
+        # Built as the release builds: in a fresh virtual environment holding only the hash-pinned tools, installed only
+        # as wheels (building one from source would fetch unpinned build dependencies); --no-isolation stops the package
+        # build fetching an unpinned setuptools.
         run: |
-          python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r .github/build-requirements.txt
-          python -m build --no-isolation
+          python -m venv "$RUNNER_TEMP/build-env"
+          "$RUNNER_TEMP/build-env/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r .github/build-requirements.txt
+          "$RUNNER_TEMP/build-env/bin/python" -m build --no-isolation
           python -m pip install --disable-pip-version-check --no-deps dist/*.whl
           cd /tmp && AGENT_GUARD_CONFIG=/nonexistent agent-guard selftest
