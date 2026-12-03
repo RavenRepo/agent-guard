@@ -7,16 +7,22 @@ stacked variation selectors can carry instructions to an AI agent that no human 
 ASCII, so a look-alike letter from another script can't shadow a real name.
 """
 import ast
+import hashlib
 import io
+import itertools
+import os
 from pathlib import Path
 import re
 import subprocess
 import tokenize
+import unicodedata
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-IMAGE_MAGIC = {".png": (b"\x89PNG\r\n\x1a\n",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",),
-               ".gif": (b"GIF87a", b"GIF89a"), ".ico": (b"\x00\x00\x01\x00",)}
+# Reviewed binary files, by content digest: these alone skip the content scan, and any change to one must be reviewed
+# here. A file is not trusted for its suffix or header.
+BINARY_ASSETS = {"site/og.png": "a63f8b2c540a44d14c8c9abd0ab4bb7aa32d0075648ef38b79471669a7c70ab2"}
+MAX_REPORTED = 20  # per file: enough to find the problem, and a file full of them stays fast and short
 HIDDEN = re.compile(
     "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\xad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f"
     "\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0d\ufeff\uffa0\ufff0-\ufffb"
@@ -40,17 +46,17 @@ def tracked_files():
     return [(path.decode("utf-8", "surrogateescape"), meta.startswith(b"120000 ")) for meta, path in entries]
 
 
-def is_image(name, data):
-    """Only real image bytes skip the content scan, so a text file can't hide behind an image suffix."""
-    suffix = Path(name).suffix.lower()
-    if suffix == ".webp":
-        return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
-    return data.startswith(IMAGE_MAGIC.get(suffix, ()))
+def link_target(path):
+    """A symlink's stored target, read without following it. A checkout without symlinks writes it as a file."""
+    return os.readlink(path) if path.is_symlink() else path.read_bytes().decode("utf-8", "surrogateescape")
 
 
 def findings(name, text):
     found = [f"{name!r}: file name has U+{ord(m.group()[0]):04X}" for m in NAME_HIDDEN.finditer(name)]
-    found += [f"{name!r}:{text.count(chr(10), 0, m.start()) + 1}: U+{ord(m.group()[0]):04X}" for m in HIDDEN.finditer(text)]
+    line, pos = 1, 0
+    for m in itertools.islice(HIDDEN.finditer(text), MAX_REPORTED):
+        line, pos = line + text.count("\n", pos, m.start()), m.start()  # counted once, front to back
+        found.append(f"{name!r}:{line}: U+{ord(m.group()[0]):04X}")
     return found
 
 
@@ -60,21 +66,31 @@ def non_ascii_identifiers(name, text):
     names = {t.string for t in tokenize.generate_tokens(io.StringIO(text).readline) if t.type == tokenize.NAME}
     for node in ast.walk(ast.parse(text, name)):
         names.update(getattr(node, a) for a in ("id", "name", "arg", "attr") if isinstance(getattr(node, a, None), str))
-    return [f"{name}: identifier {n!r} is not ASCII" for n in sorted(names) if not n.isascii()]
+    found = [f"{name}: identifier {n!r} is not ASCII" for n in sorted(names) if not n.isascii()]
+    # Before 3.12 an f-string is a single token, so also refuse any character Python would fold into an ASCII name.
+    for c in sorted(set(text)):
+        folded = unicodedata.normalize("NFKC", c)
+        if not c.isascii() and folded.isascii() and (folded.isalnum() or folded == "_"):
+            found.append(f"{name}: {c!r} reads as {folded!r} in a Python name")
+    return found
 
 
 class HiddenText(unittest.TestCase):
     def test_tracked_files_hold_no_hidden_characters(self):
         found = []
         for name, symlink in tracked_files():
-            data = b"" if symlink else (ROOT / name).read_bytes()  # never follow a symlink; its name is still checked
-            if symlink or is_image(name, data):
+            if symlink:  # never follow it; its name and stored target are both text a reviewer reads
+                found += findings(f"{name} -> {link_target(ROOT / name)}", "")
+                continue
+            data = (ROOT / name).read_bytes()
+            if BINARY_ASSETS.get(name) == hashlib.sha256(data).hexdigest():
                 found += findings(name, "")
                 continue
             try:
                 text = data.decode("utf-8")
             except UnicodeDecodeError as e:
-                found.append(f"{name}: not UTF-8 ({e.reason} at byte {e.start})")
+                found.append(f"{name}: not UTF-8 ({e.reason} at byte {e.start}); a reviewed binary file needs its "
+                             "sha256 in BINARY_ASSETS")
                 continue
             found += findings(name, text)
             if name.endswith(".py") or name.startswith("bin/"):
@@ -90,15 +106,13 @@ class HiddenText(unittest.TestCase):
         self.assertTrue(non_ascii_identifiers("x.py", "\u0430 = 1\n"))  # Cyrillic a
         self.assertTrue(non_ascii_identifiers("x.py", chr(0xFF41) + " = 1\n"))  # full-width a, which NFKC makes ASCII
         self.assertTrue(non_ascii_identifiers("x.py", "import os as " + chr(0x430) + "\n"))  # an import alias
+        self.assertTrue(non_ascii_identifiers("x.py", "f'{" + chr(0xFF41) + "}'\n"))  # inside an f-string, on any Python
         for name in ("a\tb", "a\nb", "a\r\nb", "a" + chr(0xDC80)):
             self.assertTrue(findings(name, ""), repr(name))
 
-    def test_only_real_images_skip_the_content_scan(self):
-        self.assertTrue(is_image("logo.PNG", b"\x89PNG\r\n\x1a\nIHDR"))
-        self.assertTrue(is_image("a.webp", b"RIFF\0\0\0\0WEBPVP8 "))
-        self.assertFalse(is_image("notes.png", b"plain text"))
-        self.assertFalse(is_image("a.webp", b"RIFF\0\0\0\0WAVE"))
-        self.assertFalse(is_image("notes.txt", b"\x89PNG\r\n\x1a\n"))
+    def test_reports_stay_bounded_and_count_lines(self):
+        self.assertEqual(len(findings("x", "\x1b\n" * 100_000)), MAX_REPORTED)
+        self.assertEqual(findings("x", "a\nb\n\x1b"), ["'x':3: U+001B"])
 
 
 if __name__ == "__main__":
