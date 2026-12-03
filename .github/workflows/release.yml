@@ -38,9 +38,12 @@ jobs:
         run: |
           python -c 'import os, sys, agentguard; tag = os.environ["TAG"]; sys.exit(0 if tag == "v" + agentguard.VERSION else "tag " + tag + " does not match version " + agentguard.VERSION)'
       - name: Build with hash-pinned tools
+        # Into an emptied folder, and only the expected pair, so nothing this build didn't make gets summed and attested.
         run: |
           python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r .github/build-requirements.txt
+          rm -rf dist
           python -m build --no-isolation
+          test "$(LC_ALL=C ls dist)" = "$(printf '%s\n' "agent_guard-${TAG#v}-py3-none-any.whl" "agent_guard-${TAG#v}.tar.gz")"
           cd dist && sha256sum -- * > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -69,6 +72,18 @@ jobs:
         with:
           subject-path: dist/*
       - name: Attach to the release
+        # Safe to re-run after a partial upload: a file already attached is skipped when its digest matches, and fails
+        # the job when it doesn't. A published file is never overwritten.
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY"
+        run: |
+          attached=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.name) \(.digest)"')
+          for f in dist/*; do
+            name=${f#dist/}
+            have=$(printf '%s\n' "$attached" | awk -v n="$name" '$1 == n { print $2 }')
+            if [ -z "$have" ]; then
+              gh release upload "$TAG" "$f" --repo "$GITHUB_REPOSITORY"
+            elif [ "$have" != "sha256:$(sha256sum -- "$f" | cut -d' ' -f1)" ]; then
+              echo "::error::$name is already on the release with different content"; exit 1
+            fi
+          done
