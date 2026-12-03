@@ -70,7 +70,7 @@ agent-guard runs inside every agent session, and its installer runs as root, so 
     pipx install "./$f"
   ```
 
-  `SHA256SUMS` is attested the same way: run the same commands with `f=SHA256SUMS`, leaving out the `pipx` line. Then `sha256sum -c --ignore-missing SHA256SUMS` checks whichever files you downloaded.
+  `SHA256SUMS` is attested the same way. Run the same commands with `f=SHA256SUMS`, replacing the `pipx install` line with `sha256sum -c --ignore-missing SHA256SUMS`, so the checksums of whichever files you downloaded are checked only once their own attestation has passed.
 
 ## How the project protects itself
 
