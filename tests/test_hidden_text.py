@@ -43,6 +43,8 @@ def tracked_files():
             raise unittest.SkipTest("an sdist: no git metadata to list")
         raise AssertionError("git ls-files failed, so nothing was scanned: " + p.stderr.decode(errors="replace").strip())
     entries = [e.split(b"\t", 1) for e in p.stdout.split(b"\0") if e]
+    if not entries:  # an untracked copy inside another checkout lists nothing
+        raise AssertionError("git listed no tracked files under " + str(ROOT) + ", so nothing was scanned")
     return [(path.decode("utf-8", "surrogateescape"), meta.startswith(b"120000 ")) for meta, path in entries]
 
 
@@ -63,12 +65,16 @@ def findings(name, text):
 def non_ascii_identifiers(name, text):
     # Spellings come from the tokens: the AST holds names NFKC-normalized, so a full-width letter would arrive as ASCII.
     # The AST adds names inside f-strings, which Python tokenizes only from 3.12 on.
-    names = {t.string for t in tokenize.generate_tokens(io.StringIO(text).readline) if t.type == tokenize.NAME}
+    tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    names = {t.string for t in tokens if t.type == tokenize.NAME}
     for node in ast.walk(ast.parse(text, name)):
         names.update(getattr(node, a) for a in ("id", "name", "arg", "attr") if isinstance(getattr(node, a, None), str))
     found = [f"{name}: identifier {n!r} is not ASCII" for n in sorted(names) if not n.isascii()]
-    # Before 3.12 an f-string is a single token, so also refuse any character Python would fold into an ASCII name.
-    for c in sorted(set(text)):
+    # Before 3.12 an f-string is a single STRING token, so inside one refuse any character Python would fold into an
+    # ASCII name. From 3.12 on its names are NAME tokens above, and this finds no f-string tokens.
+    fstrings = "".join(t.string for t in tokens
+                       if t.type == tokenize.STRING and "f" in re.match("[A-Za-z]*", t.string).group().lower())
+    for c in sorted(set(fstrings)):
         folded = unicodedata.normalize("NFKC", c)
         if not c.isascii() and folded.isascii() and (folded.isalnum() or folded == "_"):
             found.append(f"{name}: {c!r} reads as {folded!r} in a Python name")
@@ -82,6 +88,9 @@ class HiddenText(unittest.TestCase):
             if symlink:  # never follow it; its name and stored target are both text a reviewer reads
                 found += findings(f"{name} -> {link_target(ROOT / name)}", "")
                 continue
+            if (ROOT / name).is_symlink():  # Git holds a file here; never follow what replaced it
+                found.append(f"{name!r}: a symlink in the working tree but a regular file in Git")
+                continue
             data = (ROOT / name).read_bytes()
             if BINARY_ASSETS.get(name) == hashlib.sha256(data).hexdigest():
                 found += findings(name, "")
@@ -94,6 +103,10 @@ class HiddenText(unittest.TestCase):
                 continue
             found += findings(name, text)
             if name.endswith(".py") or name.startswith("bin/"):
+                # Python honours a coding declaration, so a file declaring another encoding would read differently.
+                encoding = tokenize.detect_encoding(io.BytesIO(data).readline)[0]
+                if encoding not in ("utf-8", "utf-8-sig"):
+                    found.append(f"{name}: declares source encoding {encoding}; Python files must be UTF-8")
                 found += non_ascii_identifiers(name, text)
         self.assertEqual(found, [], "hidden characters; delete them, or write them as escapes in code:\n" + "\n".join(found))
 
@@ -107,6 +120,7 @@ class HiddenText(unittest.TestCase):
         self.assertTrue(non_ascii_identifiers("x.py", chr(0xFF41) + " = 1\n"))  # full-width a, which NFKC makes ASCII
         self.assertTrue(non_ascii_identifiers("x.py", "import os as " + chr(0x430) + "\n"))  # an import alias
         self.assertTrue(non_ascii_identifiers("x.py", "f'{" + chr(0xFF41) + "}'\n"))  # inside an f-string, on any Python
+        self.assertEqual(non_ascii_identifiers("x.py", 'unit = "m' + chr(0xB2) + '"  # ' + chr(0xB2) + "\n"), [])
         for name in ("a\tb", "a\nb", "a\r\nb", "a" + chr(0xDC80)):
             self.assertTrue(findings(name, ""), repr(name))
 
