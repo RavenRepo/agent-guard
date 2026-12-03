@@ -39,7 +39,7 @@ jobs:
           python -c 'import os, sys, agentguard; tag = os.environ["TAG"]; sys.exit(0 if tag == "v" + agentguard.VERSION else "tag " + tag + " does not match version " + agentguard.VERSION)'
       - name: Build with hash-pinned tools
         run: |
-          python -m pip install --disable-pip-version-check --require-hashes -r .github/build-requirements.txt
+          python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r .github/build-requirements.txt
           python -m build --no-isolation
           cd dist && sha256sum -- * > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
