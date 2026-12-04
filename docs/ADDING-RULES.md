@@ -64,7 +64,7 @@ bin/agent-guard rules check /etc/agent-guard/rules.d/no-sleep.json
 
 This validates the fields and runs the examples. A rule that doesn't refuse its own fault example, or that refuses its clean twin, is rejected.
 
-A pack you check stands in for the installed pack at the same path or, failing that, for the one installed pack with the same file name, so you can check a staged copy, such as `/tmp/no-sleep.json`, before you install it. When several installed packs have that file name, `rules check` can't tell which one the copy replaces: it reports an error, and you check the pack at its installed path instead.
+A pack you check stands in for the installed pack at the same path or, failing that, for the one installed pack with the same file name, so you can check a staged copy, such as `/tmp/no-sleep.json`, before you install it. When several installed packs have that file name, `rules check` can't tell which one the copy replaces: it reports an error, and you check the pack at its installed path instead. Every pack file that `rule_packs` names counts as installed here, even one whose rules were all skipped.
 
 ## 4. Measure it on real work
 
