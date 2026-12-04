@@ -3,7 +3,7 @@
 **Guardrails for AI coding agents.** agent-guard refuses an agent's shortcuts the moment it tries them: skipped tests, silenced type checkers, `TODO` instead of code, exit codes hidden behind `| tail`, and "all tests pass" with no passing run. It also gates completion claims on real checks, and proves behaviour for guarded builds. Its hooks work with **Claude Code** and **Codex**, and guarded builds run with Claude Code. It needs no dependencies, and runs on your machines.
 
 [![CI](https://github.com/RavenRepo/agent-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/RavenRepo/agent-guard/actions/workflows/ci.yml)
-[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](https://github.com/RavenRepo/agent-guard/blob/main/LICENSE)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 ![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)
@@ -60,7 +60,7 @@ There are 23 data-driven rules, plus 8 built-in rules; run `agent-guard rules` f
 ## Quick start
 
 ```sh
-git clone --branch v0.3.1 https://github.com/RavenRepo/agent-guard.git && cd agent-guard
+git clone --branch v0.3.2 https://github.com/RavenRepo/agent-guard.git && cd agent-guard
 tests/run.sh                                  # rule self-test plus the test suite
 bin/agent-guard rules                         # what it refuses
 echo '{"tool_name":"Bash","cwd":".","tool_input":{"command":"pnpm test || true"}}' | bin/agent-guard hook pre; echo "exit $?"
@@ -72,16 +72,16 @@ echo '{"tool_name":"Bash","cwd":".","tool_input":{"command":"pnpm test || true"}
 bin/agent-guard prove --disposable enforce
 ```
 
-**Install as a package** (Python 3.10+), from a release tag:
+**Install as a package** (Python 3.10+). On PyPI it is `ravenrepo-agent-guard`; the command it installs is `agent-guard`:
 
 ```sh
-pipx install git+https://github.com/RavenRepo/agent-guard.git@v0.3.1
+pipx install ravenrepo-agent-guard
 agent-guard selftest
 ```
 
-agent-guard isn't on PyPI: the `agent-guard` package there is a different project. Install only from this repository, by tag.
+The `agent-guard` package on PyPI is a different project. To install from this repository instead, use a release tag: `pipx install git+https://github.com/RavenRepo/agent-guard.git@v0.3.2`.
 
-agent-guard runs inside every agent session, so check what you install: see [Verifying what you install](SECURITY.md#verifying-what-you-install).
+agent-guard runs inside every agent session, so check what you install: see [Verifying what you install](https://github.com/RavenRepo/agent-guard/blob/main/SECURITY.md#verifying-what-you-install).
 
 ## Set up the hooks
 
@@ -110,7 +110,7 @@ This is the recommended setup. It is a root-owned install with system hooks (Cla
 sudo bash install/install.sh install --agent-user agent --enforce-paths /srv/work
 ```
 
-Start in `warn` mode, read the event log, then switch to `enforce`. See [docs/DEPLOY.md](docs/DEPLOY.md).
+Start in `warn` mode, read the event log, then switch to `enforce`. See [docs/DEPLOY.md](https://github.com/RavenRepo/agent-guard/blob/main/docs/DEPLOY.md).
 
 ### CI
 
@@ -121,7 +121,7 @@ Add the runner scan to your full check, so a shortcut that slipped past the hook
   with:
     fetch-depth: 0
     persist-credentials: false
-- run: pipx run --spec git+https://github.com/RavenRepo/agent-guard.git@v0.3.1 agent-guard scan origin/main
+- run: pipx run --spec ravenrepo-agent-guard==0.3.2 agent-guard scan origin/main
 ```
 
 ## Grow the rules
@@ -133,16 +133,16 @@ A rule is data: a pattern, plus examples of the shortcut and of the honest code 
 3. Run `agent-guard replay` to measure it against recorded sessions.
 4. Ship it in `warn` mode, and promote it to blocking.
 
-See [docs/ADDING-RULES.md](docs/ADDING-RULES.md).
+See [docs/ADDING-RULES.md](https://github.com/RavenRepo/agent-guard/blob/main/docs/ADDING-RULES.md).
 
 ## Documentation
 
 | Guide | Covers |
 |---|---|
-| [docs/DEPLOY.md](docs/DEPLOY.md) | Install, activation proof, configuration, rollout from warn to enforce, completion verdicts, undo |
-| [docs/ADDING-RULES.md](docs/ADDING-RULES.md) | Rule format, self-test, replay, exceptions |
-| [docs/CONTRACTS.md](docs/CONTRACTS.md) | Guarded-build contracts, the sandbox, landing checks |
-| [CHANGELOG.md](CHANGELOG.md) | Release history |
+| [docs/DEPLOY.md](https://github.com/RavenRepo/agent-guard/blob/main/docs/DEPLOY.md) | Install, activation proof, configuration, rollout from warn to enforce, completion verdicts, undo |
+| [docs/ADDING-RULES.md](https://github.com/RavenRepo/agent-guard/blob/main/docs/ADDING-RULES.md) | Rule format, self-test, replay, exceptions |
+| [docs/CONTRACTS.md](https://github.com/RavenRepo/agent-guard/blob/main/docs/CONTRACTS.md) | Guarded-build contracts, the sandbox, landing checks |
+| [CHANGELOG.md](https://github.com/RavenRepo/agent-guard/blob/main/CHANGELOG.md) | Release history |
 
 ## FAQ
 
@@ -183,8 +183,8 @@ If it keeps your agents honest, please consider [sponsoring on GitHub](https://g
 
 ## Contributing and security
 
-Contributions are welcome. False positives and shortcuts no rule catches help most. See [CONTRIBUTING.md](CONTRIBUTING.md). To report a way around the guard, follow [SECURITY.md](SECURITY.md).
+Contributions are welcome. False positives and shortcuts no rule catches help most. See [CONTRIBUTING.md](https://github.com/RavenRepo/agent-guard/blob/main/CONTRIBUTING.md). To report a way around the guard, follow [SECURITY.md](https://github.com/RavenRepo/agent-guard/blob/main/SECURITY.md).
 
 ## License
 
-[Apache License 2.0](LICENSE)
+[Apache License 2.0](https://github.com/RavenRepo/agent-guard/blob/main/LICENSE)

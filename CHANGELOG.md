@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-04
+
+### Added
+- **On PyPI as `ravenrepo-agent-guard`.** `pipx install ravenrepo-agent-guard` installs the `agent-guard` command; the `agent-guard` package on PyPI is a different project. The release workflow uploads the same wheel and sdist it attaches to the GitHub release, through PyPI Trusted Publishing (no stored token) with PEP 740 attestations, after a maintainer approves the `pypi` environment.
+
+### Changed
+- **The distribution is named `ravenrepo-agent-guard`,** so the release files are `ravenrepo_agent_guard-<version>-…`. The command, the `agentguard` module and the configuration are unchanged.
+- **README links are absolute,** so they also work on the PyPI project page.
+
 ## [0.3.1] - 2026-12-04
 
 ### Added
@@ -126,6 +135,7 @@ The first internal version. It combines two prototypes built on 2026-11-26: one 
 - **`agent-guard replay`** measures a rule against recorded sessions before enforcing it.
 - **A system install** with root-owned files, managed Claude settings, warn mode by default, a planted-fault proof and undo.
 
-[Unreleased]: https://github.com/RavenRepo/agent-guard/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/RavenRepo/agent-guard/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/RavenRepo/agent-guard/releases/tag/v0.3.2
 [0.3.1]: https://github.com/RavenRepo/agent-guard/releases/tag/v0.3.1
 [0.3.0]: https://github.com/RavenRepo/agent-guard/releases/tag/v0.3.0
