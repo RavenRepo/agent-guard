@@ -357,6 +357,15 @@ class Packaging(unittest.TestCase):
                     self.assertEqual((p.returncode, sorted(os.listdir(dist))), (0, pair), p.stderr)
                 else:
                     self.assertNotEqual(p.returncode, 0, f"would upload {files} with sums for {summed}")
+        # Both names listed, but the wheel's line is not a checksum.
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp, "dist")
+            dist.mkdir()
+            for name in pair:
+                (dist / name).write_text(name)
+            (dist / "SHA256SUMS").write_text(f"zz  {pair[0]}\n{hashlib.sha256(pair[1].encode()).hexdigest()}  {pair[1]}\n")
+            p = subprocess.run(["bash", "-e", "-c", script], cwd=tmp, env=clean_env(TAG="v1.2.3"), capture_output=True, text=True)
+            self.assertNotEqual(p.returncode, 0, "uploaded with a malformed checksum line")
 
 
 if __name__ == "__main__":
