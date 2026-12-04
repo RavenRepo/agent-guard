@@ -68,8 +68,8 @@ Other commands, such as `scan` and `verdicts`, start at step 2. An invalid setti
 | `allow` | `[]` | Exceptions: `{"rule", "path", "until", "reason", "approved_by"}`, all required. `path` is a glob, and `until` is a date written `YYYY-MM-DD`; the entry stops applying after that day. `"rule": "*"` covers every rule except `guard-tamper`. |
 | `guard_paths` | `[]` | More files and directories agents may not change, on top of the built-in guard files. The hooks check them; `scan` doesn't. |
 | `rule_packs` | `["/etc/agent-guard/rules.d"]` | Extra rule packs: files, or directories of `*.json` files. They can only add rules. |
-| `log` | `~/.local/state/agent-guard/events.jsonl` | The event log |
-| `state_dir` | `~/.local/state/agent-guard` | Where the Stop hook keeps verdicts and refusal counters |
+| `log` | `~/.local/state/agent-guard/events.jsonl` | The event log. The hooks refuse agent edits and commands that name it. |
+| `state_dir` | `~/.local/state/agent-guard` | Where the Stop hook keeps verdicts and refusal counters. Give it a folder of its own: the hooks refuse agent edits and commands that name anything in it. |
 | `stop_blocks` | `2` | How many times the Stop hook refuses one unbacked claim per session before it records an unresolved verdict |
 | `check_wrappers` | `[]` | Programs that run another check, such as a lock or queue script. The command they wrap decides what kind of check it is. |
 
@@ -102,3 +102,4 @@ The Stop hook judges the final reply against what the transcript shows actually 
 - **Subagents** (Claude Code's SubagentStop): a subagent's final reply is judged against its own transcript (`agent_transcript_path`), with its own refusal count and its own verdict.
   - `agent-guard verdicts --session <id>` lists the subagent's verdict, with an `agent` field. Only a later clean stop of the same subagent resolves it; the main session's stops don't.
   - An event without `agent_transcript_path` or `agent_id` (an older client) is let through and logged as `subagent-not-judged`, because the main transcript doesn't show what the subagent ran.
+- **Where verdicts live:** the verdicts, the refusal counters and the event log are written as the agent's user, in `state_dir` and `log`. The hooks refuse edits and commands that name them. They are still not a tamper-proof record: an agent with that user's rights could remove them indirectly, for example by removing a folder that holds them. The tamper boundary is the root-owned part of the team install: the package, the policy, the rule packs and the registrations.

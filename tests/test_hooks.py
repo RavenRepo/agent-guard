@@ -357,6 +357,22 @@ class StopClaims(Base):
         self.assertEqual([(r["kind"], r["agent"]) for r in lines], [("subagent-not-judged", "ag-1")])
         self.assertNotIn("tests pass", json.dumps(lines))
 
+    def test_an_agent_cannot_remove_its_verdict_or_the_log(self):
+        state, log = os.path.join(TMP, "state-guarded"), os.path.join(TMP, "logs-guarded", "events.jsonl")
+        env = config(state_dir=state, log=log, stop_blocks=1)
+        claim = [self.call("1", "Edit"), self.result("1"), self.say("All tests pass.")]
+        self.refused(self.stop(claim, session="s-g", env=env), "unbacked-claim")
+        self.assertEqual(self.stop(claim, active=True, session="s-g", env=env)[0], 0)  # the hook still writes its verdict
+        verdict = os.path.join(state, "verdicts", "s-g.json")
+        self.assertTrue(os.path.isfile(verdict))
+        self.refused(bash(f"rm -f {verdict}", env), "guard-tamper")
+        self.refused(bash(f"rm -rf {state}/verdicts", env), "guard-tamper")
+        self.refused(bash(f"echo x > {log}", env), "guard-tamper")
+        self.refused(run("pre", {"tool_name": "Write", "cwd": REPO, "tool_input": {"file_path": verdict, "content": "{}"}}, env), "guard-tamper")
+        self.passed(bash(f"cat {verdict} {log}", env))
+        with open(log) as fh:
+            self.assertIn("stop-persisted", fh.read())
+
     def test_an_invalid_state_dir_or_log_falls_back_to_the_default(self):
         # Not a path: the default under HOME is used, instead of every stop failing open.
         home = os.path.join(TMP, "home-defaults")
