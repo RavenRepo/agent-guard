@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Allow entries expire on Python 3.11+ too.** `until` must be written `YYYY-MM-DD`, and it is compared as a date. Python 3.11 and later also accept dates such as `20260101` and `2026-W01-1`, which, compared as text, never expired.
 
 ### Security
+- **The event log holds hashes, not claim text.** The `stop-persisted` line, written when an unbacked claim reaches the refusal limit, logged up to 200 characters of each finding's text. It now logs a hash, like every other line. The docs now also name the host, session id, working directory and tool that each line carries.
 - **Release provenance.** A release workflow builds the wheel and sdist from the published tag (refusing a commit that isn't on `main`) in a job with a read-only token. A second job signs build provenance for them (GitHub artifact attestations) and attaches them with a `SHA256SUMS` file.
 - **Hash-pinned build tools.** CI and releases install `build` and `setuptools` only from `.github/build-requirements.txt`, and build without isolation, so their builds fetch nothing unpinned.
 - **Least-privilege workflows.** Write permissions are granted per job, and checkouts no longer keep credentials.

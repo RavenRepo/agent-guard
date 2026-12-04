@@ -214,7 +214,8 @@ def stop(event: dict, cfg: dict, rules: list[R.Rule]) -> int:
                "mode": cfg.get("mode"), "findings": [{"rule": f.rule, "text": f.text[:200]} for f in findings]}
     if verdict_path:
         _write_json(verdict_path, verdict)
-    log_event(cfg, {"ts": now(), "kind": "stop-persisted", **{k: verdict[k] for k in ("session", "cwd", "host", "findings")}})
+    log_event(cfg, {"ts": now(), "kind": "stop-persisted", **{k: verdict[k] for k in ("session", "cwd", "host")},
+                    "findings": [{"rule": f.rule, "sha": hashlib.sha256(f.text.encode()).hexdigest()[:12]} for f in findings]})
     print(json.dumps({"systemMessage": "agent-guard: the final reply claims success that no passing check backs ("
                       + "; ".join(f.text[:120] for f in findings) + "). Recorded as unresolved; don't treat this work as complete."}))
     return 0
