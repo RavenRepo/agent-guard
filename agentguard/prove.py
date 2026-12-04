@@ -265,6 +265,8 @@ def run(installed: bool, mode: str, clients: list[str], probe_parent: str | None
                 results.append((prove_claude if client == "claude" else prove_codex)(probe, cfg, disposable))
         finally:
             shutil.rmtree(probe, ignore_errors=True)
-    ok = all(r["status"] == "ok" or (allow_missing and r["status"] == "missing") for r in results)
+    # --allow-missing skips an absent client, but at least one client must be proved.
+    ok = (any(r["status"] == "ok" for r in results)
+          and all(r["status"] == "ok" or (allow_missing and r["status"] == "missing") for r in results))
     print(json.dumps({"mode": cfg.get("mode"), "installed": installed, "results": results, "passed": ok}, indent=1))
     return 0 if ok else 1

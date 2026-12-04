@@ -222,7 +222,7 @@ def main(argv=None) -> int:
     where.add_argument("--disposable", choices=["warn", "enforce"], help="register for this run only, with a throwaway policy")
     pv.add_argument("--client", action="append", choices=["claude", "codex"])
     pv.add_argument("--probe-parent", help="where to create the probe repository (default: the first enforce path)")
-    pv.add_argument("--allow-missing", action="store_true", help="pass when a client is not installed")
+    pv.add_argument("--allow-missing", action="store_true", help="skip a client that is not installed; at least one client must still be proved")
     sub.add_parser("version")
     args = p.parse_args(argv)
     if args.cmd == "hook":

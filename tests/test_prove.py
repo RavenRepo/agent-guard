@@ -50,5 +50,19 @@ class Prove(unittest.TestCase):
             self.assertTrue(all(r["status"] == "failed" for r in out["results"]), out)
 
 
+class NoClient(unittest.TestCase):
+    def test_allow_missing_still_needs_one_proved_client(self):
+        # A PATH that holds only git: neither client is found, so nothing was proved.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "git").symlink_to(shutil.which("git"))
+            env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
+            env["PATH"] = tmp
+            p = subprocess.run([sys.executable, str(BIN), "prove", "--disposable", "warn", "--allow-missing", "--probe-parent", tmp],
+                               capture_output=True, text=True, env=env, timeout=60)
+        out = json.loads(p.stdout)
+        self.assertEqual([r["status"] for r in out["results"]], ["missing", "missing"])
+        self.assertEqual((p.returncode, out["passed"]), (1, False), out)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
