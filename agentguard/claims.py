@@ -159,7 +159,8 @@ def _function_command(raw: str, name: str) -> str:
 def evidence_state(events: list[tuple[str, dict]], kinds: set[str]) -> tuple[int, int, int]:
     """Indexes of the last product edit, and of the last passing and failing run of a check of one of these kinds.
     A run passes when its result shows no failure: for Claude Code, the tool result isn't flagged is_error and its first
-    lines hold no failure text such as "Exit code 1"; for Codex, the tool output holds no non-zero exit code. Text that
+    lines hold no failure text such as "Exit code 1"; for Codex, the tool output holds none of the failure markers in
+    EXIT_FAIL_RE, such as "Process exited with code 1": the text, not an exit status Codex reports separately. Text that
     some other command printed, such as "rc=0" from a log, never counts as a passing check, because any command can
     print it; a check run in the background is cited by the agent and judged by the controller, not claimed here.
     A check piped through a filter without pipefail is not evidence either way: its exit status is the filter's."""

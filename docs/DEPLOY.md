@@ -60,7 +60,7 @@ Other commands, such as `scan` and `verdicts`, start at step 2. An invalid setti
 
 | Key | Default | Meaning |
 |---|---|---|
-| `mode` | `"enforce"` | `enforce` refuses; `warn` refuses nothing, but an unbacked claim is still recorded as an unresolved verdict (see below). Any other value means `enforce`. The mode applies to the hooks; `scan` exits 1 on a `block` finding in either mode. |
+| `mode` | `"enforce"` | `enforce` refuses; `warn` refuses nothing, but an unbacked claim found by a `block` rule is still recorded as an unresolved verdict when the event has a session id (see below). Any other value means `enforce`. The mode applies to the hooks; `scan` exits 1 on a `block` finding in either mode. |
 | `enforce_paths` | `[]` | Directories the hooks enforce in. Empty means everywhere. `guard-tamper` applies everywhere, whatever this and `exclude_paths` say. |
 | `exclude_paths` | `[]` | Directories the hooks don't enforce in, except for `guard-tamper`. They win over `enforce_paths`. |
 | `roles` | `[]` | `[{"role": "builder", "paths": [glob, ...]}]`. Builders may not change tests. |
@@ -68,12 +68,12 @@ Other commands, such as `scan` and `verdicts`, start at step 2. An invalid setti
 | `allow` | `[]` | Exceptions: `{"rule", "path", "until", "reason", "approved_by"}`, all required. `path` is a glob, and `until` is a date written `YYYY-MM-DD`; the entry stops applying after that day. `"rule": "*"` covers every rule except `guard-tamper`. |
 | `guard_paths` | `[]` | More files and directories agents may not change, on top of the built-in guard files. The hooks check them; `scan` doesn't. |
 | `rule_packs` | `["/etc/agent-guard/rules.d"]` | Extra rule packs: files, or directories of `*.json` files. They can only add rules. |
-| `log` | `~/.local/state/agent-guard/events.jsonl` | The event log: an absolute path, or one that starts with `~`. The hooks refuse agent edits and commands that change it. |
-| `state_dir` | `~/.local/state/agent-guard` | Where the Stop hook keeps verdicts and refusal counters: an absolute path, or one that starts with `~`. Give it a folder of its own: the hooks refuse agent edits and commands that change anything in it. If the policy's value is rejected, `agent-guard verdicts` prints the error and exits 2. Upgrading from 0.3.1, which accepted a relative `state_dir` or `log`: first replace it with the absolute path of the folder or file the hooks have been using, and keep the files there. |
+| `log` | `~/.local/state/agent-guard/events.jsonl` | The event log: an absolute path, or one that starts with `~` and expands to an absolute path. The hooks refuse agent edits and commands that change it. |
+| `state_dir` | `~/.local/state/agent-guard` | Where the Stop hook keeps verdicts and refusal counters: an absolute path, or one that starts with `~` and expands to an absolute path. Give it a folder of its own: the hooks refuse agent edits and commands that change anything in it. If the policy's value is rejected, `agent-guard verdicts` prints the error and exits 2. Upgrading from 0.3.1, which accepted a relative `state_dir` or `log`: first replace it with the absolute path of the folder or file the hooks have been using, and keep the files there. |
 | `stop_blocks` | `2` | How many times the Stop hook refuses unbacked claims in one session, or one subagent, before it records an unresolved verdict. A stop that passes cleanly starts the count again. |
 | `check_wrappers` | `[]` | Programs that run another check, such as a lock or queue script. The command they wrap decides what kind of check it is. |
 
-**Warn mode:** set `"mode": "warn"`, or run `sudo bash install/install.sh install --mode warn`. A new team install starts in `warn`. In `warn` mode the hooks refuse nothing: the PreToolUse hook only logs. The Stop hook lets the turn end, but an unbacked claim found by a `block` rule is still recorded as an unresolved verdict, and the hook returns a message the user sees, so a controller that reads `agent-guard verdicts` still treats that work as not complete. A rule whose own mode is `warn` only logs, whatever the policy's mode.
+**Warn mode:** set `"mode": "warn"`, or run `sudo bash install/install.sh install --mode warn`. A new team install starts in `warn`. In `warn` mode the hooks refuse nothing: the PreToolUse hook only logs. The Stop hook lets the turn end, but an unbacked claim found by a `block` rule is still recorded as an unresolved verdict when the event has a session id, and the hook returns a message the user sees, so a controller that reads `agent-guard verdicts` still treats that work as not complete. A rule whose own mode is `warn` only logs, whatever the policy's mode.
 
 ## Rollout
 
@@ -93,7 +93,7 @@ The Stop hook judges the final reply against what the transcript shows actually 
 
 - **What backs a claim:**
   - A claim about tests needs a passing test run after the last code edit. A typecheck claim needs a typecheck, a lint claim a lint, and a "full check" claim the project's whole check.
-  - A run passes when its result shows no failure. For Claude Code, the tool result isn't flagged `is_error`, and its first lines hold no failure text such as `Exit code 1`. For Codex, the tool output holds no non-zero exit code. Text that some other command printed, such as `rc=0` from a log, never counts as a passing check, because any command can print it.
+  - A run passes when its result shows no failure. For Claude Code, the tool result isn't flagged `is_error`, and its first lines hold no failure text such as `Exit code 1`. For Codex, the tool output holds none of the failure markers the hook recognises, such as `Process exited with code 1` or `"exit_code": 1`; the hook reads them from the output text, not from an exit status Codex reports separately. Text that some other command printed, such as `rc=0` from a log, never counts as a passing check, because any command can print it.
   - A check piped into `tail` without `pipefail` counts neither way.
 - **Long checks:** a check that runs in the background (for example a 20-minute full check) is cited by the agent ("the log at X ends with check_rc=0"), not claimed. The controller verifies the citation.
 - **Refusal limit:** an unbacked claim is refused up to `stop_blocks` times per session, or per subagent (default 2). A stop that passes cleanly starts the count again. After that the turn may end, so the session never loops. The verdict is recorded as `unresolved`, and the user sees a message. In `warn` mode nothing is refused, so the first unbacked claim is recorded this way at once.
