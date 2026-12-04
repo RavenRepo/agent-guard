@@ -80,6 +80,8 @@ def transcript_events(path: str) -> list[tuple[str, dict]]:
                 o = json.loads(line)
             except ValueError:
                 continue
+            if not isinstance(o, dict):
+                continue
             first = len(events)
             _transcript_line(o, events, calls)
             for _, d in events[first:]:

@@ -11,6 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, ROOT)
 BIN = os.path.join(ROOT, "bin", "agent-guard")
 
+from agentguard import claims
 from agentguard import rules as R
 
 
@@ -148,6 +149,23 @@ class Engine(unittest.TestCase):
                     "role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "pnpm test || true"}}]}}) + "\n")
             out = json.loads(cli("replay", "--projects", tmp, "--since", "2026-01-01").stdout)
             self.assertEqual((out["transcripts"], out["tool_calls_total"], out["rule_hits_by_rule"]), (3, 3, {"masked-exit": 3}))
+
+    def test_replay_reads_a_transcript_once_through_a_symlinked_folder_and_skips_non_object_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "proj").mkdir()
+            Path(tmp, "alias").symlink_to(Path(tmp, "proj"), target_is_directory=True)
+            Path(tmp, "proj", "t.jsonl").write_text('null\n[1]\n"text"\n' + json.dumps({"timestamp": "2026-01-02T00:00:00Z", "cwd": "/", "message": {
+                "role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "pnpm test || true"}}]}}) + "\n")
+            p = cli("replay", "--projects", tmp, "--since", "2026-01-01")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            out = json.loads(p.stdout)
+            self.assertEqual((out["transcripts"], out["tool_calls_total"], out["rule_hits_by_rule"]), (1, 1, {"masked-exit": 1}))
+
+    def test_the_stop_hook_s_transcript_reader_skips_non_object_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "t.jsonl")
+            path.write_text('null\n[1]\n"text"\n' + json.dumps({"message": {"role": "assistant", "content": "Done."}}) + "\n")
+            self.assertEqual(claims.transcript_events(str(path)), [("assistant_text", {"text": "Done.", "ts": ""})])
 
     def test_calibration_on_this_repository_is_clean(self):
         # The product's own code must pass its own rules.
