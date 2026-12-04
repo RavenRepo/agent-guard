@@ -119,6 +119,12 @@ def cmd_scan(args) -> int:
 
 def cmd_verdicts(args) -> int:
     cfg = C.load()
+    # The default folder is not where a rejected (or unreadable) state_dir kept its verdicts: don't report it as clear.
+    bad = [e for e in cfg["_errors"] if e.startswith(("state_dir ", cfg["_path"] + ": "))]
+    if bad:
+        print(f"agent-guard verdicts: not checked, the policy's state_dir can't be used: {bad[0].rsplit('; using', 1)[0]}",
+              file=sys.stderr)
+        return 2
     folder = os.path.join(os.path.expanduser(cfg.get("state_dir") or C.DEFAULTS["state_dir"]), "verdicts")
     unresolved = 0
     for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
@@ -227,7 +233,8 @@ def main(argv=None) -> int:
     s.add_argument("base", nargs="?", default="origin/main")
     s.add_argument("--repo", default=".")
     s.add_argument("--role", choices=["builder"], help="apply a role's file policy (builders may not change tests)")
-    v = sub.add_parser("verdicts", help="completion verdicts recorded by the Stop hook; exit 1 if any is unresolved")
+    v = sub.add_parser("verdicts", help="completion verdicts recorded by the Stop hook; exit 1 if any is unresolved, "
+                         "2 if the policy's state_dir can't be used")
     v.add_argument("--session")
     v.add_argument("--all", action="store_true", help="also list resolved verdicts")
     fl = sub.add_parser("files", help="the content rules over whole files (calibration)")

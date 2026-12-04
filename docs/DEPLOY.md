@@ -69,7 +69,7 @@ Other commands, such as `scan` and `verdicts`, start at step 2. An invalid setti
 | `guard_paths` | `[]` | More files and directories agents may not change, on top of the built-in guard files. The hooks check them; `scan` doesn't. |
 | `rule_packs` | `["/etc/agent-guard/rules.d"]` | Extra rule packs: files, or directories of `*.json` files. They can only add rules. |
 | `log` | `~/.local/state/agent-guard/events.jsonl` | The event log: an absolute path, or one that starts with `~`. The hooks refuse agent edits and commands that change it. |
-| `state_dir` | `~/.local/state/agent-guard` | Where the Stop hook keeps verdicts and refusal counters: an absolute path, or one that starts with `~`. Give it a folder of its own: the hooks refuse agent edits and commands that change anything in it. |
+| `state_dir` | `~/.local/state/agent-guard` | Where the Stop hook keeps verdicts and refusal counters: an absolute path, or one that starts with `~`. Give it a folder of its own: the hooks refuse agent edits and commands that change anything in it. If the policy's value is rejected, `agent-guard verdicts` prints the error and exits 2. Upgrading from 0.3.1, which accepted a relative `state_dir` or `log`: first replace it with the absolute path of the folder or file the hooks have been using, and keep the files there. |
 | `stop_blocks` | `2` | How many times the Stop hook refuses unbacked claims in one session, or one subagent, before it records an unresolved verdict. A stop that passes cleanly starts the count again. |
 | `check_wrappers` | `[]` | Programs that run another check, such as a lock or queue script. The command they wrap decides what kind of check it is. |
 
@@ -97,7 +97,7 @@ The Stop hook judges the final reply against what the transcript shows actually 
   - A check piped into `tail` without `pipefail` counts neither way.
 - **Long checks:** a check that runs in the background (for example a 20-minute full check) is cited by the agent ("the log at X ends with check_rc=0"), not claimed. The controller verifies the citation.
 - **Refusal limit:** an unbacked claim is refused up to `stop_blocks` times per session, or per subagent (default 2). A stop that passes cleanly starts the count again. After that the turn may end, so the session never loops. The verdict is recorded as `unresolved`, and the user sees a message. In `warn` mode nothing is refused, so the first unbacked claim is recorded this way at once.
-  - The verdict, not the reply, decides completion: `agent-guard verdicts` exits 1 while any verdict is unresolved.
+  - The verdict, not the reply, decides completion: `agent-guard verdicts` exits 1 while any verdict is unresolved, and 2 when the policy's `state_dir` can't be used.
   - A later stop that passes cleanly marks the verdict `resolved`.
 - **Subagents** (Claude Code's SubagentStop): a subagent is judged only when the client sends its `agent_id` and its own transcript, `agent_transcript_path` (Claude Code 2.0.42 and later), and the hook can read that file. Its final reply is then judged against that transcript, with its own refusal count and its own verdict.
   - `agent-guard verdicts --session <id>` lists the subagent's verdict, with an `agent` field. Only a later clean stop of the same subagent resolves it; the main session's stops don't.
