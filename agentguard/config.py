@@ -64,8 +64,12 @@ def validate(cfg: dict) -> list[str]:
     if cfg.get("mode") not in ("enforce", "warn"):
         errors.append(f"mode {cfg.get('mode')!r} is not enforce or warn; using enforce")
         cfg["mode"] = "enforce"
+    for key in ("allow", "roles", "enforce_paths", "exclude_paths", "disabled_rules", "guard_paths", "rule_packs", "check_wrappers"):
+        if not isinstance(cfg.get(key), list):
+            errors.append(f"{key} must be a list; using the default")
+            cfg[key] = list(DEFAULTS[key])
     kept = []
-    for a in cfg.get("allow") or []:
+    for a in cfg["allow"]:
         why = _valid_allow(a)
         if why:  # name the entry by rule and path only: reason and approved_by are free text
             shown = {k: a.get(k) for k in ("rule", "path")} if isinstance(a, dict) else type(a).__name__
@@ -74,21 +78,19 @@ def validate(cfg: dict) -> list[str]:
             kept.append(a)
     cfg["allow"] = kept
     roles = []
-    for r in cfg.get("roles") or []:
+    for r in cfg["roles"]:
         if isinstance(r, dict) and r.get("role") in ROLES and isinstance(r.get("paths"), list) and r["paths"]:
             roles.append(r)
         else:
             errors.append(f"role entry ignored: {json.dumps(r)[:160]}")
     cfg["roles"] = roles
-    for key in ("enforce_paths", "exclude_paths", "disabled_rules", "guard_paths", "rule_packs", "check_wrappers"):
-        if not isinstance(cfg.get(key), list):
-            errors.append(f"{key} must be a list; using the default")
-            cfg[key] = list(DEFAULTS[key])
     for key in ("log", "state_dir"):
-        if not isinstance(cfg.get(key), str) or not cfg[key].strip():
-            errors.append(f"{key} must be a path; using the default")
+        # A relative path would follow the agent's working directory.
+        value = cfg.get(key)
+        if not isinstance(value, str) or "\0" in value or not os.path.isabs(os.path.expanduser(value)):
+            errors.append(f"{key} must be an absolute path or start with ~; using the default")
             cfg[key] = DEFAULTS[key]
-    if not isinstance(cfg.get("stop_blocks"), int) or cfg["stop_blocks"] < 1:
+    if type(cfg.get("stop_blocks")) is not int or cfg["stop_blocks"] < 1:  # bool is an int subclass: true is not 1
         errors.append("stop_blocks must be a positive integer; using 2")
         cfg["stop_blocks"] = 2
     return errors
@@ -106,7 +108,7 @@ def load(explicit: str | None = None) -> dict:
                 cfg.update(data)
             else:
                 errors.append(f"{path}: not a JSON object; using defaults")
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RecursionError) as e:  # never raise: the hook loads this before failing open
             errors.append(f"{path}: {e}; using defaults")
     errors += validate(cfg)
     cfg["_path"] = path

@@ -1,4 +1,6 @@
 """Configuration validation, repository detection, and parity between the hook and the runner scan."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -13,6 +15,7 @@ BIN = ROOT / "bin" / "agent-guard"
 
 from agentguard import config as C
 from agentguard import files as F
+from agentguard import hook as H
 
 
 def clean_env(**extra):
@@ -53,6 +56,54 @@ class Config(unittest.TestCase):
         errors = C.validate(cfg)
         self.assertEqual((cfg["log"], cfg["state_dir"]), (C.DEFAULTS["log"], C.DEFAULTS["state_dir"]))
         self.assertEqual(len(errors), 2, errors)
+
+    def test_log_and_state_dir_must_be_absolute(self):
+        # A relative path would follow the agent's working directory.
+        for value in ("events.jsonl", "state/x", "  ", "/tmp/a\0b", "~no-such-user-agent-guard/x"):
+            for key in ("log", "state_dir"):
+                cfg = dict(C.DEFAULTS, **{key: value})
+                self.assertEqual(len(C.validate(cfg)), 1, (key, value))
+                self.assertEqual(cfg[key], C.DEFAULTS[key])
+        cfg = dict(C.DEFAULTS, log="~/x.jsonl", state_dir="/var/tmp/agent-guard")
+        self.assertEqual(C.validate(cfg), [])
+
+    def test_a_list_setting_that_is_not_a_list_falls_back_to_its_default(self):
+        for key in ("allow", "roles", "disabled_rules", "enforce_paths", "exclude_paths", "guard_paths", "rule_packs", "check_wrappers"):
+            for value in (42, "x", {"rule": "*"}, None):
+                cfg = dict(C.DEFAULTS, **{key: value})
+                self.assertEqual(C.validate(cfg), [f"{key} must be a list; using the default"], (key, value))
+                self.assertEqual(cfg[key], C.DEFAULTS[key])
+        cfg = dict(C.DEFAULTS, allow=[5, "type-escape", ["type-escape", "*"]])
+        self.assertEqual(len(C.validate(cfg)), 3)
+        self.assertEqual(cfg["allow"], [])
+
+    def test_stop_blocks_must_be_a_positive_integer(self):
+        for value in (True, False, 0, -1, 1.5, "2", None):
+            cfg = dict(C.DEFAULTS, stop_blocks=value)
+            self.assertEqual(len(C.validate(cfg)), 1, value)
+            self.assertIs(cfg["stop_blocks"], 2)
+        cfg = dict(C.DEFAULTS, stop_blocks=3)
+        self.assertEqual((C.validate(cfg), cfg["stop_blocks"]), ([], 3))
+
+    def test_loading_the_policy_never_raises(self):
+        # The hook loads the policy before its fail-open handling.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "policy.json")
+            for text in ('{"allow": 42, "roles": 1}', "[" * 100000 + "]" * 100000):
+                path.write_text(text)
+                self.assertTrue(C.load(str(path))["_errors"], text[:30])
+
+    def test_a_bare_log_file_name_is_written_in_the_working_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old, err = os.getcwd(), io.StringIO()
+            os.chdir(tmp)
+            try:
+                with contextlib.redirect_stderr(err):
+                    H.log_event({"log": "bare.jsonl"}, {"kind": "test"})
+            finally:
+                os.chdir(old)
+            self.assertEqual(err.getvalue(), "")
+            self.assertEqual(json.loads(Path(tmp, "bare.jsonl").read_text()), {"kind": "test"})
 
     def test_roles_are_assigned_by_path_and_the_environment_cannot_loosen_them(self):
         cfg = dict(C.DEFAULTS, roles=[{"role": "builder", "paths": ["/work/builders/*"]}])
