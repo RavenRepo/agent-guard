@@ -85,9 +85,9 @@ agent-guard runs inside every agent session, and its installer runs as root, so 
 - **Accounts:** the maintainer account uses two-factor authentication.
 - **The `main` branch:** changes arrive only by pull request, after CI passes, with linear history. Force pushes and deletion are blocked, and the rules apply to administrators too.
 - **Release tags** (`v*`) can't be moved or deleted, only a maintainer can create one, and no branch may take a `v` name.
-- **Releases:** the files are built by a job with a read-only token, from a tagged commit that must already be on `main`. A separate job, which runs no project code, signs their provenance and attaches them.
+- **Releases:** the files are built by a job with a read-only token, from a tagged commit that must already be on `main`. A separate job, which runs no project code, signs their provenance and attaches them. A last job uploads the same files to PyPI through Trusted Publishing, with no stored token, and runs only after the maintainer approves the `pypi` environment.
 - **Workflows:**
-  - only GitHub-owned actions are allowed, each pinned to a full commit SHA (enforced by a repository setting);
+  - only GitHub-owned actions and PyPA's PyPI publish action, at one listed commit, are allowed, each pinned to a full commit SHA (enforced by a repository setting);
   - every job gets the least `GITHUB_TOKEN` permission it needs, and checkouts don't keep credentials;
   - no workflow runs on `pull_request_target`, or passes issue or pull request text to a shell or a model;
   - workflows from outside contributors run only after a maintainer approves them.

@@ -66,7 +66,7 @@ You may use AI coding agents. This project exists because of them. The rules:
 
 Changes under `.github/` get the closest review, because a workflow runs with this repository's token:
 
-- **Pin every action to a full commit SHA**, with the version in a comment (`uses: actions/checkout@<sha> # v7.0.1`). A repository setting rejects unpinned actions, and only GitHub-owned actions are allowed.
+- **Pin every action to a full commit SHA**, with the version in a comment (`uses: actions/checkout@<sha> # v7.0.1`). A repository setting rejects unpinned actions, and allows only GitHub-owned actions and PyPA's PyPI publish action at one listed commit.
 - **Grant the least `permissions`.** Set `permissions: {}` or read-only at the top, and grant writes per job, with a comment saying why.
 - **Pass `persist-credentials: false`** to `actions/checkout`.
 - **Never use `pull_request_target`.** Never put `${{ github.event.* }}` values into a `run:` script; pass them through `env:` instead.
