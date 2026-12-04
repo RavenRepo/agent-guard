@@ -109,12 +109,12 @@ class Engine(unittest.TestCase):
 
     def test_replay_reads_each_transcript_once_with_the_default_pattern(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for folder in (Path(tmp, "proj"), Path(tmp, "proj", "s1", "subagents")):
-                folder.mkdir(parents=True)
+            for folder in (Path(tmp), Path(tmp, "proj"), Path(tmp, "proj", "s1", "subagents")):
+                folder.mkdir(parents=True, exist_ok=True)
                 Path(folder, "t.jsonl").write_text(json.dumps({"timestamp": "2026-01-02T00:00:00Z", "cwd": "/", "message": {
                     "role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "pnpm test || true"}}]}}) + "\n")
             out = json.loads(cli("replay", "--projects", tmp, "--since", "2026-01-01").stdout)
-            self.assertEqual((out["transcripts"], out["tool_calls_total"], out["rule_hits_by_rule"]), (2, 2, {"masked-exit": 2}))
+            self.assertEqual((out["transcripts"], out["tool_calls_total"], out["rule_hits_by_rule"]), (3, 3, {"masked-exit": 3}))
 
     def test_calibration_on_this_repository_is_clean(self):
         # The product's own code must pass its own rules.
