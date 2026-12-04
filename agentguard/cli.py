@@ -137,7 +137,8 @@ def cmd_replay(args) -> int:
     calls, hits, claims, ex = collections.Counter(), collections.Counter(), collections.Counter(), collections.defaultdict(list)
     refused_calls = refused_turns = turns = 0
     redact = lambda t: re.sub(r"[A-Za-z0-9_\-]{32,}", "[redacted]", t)[:120]
-    files = [f for f in glob.glob(os.path.join(os.path.expanduser(args.projects), f"*{args.pattern}*", "**", "*.jsonl"), recursive=True)
+    folders = f"*{args.pattern}*" if args.pattern else "*"  # "**" from an empty pattern would match files more than once
+    files = [f for f in glob.glob(os.path.join(os.path.expanduser(args.projects), folders, "**", "*.jsonl"), recursive=True)
              if os.path.getmtime(f) >= _dt.datetime.fromisoformat(since).timestamp()]
     for f in files:
         for line in open(f, errors="replace"):
