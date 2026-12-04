@@ -90,7 +90,7 @@
           {
             "@type": "Question",
             "name": "Does agent-guard work with Claude Code and Codex?",
-            "acceptedAnswer": { "@type": "Answer", "text": "Yes. It uses the PreToolUse and Stop hook events of both clients. A team install registers system hooks and proves activation with the real clients before it reports success." }
+            "acceptedAnswer": { "@type": "Answer", "text": "Yes. It uses the PreToolUse and Stop hook events of both clients, and Claude Code's SubagentStop. A team install registers system hooks and proves activation with the real clients before it reports success." }
           },
           {
             "@type": "Question",
@@ -193,7 +193,7 @@ bin/agent-guard prove --disposable enforce    # see your real clients get blocke
   <h2>FAQ</h2>
   <details open><summary>How do I stop an AI coding agent from skipping or weakening tests?</summary><p>agent-guard runs as a hook before every file edit and shell command. It refuses added <code>.skip</code> and <code>.only</code> calls, edits that remove assertions or test cases, and shell commands that rewrite committed tests, and tells the agent to fix the code instead.</p></details>
   <details><summary>How do I stop an agent from claiming "all tests pass" when they don't?</summary><p>The Stop hook checks the agent's final message against what actually ran. A tests claim needs a passing test run after the last code edit; printed text such as <code>rc=0</code> does not count. Unbacked claims are refused and, if repeated, recorded as unresolved for your controller.</p></details>
-  <details><summary>Does agent-guard work with Claude Code and Codex?</summary><p>Yes. It uses the PreToolUse and Stop hook events of both clients. A team install registers system hooks and proves activation with the real clients before it reports success.</p></details>
+  <details><summary>Does agent-guard work with Claude Code and Codex?</summary><p>Yes. It uses the PreToolUse and Stop hook events of both clients, and Claude Code's SubagentStop. A team install registers system hooks and proves activation with the real clients before it reports success.</p></details>
   <details><summary>Does agent-guard send my code anywhere?</summary><p>No. It makes no network calls. The event log holds rule ids, paths, line numbers and hashes, and each event's host name, session id, working directory and tool, never your code.</p></details>
   <details><summary>Who built agent-guard?</summary><p>agent-guard is built and maintained by <a href="https://iamamitkumar.dev">Amit Kumar</a> (<a href="https://x.com/growthperclick">@growthperclick</a>), a founder and AI engineer who builds open tooling that makes AI coding agents trustworthy.</p></details>
 

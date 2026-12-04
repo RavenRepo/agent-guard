@@ -163,9 +163,11 @@ def decide(findings: list[R.Finding], cfg: dict, event: dict, kind: str) -> int:
     return 2
 
 
-def _session_file(cfg: dict, folder: str, session: str) -> str:
-    safe = "".join(ch for ch in str(session) if ch.isalnum() or ch in "-_")[:80] or "unknown"
-    return os.path.join(os.path.expanduser(cfg.get("state_dir") or C.DEFAULTS["state_dir"]), folder, safe + ".json")
+def _session_file(cfg: dict, folder: str, session: str, agent: str = "") -> str:
+    """One file per session, or per session and subagent: the "." between them can't occur in either part."""
+    safe = lambda s: "".join(ch for ch in str(s) if ch.isalnum() or ch in "-_")[:80]
+    name = (safe(session) or "unknown") + (f".{safe(agent) or 'unknown'}" if agent else "")
+    return os.path.join(os.path.expanduser(cfg.get("state_dir") or C.DEFAULTS["state_dir"]), folder, name + ".json")
 
 
 def _read_json(path: str) -> dict:
@@ -187,14 +189,23 @@ def _write_json(path: str, data: dict) -> None:
 def stop(event: dict, cfg: dict, rules: list[R.Rule]) -> int:
     """Refuse an unbacked claim up to stop_blocks times per session, then let the turn end but record an unresolved
     verdict the controller can read (agent-guard verdicts) and tell the user. The verdict, not the reply, decides
-    whether work is complete."""
+    whether work is complete. A Claude Code subagent is judged on its own transcript, with its own counter and
+    verdict file, so the main session's stops neither use up its refusals nor resolve its verdict."""
     cwd = event.get("cwd") or os.getcwd()
     session = event.get("session_id") or ""
-    events = transcript_events(event.get("transcript_path") or "")
+    agent, transcript = "", event.get("transcript_path") or ""
+    if event.get("hook_event_name") == "SubagentStop":
+        agent, transcript = str(event.get("agent_id") or ""), event.get("agent_transcript_path") or ""
+        if not (agent and transcript):  # the main transcript doesn't hold the subagent's checks: don't judge by it
+            log_event(cfg, {"ts": now(), "kind": "subagent-not-judged", "session": session, "agent": agent or None, "cwd": cwd,
+                            "host": os.uname().nodename, "reason": "the event has no agent_id or agent_transcript_path"})
+            print("{}")
+            return 0
+    events = transcript_events(transcript)
     findings = [f for f in claim_findings(last_assistant_text(event, events), events, rules) if not allowed(f, cfg)]
     blocking = [f for f in findings if f.mode == "block"]  # a warn-mode rule only logs
-    verdict_path = _session_file(cfg, "verdicts", session) if session else ""
-    counter_path = _session_file(cfg, "stops", session) if session else ""
+    verdict_path = _session_file(cfg, "verdicts", session, agent) if session else ""
+    counter_path = _session_file(cfg, "stops", session, agent) if session else ""
     if not blocking:
         record(findings, cfg, event, "stop")
         if verdict_path and _read_json(verdict_path).get("status") == "unresolved":
@@ -214,9 +225,11 @@ def stop(event: dict, cfg: dict, rules: list[R.Rule]) -> int:
     record(findings, cfg, event, "stop")  # warn mode, or the refusal limit was reached
     verdict = {"status": "unresolved", "session": session, "cwd": cwd, "host": os.uname().nodename, "ts": now(),
                "mode": cfg.get("mode"), "findings": [{"rule": f.rule, "text": f.text[:200]} for f in blocking]}
+    if agent:
+        verdict["agent"] = agent
     if verdict_path:
         _write_json(verdict_path, verdict)
-    log_event(cfg, {"ts": now(), "kind": "stop-persisted", **{k: verdict[k] for k in ("session", "cwd", "host")},
+    log_event(cfg, {"ts": now(), "kind": "stop-persisted", **{k: verdict[k] for k in ("session", "cwd", "host", "agent") if k in verdict},
                     "findings": [{"rule": f.rule, "sha": hashlib.sha256(f.text.encode()).hexdigest()[:12]} for f in blocking]})
     print(json.dumps({"systemMessage": "agent-guard: the final reply claims success that no passing check backs ("
                       + "; ".join(f.text[:120] for f in blocking) + "). Recorded as unresolved; don't treat this work as complete."}))
