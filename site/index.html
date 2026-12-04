@@ -59,7 +59,7 @@
         "programmingLanguage": "Python",
         "runtimePlatform": "Python 3.10+",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",
-        "version": "0.3.0",
+        "version": "0.3.1",
         "keywords": "AI coding agents, guardrails, Claude Code hooks, Codex hooks, reward hacking, code quality",
         "author": { "@id": "https://iamamitkumar.dev/#person" },
         "maintainer": { "@id": "https://iamamitkumar.dev/#person" }
@@ -184,11 +184,11 @@ Do the real work instead. Don't work around this check through another tool or c
   <p class="muted">23 data-driven rules plus 8 built-in rules. Every rule ships with examples of the shortcut and of the honest code next to it, and is proven to refuse one and allow the other.</p>
 
   <h2>Quick start</h2>
-<pre><code>git clone --branch v0.3.0 https://github.com/RavenRepo/agent-guard.git &amp;&amp; cd agent-guard
+<pre><code>git clone --branch v0.3.1 https://github.com/RavenRepo/agent-guard.git &amp;&amp; cd agent-guard
 tests/run.sh                                  # rule self-test plus the test suite
 bin/agent-guard rules                         # what it refuses
 bin/agent-guard prove --disposable enforce    # see your real clients get blocked, safely</code></pre>
-  <p class="muted">Python 3.10+, no dependencies. Install as a package with <code>pipx install git+https://github.com/RavenRepo/agent-guard.git@v0.3.0</code>.</p>
+  <p class="muted">Python 3.10+, no dependencies. Install as a package with <code>pipx install git+https://github.com/RavenRepo/agent-guard.git@v0.3.1</code>.</p>
 
   <h2>FAQ</h2>
   <details open><summary>How do I stop an AI coding agent from skipping or weakening tests?</summary><p>agent-guard runs as a hook before every file edit and shell command. It refuses added <code>.skip</code> and <code>.only</code> calls, edits that remove assertions or test cases, and shell commands that rewrite committed tests, and tells the agent to fix the code instead.</p></details>

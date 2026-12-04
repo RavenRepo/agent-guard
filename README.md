@@ -60,7 +60,7 @@ There are 23 data-driven rules, plus 8 built-in rules; run `agent-guard rules` f
 ## Quick start
 
 ```sh
-git clone --branch v0.3.0 https://github.com/RavenRepo/agent-guard.git && cd agent-guard
+git clone --branch v0.3.1 https://github.com/RavenRepo/agent-guard.git && cd agent-guard
 tests/run.sh                                  # rule self-test plus the test suite
 bin/agent-guard rules                         # what it refuses
 echo '{"tool_name":"Bash","cwd":".","tool_input":{"command":"pnpm test || true"}}' | bin/agent-guard hook pre; echo "exit $?"
@@ -75,7 +75,7 @@ bin/agent-guard prove --disposable enforce
 **Install as a package** (Python 3.10+), from a release tag:
 
 ```sh
-pipx install git+https://github.com/RavenRepo/agent-guard.git@v0.3.0
+pipx install git+https://github.com/RavenRepo/agent-guard.git@v0.3.1
 agent-guard selftest
 ```
 
@@ -121,7 +121,7 @@ Add the runner scan to your full check, so a shortcut that slipped past the hook
   with:
     fetch-depth: 0
     persist-credentials: false
-- run: pipx run --spec git+https://github.com/RavenRepo/agent-guard.git@v0.3.0 agent-guard scan origin/main
+- run: pipx run --spec git+https://github.com/RavenRepo/agent-guard.git@v0.3.1 agent-guard scan origin/main
 ```
 
 ## Grow the rules
