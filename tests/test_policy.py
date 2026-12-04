@@ -4,8 +4,10 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import unittest
 
@@ -147,6 +149,33 @@ class Repositories(unittest.TestCase):
                            check=False, capture_output=True)
             if Path(tmp, "wt", ".git").is_file():
                 self.assertEqual(F.repo_root(str(Path(tmp, "wt", "a.ts"))), str(Path(tmp, "wt")))
+
+
+class PackageGuard(unittest.TestCase):
+    LAUNCHER = os.path.join(sysconfig.get_path("scripts"), "agent-guard")
+
+    def test_a_checkout_or_team_install_guards_the_folder_and_a_wheel_only_its_own_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = Path(tmp, "checkout")
+            (checkout / "bin").mkdir(parents=True)
+            (checkout / "bin" / "agent-guard").write_text("")
+            self.assertEqual(F.package_guard_paths(str(checkout / "agentguard")), [str(checkout)])
+            site = Path(tmp, "site-packages")
+            self.assertEqual(F.package_guard_paths(str(site / "agentguard")), [str(site / "agentguard"), self.LAUNCHER])
+
+    def test_a_wheel_install_lets_agents_edit_other_installed_modules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            site = Path(tmp, "site-packages")
+            shutil.copytree(ROOT / "agentguard", site / "agentguard", ignore=shutil.ignore_patterns("__pycache__"))
+            cfg = Path(tmp, "cfg.json")
+            cfg.write_text(json.dumps({"rule_packs": [], "log": str(Path(tmp, "log"))}))
+            env = clean_env(AGENT_GUARD_CONFIG=str(cfg), PYTHONPATH=str(site))
+            hook = lambda path: subprocess.run([sys.executable, "-B", "-m", "agentguard", "hook", "pre"], cwd=tmp, env=env, text=True,
+                                               capture_output=True, input=json.dumps({"tool_name": "Write", "cwd": tmp, "tool_input": {
+                                                   "file_path": str(path), "content": "x = 1\n"}})).returncode
+            self.assertEqual(hook(site / "unrelated.py"), 0)
+            self.assertEqual(hook(site / "agentguard" / "hook.py"), 2)
+            self.assertEqual(hook(self.LAUNCHER), 2)
 
 
 class ScanParity(unittest.TestCase):

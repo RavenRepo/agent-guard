@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sysconfig
 
 from .config import DEFAULTS, HOME, SYSTEM_CONFIG, config_path
 
@@ -33,7 +34,6 @@ GATE_CONFIG_RES = [re.compile(p) for p in (
 )]
 PROJECT_GUARD_RE = re.compile(r"(^|/)\.claude/settings[^/]*\.json$|(^|/)\.codex/(hooks\.json|config\.toml)$"
                               r"|(^|/)\.config/agent-guard(/|$)|(^|/)agent-guard\.json$")
-PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 
 def ext_of(path: str) -> str:
@@ -57,8 +57,21 @@ def is_gate_config(path: str) -> bool:
     return not GENERATED_RE.search(p) and any(r.search(p) for r in GATE_CONFIG_RES)
 
 
+def package_guard_paths(package: str) -> list[str]:
+    """agent-guard's own code. A source checkout, or the team install's lib directory, holds bin/agent-guard beside the
+    package: guard that whole folder. A wheel puts the package in site-packages, beside unrelated modules: guard only
+    the package and the launcher."""
+    parent = os.path.dirname(package)
+    if os.path.isfile(os.path.join(parent, "bin", "agent-guard")):
+        return [parent]
+    return [package, os.path.join(sysconfig.get_path("scripts"), "agent-guard")]
+
+
+PACKAGE_PATHS = package_guard_paths(os.path.dirname(os.path.realpath(__file__)))
+
+
 def guard_paths(cfg: dict) -> list[str]:
-    paths = [PACKAGE_DIR, config_path(), os.path.dirname(SYSTEM_CONFIG), os.path.join(HOME, ".config", "agent-guard"),
+    paths = [*PACKAGE_PATHS, config_path(), os.path.dirname(SYSTEM_CONFIG), os.path.join(HOME, ".config", "agent-guard"),
              os.path.join(HOME, ".claude", "settings.json"), os.path.join(HOME, ".claude", "settings.local.json"),
              os.path.join(HOME, ".codex", "hooks.json"), os.path.join(HOME, ".codex", "config.toml"),
              "/etc/claude-code", "/etc/codex"]
