@@ -10,6 +10,8 @@ agent-guard is a security control: it stands between a coding agent and the shor
 - the smallest event JSON or command that reproduces it;
 - what you expected, and what happened.
 
+The same form takes code of conduct reports. Start their title with "Conduct:"; they are handled as conduct reports, not as advisories.
+
 **What happens next:**
 
 | Step | Target |
