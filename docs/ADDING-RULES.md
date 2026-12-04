@@ -53,8 +53,8 @@ A rule pack is a JSON file with a `rules` list.
 | `needs_evidence` (claim) | Refuse only when no check passed after the last code edit |
 | `mode` | `block` refuses; `warn` only logs. Start new rules in `warn`. |
 | `help` | What the agent should do instead. It is shown to the agent on refusal. |
-| `source` | Where the pattern was found (required in the core pack) |
-| `examples` | At least one `refuse` and one `allow` case. Line, blob and claim cases are text or `{path, text}`; shell cases are commands. |
+| `source` | Where the pattern was found. The test suite requires one on every rule in the core pack. |
+| `examples` | At least one `refuse` and one `allow` case. Line and blob cases are text or `{path, text}`; claim cases are the text of a final message; shell cases are commands. |
 
 ## 3. Prove it can fail
 
