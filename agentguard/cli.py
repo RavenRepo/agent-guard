@@ -86,9 +86,13 @@ def cmd_scan(args) -> int:
     try:
         findings = scan_diff(args.base, cfg, rules, args.repo)
     except subprocess.CalledProcessError as e:
-        reason = (e.stderr or "").strip().splitlines()
-        print(f"agent-guard scan: base {args.base} is missing from this clone, or shares no history with HEAD "
-              f"({reason[0] if reason else 'git failed'}). A CI checkout needs fetch-depth: 0.", file=sys.stderr)
+        reason = ((e.stderr or "").strip().splitlines() or ["git failed"])[0].rstrip(".")
+        git = lambda *a: subprocess.run(["git", "-C", args.repo, *a], capture_output=True).returncode == 0
+        # A repository with a HEAD but no merge base with BASE: usually a shallow CI clone.
+        shallow = git("rev-parse", "--verify", "--quiet", "HEAD") and not git("merge-base", args.base, "HEAD")
+        print(f"agent-guard scan: git diff {args.base}...HEAD failed: {reason}"
+              + (". The base is missing from this clone or shares no history with HEAD; a CI checkout needs fetch-depth: 0."
+                 if shallow else ""), file=sys.stderr)
         return 2
     return emit([f for f in findings if not allowed(f, cfg)])
 
