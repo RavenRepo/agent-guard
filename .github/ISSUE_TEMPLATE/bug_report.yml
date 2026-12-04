@@ -1,7 +1,11 @@
 name: Bug report
-description: agent-guard crashed, failed open, or behaved differently from the docs.
+description: agent-guard crashed or behaved differently from the docs. Report a way around the guard, or a fail-open, privately.
 labels: ["bug", "needs-triage"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        **Is this a way around the guard, or a case where it failed open and let a shortcut through?** Don't report it here: this issue is public. Report it privately, as [SECURITY.md](https://github.com/RavenRepo/agent-guard/blob/main/SECURITY.md) describes.
   - type: textarea
     id: what
     attributes:
@@ -18,10 +22,17 @@ body:
     id: reproduce
     attributes:
       label: Steps to reproduce
-      description: Include the hook event JSON or the command, and the relevant lines of events.jsonl (rule ids and hashes only).
+      description: Include the hook event JSON or the command, and the relevant lines of events.jsonl (rule ids and hashes only). Any hook event JSON must be synthetic or redacted, because a real event holds your commands and file contents.
       render: text
     validations:
       required: true
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Event data
+      options:
+        - label: Any hook event JSON in this report is synthetic or redacted.
+          required: true
   - type: input
     id: env
     attributes:
