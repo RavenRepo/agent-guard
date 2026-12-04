@@ -117,10 +117,12 @@ jobs:
           name: dist
           path: dist
       - name: Keep only the summed wheel and sdist
-        # The publish step uploads every file in dist: anything beside the expected pair fails the job instead.
+        # The publish step uploads every file in dist: anything beside the expected pair, or a pair not both summed in
+        # SHA256SUMS (lines of "<hash>  <name>"), fails the job instead.
         run: |
           cd dist
           test "$(LC_ALL=C ls)" = "$(printf '%s\n' SHA256SUMS "ravenrepo_agent_guard-${TAG#v}-py3-none-any.whl" "ravenrepo_agent_guard-${TAG#v}.tar.gz")"
+          test "$(cut -d' ' -f3- SHA256SUMS | LC_ALL=C sort)" = "$(printf '%s\n' "ravenrepo_agent_guard-${TAG#v}-py3-none-any.whl" "ravenrepo_agent_guard-${TAG#v}.tar.gz")"
           sha256sum -c SHA256SUMS
           rm SHA256SUMS
       # This action runs PyPA's container image tagged with the pinned commit, so the image is pinned by tag, not digest.
