@@ -118,7 +118,7 @@ def now() -> str:
 def log_event(cfg: dict, record: dict) -> None:
     path = os.path.expanduser(cfg.get("log") or C.DEFAULTS["log"])
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(record) + "\n")
     except OSError as exc:
@@ -246,7 +246,7 @@ def run(kind: str, config_file: str | None = None) -> int:
     cfg = C.load(config_file)
     try:
         raw = sys.stdin.read()
-        event = json.loads(raw) if raw.strip() else {}
+        event = json.loads(raw)  # empty input is not an event either
     except ValueError:
         event = None
     if not isinstance(event, dict):  # fail open; the payload stays out of the log

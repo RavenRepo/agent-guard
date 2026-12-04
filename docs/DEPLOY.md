@@ -68,8 +68,8 @@ Other commands, such as `scan` and `verdicts`, start at step 2. An invalid setti
 | `allow` | `[]` | Exceptions: `{"rule", "path", "until", "reason", "approved_by"}`, all required. `path` is a glob, and `until` is a date written `YYYY-MM-DD`; the entry stops applying after that day. `"rule": "*"` covers every rule except `guard-tamper`. |
 | `guard_paths` | `[]` | More files and directories agents may not change, on top of the built-in guard files. The hooks check them; `scan` doesn't. |
 | `rule_packs` | `["/etc/agent-guard/rules.d"]` | Extra rule packs: files, or directories of `*.json` files. They can only add rules. |
-| `log` | `~/.local/state/agent-guard/events.jsonl` | The event log. The hooks refuse agent edits and commands that change it. |
-| `state_dir` | `~/.local/state/agent-guard` | Where the Stop hook keeps verdicts and refusal counters. Give it a folder of its own: the hooks refuse agent edits and commands that change anything in it. |
+| `log` | `~/.local/state/agent-guard/events.jsonl` | The event log: an absolute path, or one that starts with `~`. The hooks refuse agent edits and commands that change it. |
+| `state_dir` | `~/.local/state/agent-guard` | Where the Stop hook keeps verdicts and refusal counters: an absolute path, or one that starts with `~`. Give it a folder of its own: the hooks refuse agent edits and commands that change anything in it. |
 | `stop_blocks` | `2` | How many times the Stop hook refuses unbacked claims in one session, or one subagent, before it records an unresolved verdict. A stop that passes cleanly starts the count again. |
 | `check_wrappers` | `[]` | Programs that run another check, such as a lock or queue script. The command they wrap decides what kind of check it is. |
 
