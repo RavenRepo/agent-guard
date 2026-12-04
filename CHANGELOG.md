@@ -19,6 +19,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Conduct reports and the trust model are stated plainly.**
   - `CODE_OF_CONDUCT.md` keeps private vulnerability reporting as the private channel, and says to start the title with "Conduct:" and that such reports are handled as conduct reports, not advisories. `SECURITY.md` says the same. It names one maintainer, as `SECURITY.md` does.
   - `SECURITY.md` says only the root-owned team install is a tamper boundary: in the one-developer setup the hooks guard against an agent's shortcuts, not against deliberate tampering with the developer's own rights.
+  - The release verification commands download the file before checking it.
 
 ### Fixed
 - **Allow entries expire on Python 3.11+ too.** `until` must be written `YYYY-MM-DD`, and it is compared as a date. Python 3.11 and later also accept dates such as `20260101` and `2026-W01-1`, which, compared as text, never expired.
