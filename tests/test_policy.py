@@ -344,18 +344,19 @@ class Packaging(unittest.TestCase):
             end = next((i for i, line in enumerate(block) if not line.startswith(" " * 10)), len(block))
             script = "\n".join(line[10:] for line in block[:end])
         pair = ["ravenrepo_agent_guard-1.2.3-py3-none-any.whl", "ravenrepo_agent_guard-1.2.3.tar.gz"]
-        for extra in ([], ["unexpected.whl"]):
+        # The pair, the pair beside a file that would be uploaded unchecked, and a manifest that sums only the wheel.
+        for files, summed in ((pair, pair), (pair + ["unexpected.whl"], pair), (pair, pair[:1])):
             with tempfile.TemporaryDirectory() as tmp:
                 dist = Path(tmp, "dist")
                 dist.mkdir()
-                for name in pair + extra:
+                for name in files:
                     (dist / name).write_text(name)
-                (dist / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(n.encode()).hexdigest()}  {n}\n" for n in pair))
+                (dist / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(n.encode()).hexdigest()}  {n}\n" for n in summed))
                 p = subprocess.run(["bash", "-e", "-c", script], cwd=tmp, env=clean_env(TAG="v1.2.3"), capture_output=True, text=True)
-                if extra:
-                    self.assertNotEqual(p.returncode, 0, "a file outside the summed pair would be uploaded")
-                else:
+                if (files, summed) == (pair, pair):
                     self.assertEqual((p.returncode, sorted(os.listdir(dist))), (0, pair), p.stderr)
+                else:
+                    self.assertNotEqual(p.returncode, 0, f"would upload {files} with sums for {summed}")
 
 
 if __name__ == "__main__":
