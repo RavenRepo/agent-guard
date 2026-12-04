@@ -1,5 +1,6 @@
 """Hook behaviour end to end: every rule must refuse its planted fault and pass the clean twin."""
 import atexit
+import datetime
 import json
 import os
 import shutil
@@ -129,6 +130,13 @@ class TestProtection(Base):
         self.passed(edit("tsconfig.json", "a", "b", env))
         self.refused(edit("turbo.json", "a", "b", env), "gate-config")
         self.refused(run("pre", {"tool_name": "Write", "cwd": REPO, "tool_input": {"file_path": os.path.join(ROOT, "bin", "agent-guard"), "content": ""}}, env), "guard-tamper")
+
+    def test_an_expired_entry_is_refused_however_its_date_is_written(self):
+        # Compared as text with today's YYYY-MM-DD, a compact or week date from the same year sorts after it and never expires.
+        yesterday = datetime.date.today() - datetime.timedelta(days=1)
+        for until in (yesterday.isoformat(), yesterday.strftime("%Y%m%d"), "%04d-W%02d-%d" % yesterday.isocalendar()[:3]):
+            env = config(allow=[{"rule": "gate-config", "path": "*/tsconfig.json", "until": until, "reason": "r", "approved_by": "owner"}])
+            self.refused(edit("tsconfig.json", "a", "b", env), "gate-config")
 
 
 class ShellRules(Base):

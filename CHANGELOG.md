@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- **Allow entries expire on Python 3.11+ too.** `until` must be written `YYYY-MM-DD`, and it is compared as a date. Python 3.11 and later also accept dates such as `20260101` and `2026-W01-1`, which, compared as text, never expired.
+
 ### Security
 - **Release provenance.** A release workflow builds the wheel and sdist from the published tag (refusing a commit that isn't on `main`) in a job with a read-only token. A second job signs build provenance for them (GitHub artifact attestations) and attaches them with a `SHA256SUMS` file.
 - **Hash-pinned build tools.** CI and releases install `build` and `setuptools` only from `.github/build-requirements.txt`, and build without isolation, so their builds fetch nothing unpinned.

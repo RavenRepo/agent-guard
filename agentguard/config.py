@@ -9,6 +9,7 @@ import datetime as _dt
 import fnmatch
 import json
 import os
+import re
 
 HOME = os.path.expanduser("~")
 SYSTEM_CONFIG = "/etc/agent-guard/config.json"
@@ -47,6 +48,9 @@ def _valid_allow(a) -> str | None:
     for key in ("rule", "path", "until", "reason", "approved_by"):
         if not isinstance(a.get(key), str) or not a[key].strip():
             return f"missing {key}"
+    # fromisoformat alone also reads 20270101 and 2027-W01-1 on Python 3.11+.
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", a["until"]):
+        return f"until must be a date written YYYY-MM-DD: {a['until']!r}"
     try:
         _dt.date.fromisoformat(a["until"])
     except ValueError:
