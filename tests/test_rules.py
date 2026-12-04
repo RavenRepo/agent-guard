@@ -14,10 +14,10 @@ BIN = os.path.join(ROOT, "bin", "agent-guard")
 from agentguard import rules as R
 
 
-def cli(*args, cfg=None):
+def cli(*args, cfg=None, cwd=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
     env["AGENT_GUARD_CONFIG"] = cfg or "/nonexistent/agent-guard.json"
-    return subprocess.run([sys.executable, BIN, *args], capture_output=True, text=True, env=env)
+    return subprocess.run([sys.executable, BIN, *args], capture_output=True, text=True, env=env, cwd=cwd)
 
 
 class Engine(unittest.TestCase):
@@ -92,6 +92,11 @@ class Engine(unittest.TestCase):
             p = cli("rules", "check", str(other), cfg=str(cfg))
             self.assertEqual(p.returncode, 1, p.stdout)
             self.assertIn(f"team-rule: duplicate id, already in {installed / 'team.json'}", p.stdout)
+
+    def test_rules_check_reads_a_relative_core_pack_path_as_the_core_pack(self):
+        p = cli("rules", "check", os.path.join("agentguard", "rulepacks", "core.json"), cwd=ROOT)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertNotIn("duplicate", p.stdout)
 
     def test_replay_rule_filters_built_in_rules_and_refuses_unknown_ids(self):
         with tempfile.TemporaryDirectory() as tmp:
