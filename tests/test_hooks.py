@@ -488,12 +488,13 @@ class ModesAndPacks(Base):
         log = os.path.join(TMP, "garbage.jsonl")
         e = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
         e.update(config(log=log))
-        payloads = ("not json: secret-payload", "[]", "null", "", " \n")
+        deep = '{"a":' * 100000 + "0" + "}" * 100000  # beyond the JSON decoder's recursion limit
+        payloads = ("not json: secret-payload", "[]", "null", "", " \n", deep)
         for payload in payloads:
             for kind in ("pre", "stop"):
                 p = subprocess.run([sys.executable, BIN, "hook", kind], input=payload, capture_output=True, text=True, env=e)
-                self.assertEqual((p.returncode, p.stderr), (0, ""), payload)
-                self.assertEqual(p.stdout.strip(), "{}" if kind == "stop" else "", payload)
+                self.assertEqual((p.returncode, p.stderr), (0, ""), payload[:40])
+                self.assertEqual(p.stdout.strip(), "{}" if kind == "stop" else "", payload[:40])
         with open(log) as fh:
             lines = [json.loads(line) for line in fh]
         self.assertEqual([r["kind"] for r in lines], ["error"] * 2 * len(payloads))

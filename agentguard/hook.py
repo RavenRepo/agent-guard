@@ -252,7 +252,7 @@ def run(kind: str, config_file: str | None = None) -> int:
     try:
         raw = sys.stdin.read()
         event = json.loads(raw)  # empty input is not an event either
-    except ValueError:
+    except (ValueError, RecursionError):  # nesting too deep to decode is not one either
         event = None
     if not isinstance(event, dict):  # fail open; the payload stays out of the log
         log_event(cfg, {"ts": now(), "kind": "error", "error": "the hook event is not a JSON object"})
