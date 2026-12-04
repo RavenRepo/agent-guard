@@ -35,7 +35,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **`scan` reports a missing base in one line.** When the base wasn't in the clone, as in a shallow CI checkout, `scan` crashed with a traceback. It now prints one error line, `git diff BASE...HEAD failed:` and git's reason, and exits 2. When the base is missing or shares no history with HEAD, the line adds that the checkout needs `fetch-depth: 0`.
 - **`prove --allow-missing` needs one proved client.** With no client installed it passed and exited 0, though nothing was proved. It now fails unless at least one client is proved.
 - **`replay --rule` covers the built-in rules.** It filtered only the pack rules, so built-in rules such as `masked-exit` were reported whatever `--rule` named, and an unknown id was accepted silently. It now limits every rule, and an unknown id is an error.
-- **`replay` reads each transcript once.** With the default empty `--pattern`, its file pattern held two `**` parts, which matched the same transcript several times and inflated every count.
+- **`replay` reads each transcript once.** With the default empty `--pattern`, its file pattern held two `**` parts, which matched the same transcript several times and inflated every count. It still reads transcripts directly in `--projects`.
 - **`log` and `state_dir` are validated.** A value that isn't a path, such as `"state_dir": 5`, made every stop fail open, or crash with a traceback for `log`. Each now falls back to its default and is reported, like the other settings.
 
 ### Security
