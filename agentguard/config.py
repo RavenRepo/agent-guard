@@ -48,13 +48,14 @@ def _valid_allow(a) -> str | None:
     for key in ("rule", "path", "until", "reason", "approved_by"):
         if not isinstance(a.get(key), str) or not a[key].strip():
             return f"missing {key}"
-    # fromisoformat alone also reads 20270101 and 2027-W01-1 on Python 3.11+.
+    # fromisoformat alone also reads 20270101 and 2027-W01-1 on Python 3.11+. The messages leave the value out: they
+    # are logged, and an invalid until may be free text.
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", a["until"]):
-        return f"until must be a date written YYYY-MM-DD: {a['until']!r}"
+        return "until must be a date written YYYY-MM-DD"
     try:
         _dt.date.fromisoformat(a["until"])
     except ValueError:
-        return f"until is not a calendar date: {a['until']!r}"
+        return "until is not a calendar date"
     return None
 
 

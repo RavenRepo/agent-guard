@@ -474,13 +474,18 @@ class ModesAndPacks(Base):
 
     def test_a_rejected_allow_entry_is_logged_without_its_free_text(self):
         log = os.path.join(TMP, "config-error.jsonl")
-        env = config(log=log, allow=[{"rule": "type-escape", "path": "*/legacy.ts", "until": "2999-01-01", "reason": "private-reason-text"}])
+        env = config(log=log, allow=[{"rule": "type-escape", "path": "*/legacy.ts", "until": "2999-01-01", "reason": "private-reason-text"},
+                                     {"rule": "gate-config", "path": "*/a.json", "until": "private-until-text", "reason": "r", "approved_by": "o"},
+                                     {"rule": "gate-config", "path": "*/b.json", "until": "2999-02-30", "reason": "r", "approved_by": "o"}])
         self.passed(bash("ls", env))
         with open(log) as fh:
             lines = [json.loads(line) for line in fh]
         self.assertEqual([r["kind"] for r in lines], ["config-error"])
         self.assertIn('"rule": "type-escape", "path": "*/legacy.ts"', lines[0]["errors"][0])
-        self.assertNotIn("private-reason-text", json.dumps(lines))
+        self.assertIn('"rule": "gate-config", "path": "*/a.json"', lines[0]["errors"][1])
+        self.assertIn('"rule": "gate-config", "path": "*/b.json"', lines[0]["errors"][2])
+        for text in ("private-reason-text", "private-until-text", "2999-02-30"):
+            self.assertNotIn(text, json.dumps(lines))
 
     def test_warn_mode_and_scope(self):
         self.passed(write("src/a.ts", "export const x = y as any;\n", config(mode="warn")))

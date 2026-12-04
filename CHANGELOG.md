@@ -26,6 +26,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Security
 - **The guard files, verdicts and event log are protected outside the workspace too.** The PreToolUse hook dropped every finding, `guard-tamper` included, when the agent's working directory and the target were outside `enforce_paths` or inside `exclude_paths`. A team install with `--enforce-paths /srv/work` keeps the verdicts, refusal counters and event log in the agent's home, outside that workspace, so an agent working outside it could still delete its unresolved verdict, though 0.3.1 said these paths were guarded. 0.3.0 and 0.3.1 have this gap. `guard-tamper` now applies wherever the agent works; every other rule keeps the workspace scope, and `warn` mode still only logs.
+- **A rejected `allow` entry's `until` stays out of the log.** 0.3.1 said `config-error` lines name a rejected entry by rule and path only, but the message for an invalid `until` still quoted the value, which can be free text. Both invalid-date messages now leave it out.
 
 ## [0.3.1] - 2026-12-04
 
