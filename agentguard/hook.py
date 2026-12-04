@@ -198,9 +198,13 @@ def stop(event: dict, cfg: dict, rules: list[R.Rule]) -> int:
     agent, transcript = "", event.get("transcript_path") or ""
     if event.get("hook_event_name") == "SubagentStop":
         agent, transcript = str(event.get("agent_id") or ""), event.get("agent_transcript_path") or ""
-        if not (agent and transcript):  # the main transcript doesn't hold the subagent's checks: don't judge by it
+        # The main transcript doesn't hold the subagent's checks, and a transcript that can't be read would look like a
+        # clean stop and resolve its verdict: judge neither.
+        why = ("the event has no agent_id or agent_transcript_path" if not (agent and transcript) else
+               "" if os.path.isfile(transcript) and os.access(transcript, os.R_OK) else "the subagent transcript can't be read")
+        if why:
             log_event(cfg, {"ts": now(), "kind": "subagent-not-judged", "session": session, "agent": agent or None, "cwd": cwd,
-                            "host": os.uname().nodename, "reason": "the event has no agent_id or agent_transcript_path"})
+                            "host": os.uname().nodename, "reason": why})
             print("{}")
             return 0
     events = transcript_events(transcript)

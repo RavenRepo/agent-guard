@@ -3,6 +3,7 @@ import atexit
 import datetime
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -376,6 +377,28 @@ class StopClaims(Base):
             lines = [json.loads(line) for line in fh]
         self.assertEqual([(r["kind"], r["agent"]) for r in lines], [("subagent-not-judged", "ag-1")])
         self.assertNotIn("tests pass", json.dumps(lines))
+
+    def test_an_unreadable_subagent_transcript_leaves_its_verdict_alone(self):
+        log, state = os.path.join(TMP, "sub-unreadable.jsonl"), os.path.join(TMP, "state-sub4")
+        env = config(log=log, state_dir=state, stop_blocks=1)
+        edited = [self.call("1", "Edit"), self.result("1")]
+        self.refused(self.substop(edited, edited, env), "unbacked-claim")
+        self.assertEqual(self.substop(edited, edited, env, active=True)[0], 0)  # recorded as unresolved
+        files = [os.path.join(state, folder, "s-sub.ag-1.json") for folder in ("verdicts", "stops")]
+        read = lambda: [Path(f).read_text() if os.path.exists(f) else None for f in files]
+        before = read()
+        self.assertIn('"unresolved"', before[0])
+        # No last_assistant_message: with no transcript to read, the stop would look clean.
+        event = {"hook_event_name": "SubagentStop", "cwd": REPO, "session_id": "s-sub", "agent_id": "ag-1",
+                 "agent_transcript_path": os.path.join(TMP, "no-such-transcript.jsonl")}
+        p = subprocess.run([sys.executable, BIN, "hook", "stop"], input=json.dumps(event), capture_output=True, text=True,
+                           env={**{k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}, **env})
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "{}"), p.stderr)
+        self.assertEqual(read(), before)
+        with open(log) as fh:
+            last = [json.loads(line) for line in fh][-1]
+        self.assertEqual((last["kind"], last["agent"]), ("subagent-not-judged", "ag-1"))
+        self.assertIn("can't be read", last["reason"])
 
     def test_an_agent_cannot_remove_its_verdict_or_the_log(self):
         state, log = os.path.join(TMP, "state-guarded"), os.path.join(TMP, "logs-guarded", "events.jsonl")
