@@ -307,10 +307,13 @@ class StopClaims(Base):
         root = os.path.join(TMP, "cant-look")
         os.makedirs(os.path.join(root, "bad-verdict", "verdicts"))
         Path(root, "bad-verdict", "verdicts", "s.json").write_text("{")
+        os.makedirs(os.path.join(root, "list-verdict", "verdicts"))
+        Path(root, "list-verdict", "verdicts", "s.json").write_text("[]")
         Path(root, "state-file").write_text("")
         for env in (config(state_dir=os.path.join(root, "state-file")),  # a file where the folder should be
                     {"AGENT_GUARD_CONFIG": root},  # the policy path names a folder
-                    config(state_dir=os.path.join(root, "bad-verdict"))):  # a verdict that can't be read
+                    config(state_dir=os.path.join(root, "bad-verdict")),  # a verdict that can't be read
+                    config(state_dir=os.path.join(root, "list-verdict"))):  # or isn't a JSON object
             self.assertEqual(self.verdicts(env), (2, 1, True), env)
         # No verdicts folder yet is a first run, not a failure to look.
         self.assertEqual(self.verdicts(config(state_dir=os.path.join(root, "fresh"))), (0, 0, False))
