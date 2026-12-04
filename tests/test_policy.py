@@ -160,9 +160,21 @@ class ScanParity(unittest.TestCase):
         subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{self.repo}", str(shallow)], check=True)
         p = subprocess.run([sys.executable, str(BIN), "scan", self.base, "--repo", str(shallow)], capture_output=True, text=True,
                            env=clean_env(AGENT_GUARD_CONFIG=str(self.cfg)))
-        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(p.returncode, 2)
         self.assertEqual(len(p.stderr.splitlines()), 1, p.stderr)
+        self.assertIn(f"git diff {self.base}...HEAD failed: ", p.stderr)
         self.assertIn("fetch-depth: 0", p.stderr)
+
+    def test_scan_outside_a_repository_reports_git_s_reason(self):
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        p = subprocess.run([sys.executable, str(BIN), "scan", self.base, "--repo", str(plain)], capture_output=True, text=True,
+                           env=clean_env(AGENT_GUARD_CONFIG=str(self.cfg)))
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(len(p.stderr.splitlines()), 1, p.stderr)
+        self.assertIn(f"git diff {self.base}...HEAD failed: ", p.stderr)
+        self.assertIn("Not a git repository", p.stderr)
+        self.assertNotIn("fetch-depth", p.stderr)
 
 
 if __name__ == "__main__":
