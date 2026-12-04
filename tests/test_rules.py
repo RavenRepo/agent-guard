@@ -195,6 +195,22 @@ class Engine(unittest.TestCase):
             out = json.loads(p.stdout)
             self.assertEqual((out["tool_calls_total"], out["rule_hits_by_rule"], out["turn_ends"]), (1, {"masked-exit": 1}, 0))
 
+    def test_both_replay_passes_skip_a_message_whose_content_is_neither_text_nor_a_list(self):
+        ts = "2026-01-02T00:00:00Z"
+        call = {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "pnpm test || true"}}]}
+        lines = [{"timestamp": ts, "cwd": "/", "message": {"role": "assistant", "content": 5}},
+                 {"timestamp": ts, "payload": {"type": "message", "role": "assistant", "content": 7}},
+                 {"timestamp": ts, "cwd": "/", "message": call},
+                 {"timestamp": ts, "message": {"role": "assistant", "content": "Done."}}]
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "proj").mkdir()
+            Path(tmp, "proj", "t.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+            p = cli("replay", "--projects", tmp, "--since", "2026-01-01")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            out = json.loads(p.stdout)
+            # The tool-call pass found the call, and the turn-end pass read on to the final reply.
+            self.assertEqual((out["tool_calls_total"], out["rule_hits_by_rule"], out["turn_ends"]), (1, {"masked-exit": 1}, 1))
+
     def test_calibration_on_this_repository_is_clean(self):
         # The product's own code must pass its own rules.
         p = cli("files", os.path.join(ROOT, "agentguard"), os.path.join(ROOT, "examples"), os.path.join(ROOT, "install"))

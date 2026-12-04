@@ -100,7 +100,7 @@ def _transcript_line(o: dict, events: list, calls: dict) -> None:
         if isinstance(content, str):
             events.append(("user_text" if role == "user" else "assistant_text", {"text": content}))
             return
-        for it in content or []:
+        for it in content if isinstance(content, list) else []:
             if not isinstance(it, dict):
                 continue
             t = it.get("type")
@@ -122,7 +122,8 @@ def _transcript_line(o: dict, events: list, calls: dict) -> None:
     p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
     pt = p.get("type")
     if pt == "message":
-        text = " ".join(c.get("text", "") for c in p.get("content") or [] if isinstance(c, dict))
+        content = p.get("content") if isinstance(p.get("content"), list) else []
+        text = " ".join(c.get("text", "") for c in content if isinstance(c, dict))
         if p.get("role") in ("user", "assistant"):
             events.append((p["role"] + "_text", {"text": text}))
     elif pt in ("function_call", "custom_tool_call"):
