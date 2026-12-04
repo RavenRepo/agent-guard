@@ -25,10 +25,12 @@ def cmd_rules(args) -> int:
         for r in rules:
             print(f"{r.id:24} {r.kind:8}  {r.mode:5}  {r.help}  [{os.path.basename(r.pack)}]")
     elif args.action == "check":
-        packs = args.packs or [R.CORE_PACK]
-        checked = {os.path.realpath(p) for p in packs}
+        packs = list({os.path.realpath(p): p for p in args.packs or [R.CORE_PACK]}.values())  # each file once
+        real, names = {os.path.realpath(p) for p in packs}, {os.path.basename(p) for p in packs}
         # Ids are unique across the built-in rules, the packs already loaded and the packs being checked.
-        seen = set(R.BUILTIN) | {r.id for r in rules if os.path.realpath(r.pack) not in checked}
+        # A checked pack stands in for the loaded pack with its file name, such as a staged copy of an installed pack.
+        seen = dict.fromkeys(R.BUILTIN, "the built-in rules")
+        seen.update((r.id, r.pack) for r in rules if os.path.realpath(r.pack) not in real and os.path.basename(r.pack) not in names)
         failed = 0
         for path in packs:
             raws, errs = R.read_pack(path)
@@ -39,12 +41,12 @@ def cmd_rules(args) -> int:
             for raw in raws:
                 e = R.validate(raw)
                 if not e and raw["id"] in seen:
-                    e.append(f"{raw['id']}: duplicate id (ids are unique across the built-in rules and all packs)")
+                    e.append(f"{raw['id']}: duplicate id, already in {seen[raw['id']]} (ids are unique across the built-in rules and all packs)")
                 if e:
                     print("ERROR", *e, sep="\n  ")
                     failed += len(e)
                     continue
-                seen.add(raw["id"])
+                seen[raw["id"]] = path
                 built.append(R.build(raw, path))
             for f in R.selftest(built, cfg):
                 print("FAIL", f)

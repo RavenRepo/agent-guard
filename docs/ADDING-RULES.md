@@ -64,6 +64,8 @@ bin/agent-guard rules check /etc/agent-guard/rules.d/no-sleep.json
 
 This validates the fields and runs the examples. A rule that doesn't refuse its own fault example, or that refuses its clean twin, is rejected.
 
+A pack you check stands in for the installed pack with the same file name, so you can check a staged copy, such as `/tmp/no-sleep.json`, before you install it.
+
 ## 4. Measure it on real work
 
 On a host with agent transcripts, replay the recorded sessions through the rule. This is read-only:
