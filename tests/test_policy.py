@@ -175,6 +175,7 @@ class Repositories(unittest.TestCase):
 
 class PackageGuard(unittest.TestCase):
     LAUNCHER = os.path.join(sysconfig.get_path("scripts"), "agent-guard")
+    USER_LAUNCHER = os.path.join(sysconfig.get_path("scripts", f"{os.name}_user"), "agent-guard")  # pip install --user
 
     def test_a_checkout_or_team_install_guards_the_folder_and_a_wheel_only_its_own_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -183,7 +184,7 @@ class PackageGuard(unittest.TestCase):
             (checkout / "bin" / "agent-guard").write_text("")
             self.assertEqual(F.package_guard_paths(str(checkout / "agentguard")), [str(checkout)])
             site = Path(tmp, "site-packages")
-            self.assertEqual(F.package_guard_paths(str(site / "agentguard")), [str(site / "agentguard"), self.LAUNCHER])
+            self.assertEqual(F.package_guard_paths(str(site / "agentguard")), [str(site / "agentguard"), self.LAUNCHER, self.USER_LAUNCHER])
 
     def test_a_wheel_install_lets_agents_edit_other_installed_modules(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -198,6 +199,7 @@ class PackageGuard(unittest.TestCase):
             self.assertEqual(hook(site / "unrelated.py"), 0)
             self.assertEqual(hook(site / "agentguard" / "hook.py"), 2)
             self.assertEqual(hook(self.LAUNCHER), 2)
+            self.assertEqual(hook(self.USER_LAUNCHER), 2)
 
 
 class SubagentTranscript(unittest.TestCase):
