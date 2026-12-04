@@ -320,6 +320,17 @@ class StopClaims(Base):
         self.assertEqual([(r["kind"], [(f["rule"], f["rule_mode"]) for f in r["findings"]]) for r in lines],
                          [("stop", [("hedged-claim", "warn")])] * 3)
 
+    def test_warn_mode_refuses_nothing_but_records_an_unbacked_claim(self):
+        # As docs/DEPLOY.md says: the global warn mode is not "only logs" for a block-mode claim rule.
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")},
+               **config(mode="warn", state_dir=os.path.join(TMP, "state-global-warn"))}
+        event = {"hook_event_name": "Stop", "cwd": REPO, "session_id": "s-gw", "last_assistant_message": "All tests pass."}
+        p = subprocess.run([sys.executable, BIN, "hook", "stop"], input=json.dumps(event), capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Recorded as unresolved", json.loads(p.stdout)["systemMessage"])
+        v = subprocess.run([sys.executable, BIN, "verdicts", "--session", "s-gw"], capture_output=True, text=True, env=env)
+        self.assertEqual(v.returncode, 1, v.stdout)
+
     def substop(self, main, own, env, agent="ag-1", active=False, own_path=True):
         """A Claude Code SubagentStop: the main session's transcript, and the subagent's own."""
         paths = {}
