@@ -93,6 +93,15 @@ class Engine(unittest.TestCase):
             self.assertEqual(p.returncode, 1, p.stdout)
             self.assertIn(f"team-rule: duplicate id, already in {installed / 'team.json'}", p.stdout)
 
+    def test_a_pack_named_core_json_does_not_stand_in_for_the_core_pack(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = os.path.join(tmp, "core.json")
+            Path(pack).write_text(json.dumps({"rules": [{"id": "type-escape", "kind": "line", "pattern": "x", "help": "h",
+                                  "examples": {"refuse": ["x"], "allow": ["y"]}}]}))
+            p = cli("rules", "check", pack)
+            self.assertEqual(p.returncode, 1, p.stdout)
+            self.assertIn("type-escape: duplicate id", p.stdout)
+
     def test_rules_check_reads_a_relative_core_pack_path_as_the_core_pack(self):
         p = cli("rules", "check", os.path.join("agentguard", "rulepacks", "core.json"), cwd=ROOT)
         self.assertEqual(p.returncode, 0, p.stdout)
