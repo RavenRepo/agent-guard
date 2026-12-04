@@ -28,10 +28,11 @@ def cmd_rules(args) -> int:
         packs = list({os.path.realpath(p): p for p in args.packs or [R.CORE_PACK]}.values())  # each file once
         # Ids are unique across the built-in rules, the packs already loaded and the packs being checked. A checked pack
         # stands in for the loaded pack at its real path, or else for the one loaded pack with its file name, such as a
-        # staged copy of an installed pack; with several of that name, which one it replaces can't be guessed.
-        # The core pack is matched only by its real path: a pack can't replace core rules, whatever its name.
+        # staged copy of an installed pack; with several of that name, which one it replaces can't be guessed. A configured
+        # pack counts even when the loader skipped all its rules. The core pack is matched only by its real path: a pack
+        # can't replace core rules, whatever its name.
         core = os.path.realpath(R.CORE_PACK)
-        loaded = {os.path.realpath(r.pack) for r in rules}
+        loaded = {core, *map(os.path.realpath, R.pack_files(cfg))}
         replaced, ambiguous = set(), {}
         for path in packs:
             named = sorted(p for p in loaded - {core} if os.path.basename(p) == os.path.basename(path))

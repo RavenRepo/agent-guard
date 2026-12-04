@@ -113,6 +113,20 @@ class Engine(unittest.TestCase):
             p = cli("rules", "check", str(a), cfg=str(cfg))
             self.assertEqual(p.returncode, 0, p.stdout)
 
+    def test_rules_check_counts_a_configured_pack_whose_rules_were_all_skipped(self):
+        rule = lambda rid: {"id": rid, "kind": "line", "pattern": "zzz", "help": "h", "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b, staged = (Path(tmp, folder, "team.json") for folder in ("a", "b", "staged"))
+            for pack, ids in ((a, ["shared", "from-a"]), (b, ["shared"]), (staged, ["shared"])):
+                pack.parent.mkdir()
+                pack.write_text(json.dumps({"rules": [rule(rid) for rid in ids]}))
+            cfg = Path(tmp, "agent-guard.json")
+            cfg.write_text(json.dumps({"rule_packs": [str(a), str(b)]}))
+            # b loads no rule, as its only one repeats a's id, but it is still a team.json the staged copy may replace.
+            p = cli("rules", "check", str(staged), cfg=str(cfg))
+            self.assertEqual(p.returncode, 1, p.stdout)
+            self.assertIn(f"2 loaded packs are named team.json ({a}, {b})", p.stdout)
+
     def test_a_pack_named_core_json_does_not_stand_in_for_the_core_pack(self):
         with tempfile.TemporaryDirectory() as tmp:
             pack = os.path.join(tmp, "core.json")
