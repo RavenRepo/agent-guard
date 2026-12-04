@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
   - `docs/ADDING-RULES.md` says claim examples are plain text (a `{path, text}` case crashed the self-test), and that the test suite, not `rules check`, requires a `source` on core rules.
   - `docs/DEPLOY.md` has a configuration reference: where the policy file is found, and every key. The README says which exceptions carry an expiry, a reason and an approver (`allow` entries) and which don't (`disabled_rules`).
   - The deployment prerequisites ask you to review the release you install, say that the installer needs both clients and rolls back without one, name `/usr/bin/bwrap`, say Node is needed only for contracts that use `{node}`, and describe the package swap as the two renames it is.
+- **Questions and ideas go to GitHub Discussions.** `SUPPORT.md` says so, and the issue chooser's "Questions and ideas" link opens Discussions instead of `SUPPORT.md`, which didn't say where to ask.
 
 ### Fixed
 - **Allow entries expire on Python 3.11+ too.** `until` must be written `YYYY-MM-DD`, and it is compared as a date. Python 3.11 and later also accept dates such as `20260101` and `2026-W01-1`, which, compared as text, never expired.
