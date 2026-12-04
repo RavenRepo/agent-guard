@@ -488,7 +488,9 @@ class ModesAndPacks(Base):
         log = os.path.join(TMP, "garbage.jsonl")
         e = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
         e.update(config(log=log))
-        deep = '{"a":' * 100000 + "0" + "}" * 100000  # beyond the JSON decoder's recursion limit
+        # Beyond the JSON decoder's recursion limit up to Python 3.13. 3.14 limits by stack size instead, and may decode
+        # it: as a list, it still isn't an event.
+        deep = "[" * 100000 + "]" * 100000
         payloads = ("not json: secret-payload", "[]", "null", "", " \n", deep)
         for payload in payloads:
             for kind in ("pre", "stop"):
