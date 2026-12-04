@@ -1,6 +1,7 @@
 """Configuration validation, repository detection, what the hooks guard and read, parity between the hook and the runner
 scan, and packaging."""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -306,6 +307,35 @@ class Packaging(unittest.TestCase):
         listed = re.findall(r'"Programming Language :: Python :: (3\.\d+)"', (ROOT / "pyproject.toml").read_text())
         matrix = re.search(r"python: \[(.*)\]", ci.read_text()).group(1)
         self.assertEqual(re.findall(r'"(3\.\d+)"', matrix), listed)
+
+    def test_the_pypi_job_uploads_only_the_summed_wheel_and_sdist(self):
+        # The publish action uploads everything in dist, so the job's own check must hold dist to the expected pair.
+        release = ROOT / ".github" / "workflows" / "release.yml"
+        if not release.exists() and (ROOT / "PKG-INFO").exists():
+            raise unittest.SkipTest("an sdist: it holds no workflows")
+        job = release.read_text().split("\n  pypi:\n", 1)[1]
+        self.assertIn("\n      TAG: ${{ github.event.release.tag_name }}\n", job)
+        lines = job.splitlines()
+        step = lines.index("      - name: Keep only the summed wheel and sdist")
+        run = next(i for i in range(step + 1, len(lines)) if lines[i].lstrip().startswith("run:"))
+        script = lines[run].split("run:", 1)[1].strip()
+        if script == "|":
+            block = lines[run + 1:]
+            end = next((i for i, line in enumerate(block) if not line.startswith(" " * 10)), len(block))
+            script = "\n".join(line[10:] for line in block[:end])
+        pair = ["ravenrepo_agent_guard-1.2.3-py3-none-any.whl", "ravenrepo_agent_guard-1.2.3.tar.gz"]
+        for extra in ([], ["unexpected.whl"]):
+            with tempfile.TemporaryDirectory() as tmp:
+                dist = Path(tmp, "dist")
+                dist.mkdir()
+                for name in pair + extra:
+                    (dist / name).write_text(name)
+                (dist / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(n.encode()).hexdigest()}  {n}\n" for n in pair))
+                p = subprocess.run(["bash", "-e", "-c", script], cwd=tmp, env=clean_env(TAG="v1.2.3"), capture_output=True, text=True)
+                if extra:
+                    self.assertNotEqual(p.returncode, 0, "a file outside the summed pair would be uploaded")
+                else:
+                    self.assertEqual((p.returncode, sorted(os.listdir(dist))), (0, pair), p.stderr)
 
 
 if __name__ == "__main__":

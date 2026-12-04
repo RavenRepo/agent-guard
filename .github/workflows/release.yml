@@ -109,11 +109,18 @@ jobs:
       url: https://pypi.org/project/ravenrepo-agent-guard/
     permissions:
       id-token: write # Trusted Publishing to PyPI, and signing the PEP 740 attestations
+    env:
+      TAG: ${{ github.event.release.tag_name }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist
       - name: Keep only the summed wheel and sdist
-        run: cd dist && sha256sum -c SHA256SUMS && rm SHA256SUMS
+        # The publish step uploads every file in dist: anything beside the expected pair fails the job instead.
+        run: |
+          cd dist
+          test "$(LC_ALL=C ls)" = "$(printf '%s\n' SHA256SUMS "ravenrepo_agent_guard-${TAG#v}-py3-none-any.whl" "ravenrepo_agent_guard-${TAG#v}.tar.gz")"
+          sha256sum -c SHA256SUMS
+          rm SHA256SUMS
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
