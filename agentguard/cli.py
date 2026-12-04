@@ -140,6 +140,8 @@ def cmd_verdicts(args) -> int:
         try:
             with open(path, encoding="utf-8") as fh:
                 v = json.load(fh)
+            if not isinstance(v, dict):
+                raise ValueError("not a JSON object")
         except (OSError, ValueError) as e:
             print(f"agent-guard verdicts: not checked, can't read {path}: {e}", file=sys.stderr)
             return 2
