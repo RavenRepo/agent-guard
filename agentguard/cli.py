@@ -8,6 +8,7 @@ import glob
 import json
 import os
 import re
+import subprocess
 import sys
 
 from . import VERSION
@@ -80,7 +81,14 @@ def cmd_scan(args) -> int:
     if args.role:
         cfg["_role_override"] = args.role
     rules, _ = R.load(cfg)
-    return emit([f for f in scan_diff(args.base, cfg, rules, args.repo) if not allowed(f, cfg)])
+    try:
+        findings = scan_diff(args.base, cfg, rules, args.repo)
+    except subprocess.CalledProcessError as e:
+        reason = (e.stderr or "").strip().splitlines()
+        print(f"agent-guard scan: base {args.base} is missing from this clone, or shares no history with HEAD "
+              f"({reason[0] if reason else 'git failed'}). A CI checkout needs fetch-depth: 0.", file=sys.stderr)
+        return 2
+    return emit([f for f in findings if not allowed(f, cfg)])
 
 
 def cmd_verdicts(args) -> int:

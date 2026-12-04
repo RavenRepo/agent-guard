@@ -147,6 +147,17 @@ class ScanParity(unittest.TestCase):
         for rule in ("gate-config", "guard-tamper", "test-removed", "type-escape"):
             self.assertIn(rule, found)
 
+    def test_a_base_missing_from_a_shallow_clone_is_one_clear_error(self):
+        (self.repo / "src" / "keep.ts").write_text("export const k = 2;\n")
+        git(self.repo, "commit", "-qam", "change")
+        shallow = self.tmp / "shallow"
+        subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{self.repo}", str(shallow)], check=True)
+        p = subprocess.run([sys.executable, str(BIN), "scan", self.base, "--repo", str(shallow)], capture_output=True, text=True,
+                           env=clean_env(AGENT_GUARD_CONFIG=str(self.cfg)))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(len(p.stderr.splitlines()), 1, p.stderr)
+        self.assertIn("fetch-depth: 0", p.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
