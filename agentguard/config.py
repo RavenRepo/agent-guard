@@ -10,6 +10,7 @@ import fnmatch
 import json
 import os
 import re
+import stat
 
 HOME = os.path.expanduser("~")
 SYSTEM_CONFIG = "/etc/agent-guard/config.json"
@@ -111,7 +112,14 @@ def load(explicit: str | None = None) -> dict:
     cfg = json.loads(json.dumps(DEFAULTS))
     path = config_path(explicit)
     errors = []
-    if os.path.isfile(path):
+    try:
+        mode = os.stat(path).st_mode
+    except FileNotFoundError:  # no policy: the defaults
+        mode = None
+    except OSError as e:  # such as a folder above it that can't be searched: say so, don't pass it off as no policy
+        mode = None
+        errors.append(f"{path}: {e}; using defaults")
+    if mode is not None and stat.S_ISREG(mode):
         try:
             with open(path, encoding="utf-8") as fh:
                 data = json.load(fh)
@@ -121,7 +129,7 @@ def load(explicit: str | None = None) -> dict:
                 errors.append(f"{path}: not a JSON object; using defaults")
         except (OSError, ValueError, RecursionError) as e:  # never raise: the hook loads this before failing open
             errors.append(f"{path}: {e}; using defaults")
-    elif os.path.exists(path):  # a folder, or a pipe that open would wait on
+    elif mode is not None:  # a folder, or a pipe that open would wait on
         errors.append(f"{path}: not a regular file; using defaults")
     errors += validate(cfg)
     cfg["_path"] = path
