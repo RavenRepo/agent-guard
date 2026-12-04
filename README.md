@@ -55,7 +55,7 @@ There are 23 data-driven rules, plus 8 built-in rules; run `agent-guard rules` f
 - **Content rules check only the lines the agent adds,** so existing code is never blocked. The test, gate and guard rules also look at what an edit removes, or at which file it touches.
 - **No inline overrides.** An override written in a comment is just another comment an agent can write. Exceptions live in the operator's policy: an `allow` entry carries an expiry date, a reason and an approver, and `disabled_rules` turns a rule off for every path. Neither can turn off `guard-tamper`.
 - **The policy belongs to the operator.** The system policy wins over anything in the agent's environment, and the hooks pin it.
-- **Evidence is a check the agent ran, not text it printed.** A claim needs a matching check whose result shows no failure: for Claude Code, a tool result that isn't flagged `is_error` and doesn't open with failure text such as `Exit code 1`; for Codex, tool output that holds no non-zero exit code. Printed text like `rc=0` does not count.
+- **Evidence is a check the agent ran, not text it printed.** A claim needs a matching check whose result shows no failure: for Claude Code, a tool result that isn't flagged `is_error` and doesn't open with failure text such as `Exit code 1`; for Codex, tool output that holds none of the failure markers the hook recognises, such as `Process exited with code 1`. Printed text like `rc=0` does not count.
 
 ## Quick start
 
@@ -112,7 +112,7 @@ This is the recommended setup. It is a root-owned install with system hooks (Cla
 sudo bash install/install.sh install --agent-user agent --enforce-paths /srv/work
 ```
 
-Start in `warn` mode, read the event log, then switch to `enforce`. In `warn` mode the hooks refuse nothing, but an unbacked success claim is still recorded as an unresolved verdict, and the user sees a message. See [docs/DEPLOY.md](https://github.com/RavenRepo/agent-guard/blob/main/docs/DEPLOY.md).
+Start in `warn` mode, read the event log, then switch to `enforce`. In `warn` mode the hooks refuse nothing, but an unbacked success claim found by a `block` rule is still recorded as an unresolved verdict when the event has a session id, and the user sees a message. See [docs/DEPLOY.md](https://github.com/RavenRepo/agent-guard/blob/main/docs/DEPLOY.md).
 
 ### CI
 
