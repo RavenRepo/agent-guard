@@ -121,7 +121,7 @@ def log_event(cfg: dict, record: dict) -> None:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(record) + "\n")
-    except OSError as exc:
+    except (OSError, ValueError) as exc:  # ValueError: a NUL in the name, or one that can't be encoded (UnicodeError)
         # The decision stands without the log line; say so where the operator can see it.
         sys.stderr.write(f"agent-guard: could not write {path}: {exc}\n")
 

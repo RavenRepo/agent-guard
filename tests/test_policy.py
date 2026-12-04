@@ -65,7 +65,7 @@ class Config(unittest.TestCase):
 
     def test_log_and_state_dir_must_be_absolute(self):
         # A relative path would follow the agent's working directory.
-        for value in ("events.jsonl", "state/x", "  ", "/tmp/a\0b", "~no-such-user-agent-guard/x"):
+        for value in ("events.jsonl", "state/x", "  ", "/tmp/a\0b", "~no-such-user-agent-guard/x", "/tmp/a\ud800b"):
             for key in ("log", "state_dir"):
                 cfg = dict(C.DEFAULTS, **{key: value})
                 self.assertEqual(len(C.validate(cfg)), 1, (key, value))
@@ -82,6 +82,15 @@ class Config(unittest.TestCase):
         cfg = dict(C.DEFAULTS, allow=[5, "type-escape", ["type-escape", "*"]])
         self.assertEqual(len(C.validate(cfg)), 3)
         self.assertEqual(cfg["allow"], [])
+
+    def test_a_path_list_holds_only_strings(self):
+        for key in ("enforce_paths", "exclude_paths", "guard_paths", "rule_packs"):
+            cfg = dict(C.DEFAULTS, **{key: [7, "/srv/work", None]})
+            self.assertEqual(C.validate(cfg), [f"{key} entry ignored: not a string"] * 2, key)
+            self.assertEqual(cfg[key], ["/srv/work"])
+        cfg = dict(C.DEFAULTS, roles=[{"role": "builder", "paths": ["/srv/*", 7]}])
+        self.assertEqual(len(C.validate(cfg)), 1)
+        self.assertEqual(cfg["roles"], [])
 
     def test_stop_blocks_must_be_a_positive_integer(self):
         for value in (True, False, 0, -1, 1.5, "2", None):
@@ -110,6 +119,15 @@ class Config(unittest.TestCase):
                 os.chdir(old)
             self.assertEqual(err.getvalue(), "")
             self.assertEqual(json.loads(Path(tmp, "bare.jsonl").read_text()), {"kind": "test"})
+
+    def test_a_log_path_that_can_t_be_opened_never_raises(self):
+        # The hook logs an unreadable event before its fail-open handling.
+        with tempfile.TemporaryDirectory() as tmp:
+            for log in (os.path.join(tmp, "a\ud800.jsonl"), os.path.join(tmp, "a\0.jsonl")):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    H.log_event({"log": log}, {"kind": "test"})
+                self.assertIn("agent-guard: could not write", err.getvalue())
 
     def test_roles_are_assigned_by_path_and_the_environment_cannot_loosen_them(self):
         cfg = dict(C.DEFAULTS, roles=[{"role": "builder", "paths": ["/work/builders/*"]}])

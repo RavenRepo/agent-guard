@@ -69,6 +69,9 @@ def validate(cfg: dict) -> list[str]:
         if not isinstance(cfg.get(key), list):
             errors.append(f"{key} must be a list; using the default")
             cfg[key] = list(DEFAULTS[key])
+    for key in ("enforce_paths", "exclude_paths", "guard_paths", "rule_packs"):
+        errors += [f"{key} entry ignored: not a string" for p in cfg[key] if not isinstance(p, str)]
+        cfg[key] = [p for p in cfg[key] if isinstance(p, str)]
     kept = []
     for a in cfg["allow"]:
         why = _valid_allow(a)
@@ -80,7 +83,8 @@ def validate(cfg: dict) -> list[str]:
     cfg["allow"] = kept
     roles = []
     for r in cfg["roles"]:
-        if isinstance(r, dict) and r.get("role") in ROLES and isinstance(r.get("paths"), list) and r["paths"]:
+        if (isinstance(r, dict) and r.get("role") in ROLES and isinstance(r.get("paths"), list) and r["paths"]
+                and all(isinstance(g, str) for g in r["paths"])):
             roles.append(r)
         else:
             errors.append(f"role entry ignored: {json.dumps(r)[:160]}")
@@ -90,6 +94,12 @@ def validate(cfg: dict) -> list[str]:
         value = cfg.get(key)
         if not isinstance(value, str) or "\0" in value or not os.path.isabs(os.path.expanduser(value)):
             errors.append(f"{key} must be an absolute path or start with ~; using the default")
+            cfg[key] = DEFAULTS[key]
+            continue
+        try:
+            os.fsencode(value)
+        except UnicodeError:  # such as an unpaired surrogate: no file can have that name
+            errors.append(f"{key} can't be encoded as a file name; using the default")
             cfg[key] = DEFAULTS[key]
     if type(cfg.get("stop_blocks")) is not int or cfg["stop_blocks"] < 1:  # bool is an int subclass: true is not 1
         errors.append("stop_blocks must be a positive integer; using 2")

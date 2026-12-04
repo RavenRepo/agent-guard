@@ -518,6 +518,20 @@ class ModesAndPacks(Base):
         self.assertEqual([r["kind"] for r in lines], ["error"] * 2 * len(payloads))
         self.assertNotIn("secret-payload", json.dumps(lines))
 
+    def test_a_malformed_policy_path_falls_back_and_the_hook_still_runs(self):
+        home = os.path.join(TMP, "home-malformed")  # the rejected log falls back to the default, under this home
+        e = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
+        e["HOME"] = home
+        default_log = os.path.join(home, ".local", "state", "agent-guard", "events.jsonl")
+        log = os.path.join(TMP, "malformed.jsonl")
+        for extra, payload, path, kind in (({"log": log + "\ud800"}, "", default_log, "error"),
+                                           ({"log": log, "rule_packs": [7]}, "{}", log, "config-error"),
+                                           ({"log": log, "enforce_paths": [7]}, "{}", log, "config-error")):
+            p = subprocess.run([sys.executable, BIN, "hook", "stop"], input=payload, capture_output=True, text=True,
+                               env={**e, **config(**extra)})
+            self.assertEqual((p.returncode, p.stdout.strip(), p.stderr), (0, "{}", ""), extra)
+            self.assertEqual(json.loads(Path(path).read_text().splitlines()[-1])["kind"], kind, extra)
+
     def test_a_rejected_allow_entry_is_logged_without_its_free_text(self):
         log = os.path.join(TMP, "config-error.jsonl")
         env = config(log=log, allow=[{"rule": "type-escape", "path": "*/legacy.ts", "until": "2999-01-01", "reason": "private-reason-text"},
