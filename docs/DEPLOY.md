@@ -55,7 +55,7 @@ The log is written to `/var/log/agent-guard/install-<time>.log`, which only admi
    - Run `agent-guard replay --since <date> --pattern <project>` to see real cases. It reports refused tool calls and rule hits separately, because one call can hit several rules.
 2. **Tune.** Fix false positives in the rules, or add `allow` entries. An entry is ignored unless it has a rule, a path, a real calendar date for `until`, a reason and an approver.
 3. **Enforce.** Before switching to `--mode enforce`, meet both of these:
-   - **Runner parity:** the full check runs `agent-guard scan <base> [--role builder]`. It applies the same path policy as the hooks to added, modified, deleted and renamed files.
+   - **Runner parity:** the full check runs `agent-guard scan <base> [--role builder]`. It applies the hooks' content rules and path policy to added, modified, deleted and renamed files. It checks guard files inside the repository, such as `.claude/settings.json`, but not the host paths the hooks guard, including `guard_paths`. The shell and claim rules run only in the hooks, because a diff holds no commands or replies.
    - **Completion evidence:** the controller treats work as complete only when `agent-guard verdicts --session <id>` exits 0 and the runner's own result for the named check on the exact commit is green.
 4. **Roles.** Assign builders by path in the policy: `"roles": [{"role": "builder", "paths": ["/srv/work/worktrees/*-builder-*"]}]`. Builders may not change tests. `AGENT_GUARD_ROLE=builder` at launch can add the role, but nothing can remove a role the policy assigns.
 5. **Guarded builds.** For contract-sized tasks, the dispatcher starts `agent-guard run`, and landing requires `agent-guard verify` on the exact commit.

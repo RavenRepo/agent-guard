@@ -33,7 +33,7 @@ Code review catches some of it, late. agent-guard catches it **before the edit o
 | Layer | When it runs | What you get |
 |---|---|---|
 | **Hooks** | Before every file edit and shell command, and when the agent stops (Claude Code and Codex hook events) | Shortcuts are refused with a reason the agent reads. A success claim needs a passing run of the *matching* check after the last code edit; an unbacked claim is refused, then recorded as an unresolved verdict. |
-| **Runner scan** | In CI or your full check, before merge | `agent-guard scan BASE` applies the same rules to the branch diff: additions, edits, deletions and renames. |
+| **Runner scan** | In CI or your full check, before merge | `agent-guard scan BASE` applies the content rules, and the rules about test, gate and guard files, to the branch diff: additions, edits, deletions and renames. The shell and claim rules run only in the hooks. |
 | **Guarded builds** | For tasks you define with a contract | The agent can only read granted files and submit edits. A change is accepted only if it reproduces the defect's fix in a sandbox, passes every behaviour case, and catches a planted bad implementation. The check is re-run on the exact commit before landing. |
 
 ## What it catches
@@ -109,9 +109,13 @@ Start in `warn` mode, read the event log, then switch to `enforce`. See [docs/DE
 
 ### CI
 
-Add the runner scan to your full check, so nothing that slipped past the hooks reaches `main`:
+Add the runner scan to your full check, so a shortcut that slipped past the hooks is caught before merge. The scan diffs against the base branch, so the checkout needs its history (`fetch-depth: 0`):
 
 ```yaml
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  with:
+    fetch-depth: 0
+    persist-credentials: false
 - run: pipx run --spec git+https://github.com/RavenRepo/agent-guard.git@v0.3.0 agent-guard scan origin/main
 ```
 

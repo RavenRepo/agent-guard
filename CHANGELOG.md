@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+- **The docs match the code.**
+  - The runner scan is described as it is: it applies the content rules and the rules about test, gate and guard files, while the shell and claim rules run only in the hooks. The README's CI example checks out with `fetch-depth: 0`, which the scan needs.
+
 ### Fixed
 - **Allow entries expire on Python 3.11+ too.** `until` must be written `YYYY-MM-DD`, and it is compared as a date. Python 3.11 and later also accept dates such as `20260101` and `2026-W01-1`, which, compared as text, never expired.
 - **A `warn` claim rule only logs.** At the Stop hook, a claim found by a `warn`-mode rule counted toward the refusal limit, and once the limit was reached it produced an unresolved verdict and a message to the user. Now only `block`-mode findings count; `warn` findings are logged.

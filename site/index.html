@@ -159,7 +159,7 @@
     </div>
     <div class="card">
       <h3>Runner scan</h3>
-      <p><code>agent-guard scan BASE</code> applies the same rules to the branch diff in CI: additions, edits, deletions and renames, so nothing that slipped past the hooks reaches main.</p>
+      <p><code>agent-guard scan BASE</code> applies the content rules, and the rules about test, gate and guard files, to the branch diff in CI: additions, edits, deletions and renames. A shortcut that slipped past the hooks is caught before merge. The shell and claim rules run only in the hooks.</p>
     </div>
     <div class="card">
       <h3>Guarded builds</h3>
