@@ -93,6 +93,25 @@ class Engine(unittest.TestCase):
             self.assertEqual(p.returncode, 1, p.stdout)
             self.assertIn(f"team-rule: duplicate id, already in {installed / 'team.json'}", p.stdout)
 
+    def test_rules_check_refuses_to_guess_between_two_installed_packs_of_one_name(self):
+        rule = lambda rid: {"id": rid, "kind": "line", "pattern": "zzz", "help": "h", "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b, staged = (Path(tmp, folder, "team.json") for folder in ("a", "b", "staged"))
+            for pack, rid in ((a, "from-a"), (b, "from-b"), (staged, "from-b")):
+                pack.parent.mkdir()
+                pack.write_text(json.dumps({"rules": [rule(rid)]}))
+            cfg = Path(tmp, "agent-guard.json")
+            cfg.write_text(json.dumps({"rule_packs": [str(a.parent), str(b.parent)]}))
+            # Installed over a/team.json, this copy would repeat b's id; the check can't know which pack it replaces.
+            p = cli("rules", "check", str(staged), cfg=str(cfg))
+            self.assertEqual(p.returncode, 1, p.stdout)
+            self.assertIn(f"ERROR {staged}: ", p.stdout)
+            for text in (str(a), str(b), "installed path"):
+                self.assertIn(text, p.stdout)
+            # A loaded pack checked at its own path is that pack.
+            p = cli("rules", "check", str(a), cfg=str(cfg))
+            self.assertEqual(p.returncode, 0, p.stdout)
+
     def test_a_pack_named_core_json_does_not_stand_in_for_the_core_pack(self):
         with tempfile.TemporaryDirectory() as tmp:
             pack = os.path.join(tmp, "core.json")

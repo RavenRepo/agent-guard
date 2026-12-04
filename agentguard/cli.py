@@ -26,16 +26,30 @@ def cmd_rules(args) -> int:
             print(f"{r.id:24} {r.kind:8}  {r.mode:5}  {r.help}  [{os.path.basename(r.pack)}]")
     elif args.action == "check":
         packs = list({os.path.realpath(p): p for p in args.packs or [R.CORE_PACK]}.values())  # each file once
-        real, names = {os.path.realpath(p) for p in packs}, {os.path.basename(p) for p in packs}
-        # Ids are unique across the built-in rules, the packs already loaded and the packs being checked.
-        # A checked pack stands in for the loaded pack with its file name, such as a staged copy of an installed pack.
+        # Ids are unique across the built-in rules, the packs already loaded and the packs being checked. A checked pack
+        # stands in for the loaded pack at its real path, or else for the one loaded pack with its file name, such as a
+        # staged copy of an installed pack; with several of that name, which one it replaces can't be guessed.
         # The core pack is matched only by its real path: a pack can't replace core rules, whatever its name.
         core = os.path.realpath(R.CORE_PACK)
+        loaded = {os.path.realpath(r.pack) for r in rules}
+        replaced, ambiguous = set(), {}
+        for path in packs:
+            named = sorted(p for p in loaded - {core} if os.path.basename(p) == os.path.basename(path))
+            if os.path.realpath(path) in loaded:
+                replaced.add(os.path.realpath(path))
+            elif len(named) == 1:
+                replaced.add(named[0])
+            elif named:
+                ambiguous[path] = named
         seen = dict.fromkeys(R.BUILTIN, "the built-in rules")
-        seen.update((r.id, r.pack) for r in rules if os.path.realpath(r.pack) not in real
-                    and (os.path.basename(r.pack) not in names or os.path.realpath(r.pack) == core))
+        seen.update((r.id, r.pack) for r in rules if os.path.realpath(r.pack) not in replaced)
         failed = 0
         for path in packs:
+            if path in ambiguous:
+                print("ERROR", f"{path}: {len(ambiguous[path])} loaded packs are named {os.path.basename(path)} "
+                      f"({', '.join(ambiguous[path])}); pass the installed path of the pack it replaces")
+                failed += 1
+                continue
             raws, errs = R.read_pack(path)
             for e in errs:
                 print("ERROR", e)
