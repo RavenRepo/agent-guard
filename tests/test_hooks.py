@@ -357,6 +357,14 @@ class StopClaims(Base):
         self.assertEqual([(r["kind"], r["agent"]) for r in lines], [("subagent-not-judged", "ag-1")])
         self.assertNotIn("tests pass", json.dumps(lines))
 
+    def test_an_invalid_state_dir_or_log_falls_back_to_the_default(self):
+        # Not a path: the default under HOME is used, instead of every stop failing open.
+        home = os.path.join(TMP, "home-defaults")
+        env = {**config(state_dir=5, log=5), "HOME": home}
+        self.refused(self.stop([self.call("1", "Edit"), self.result("1"), self.say("All tests pass.")], session="s-def", env=env), "unbacked-claim")
+        self.assertTrue(os.path.isfile(os.path.join(home, ".local", "state", "agent-guard", "stops", "s-def.json")))
+        self.assertTrue(os.path.isfile(os.path.join(home, ".local", "state", "agent-guard", "events.jsonl")))
+
     def test_codex_stop_payload(self):
         # Codex sends last_assistant_message and no transcript for ephemeral sessions; exit 0 must print JSON.
         env = config(state_dir=os.path.join(TMP, "state2"))
