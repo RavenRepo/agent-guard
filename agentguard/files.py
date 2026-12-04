@@ -60,11 +60,14 @@ def is_gate_config(path: str) -> bool:
 def package_guard_paths(package: str) -> list[str]:
     """agent-guard's own code. A source checkout, or the team install's lib directory, holds bin/agent-guard beside the
     package: guard that whole folder. A wheel puts the package in site-packages, beside unrelated modules: guard only
-    the package and the launcher."""
+    the package and the launcher, in the scripts folder of the default or the user install scheme."""
     parent = os.path.dirname(package)
     if os.path.isfile(os.path.join(parent, "bin", "agent-guard")):
         return [parent]
-    return [package, os.path.join(sysconfig.get_path("scripts"), "agent-guard")]
+    # The two usual scripts folders, not the wheel's RECORD, which every hook call would have to read. A launcher put
+    # elsewhere, with --prefix or --target, is not guarded.
+    return [package, os.path.join(sysconfig.get_path("scripts"), "agent-guard"),
+            os.path.join(sysconfig.get_path("scripts", f"{os.name}_user"), "agent-guard")]
 
 
 PACKAGE_PATHS = package_guard_paths(os.path.dirname(os.path.realpath(__file__)))
