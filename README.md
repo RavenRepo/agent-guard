@@ -102,7 +102,7 @@ agent-guard runs inside every agent session, so check what you install: see [Ver
 
 ### A team host or a fleet of agents
 
-This is the recommended setup. It is a root-owned install with system hooks (Claude Code managed settings, and `/etc/codex/hooks.json`, which Codex trusts by policy). It runs an activation proof with the real clients and rolls back if the proof fails.
+This is the recommended setup. It is a root-owned install with system hooks (Claude Code managed settings, and `/etc/codex/hooks.json`, which Codex trusts by policy). It runs an activation proof with the real clients and rolls back the hook registrations if the proof fails.
 
 ```sh
 sudo bash install/install.sh install --agent-user agent --enforce-paths /srv/work
