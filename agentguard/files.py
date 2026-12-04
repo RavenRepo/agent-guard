@@ -5,7 +5,7 @@ import os
 import re
 import subprocess
 
-from .config import HOME, SYSTEM_CONFIG, config_path
+from .config import DEFAULTS, HOME, SYSTEM_CONFIG, config_path
 
 CODE_EXT = {".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs",
             ".java", ".kt", ".swift", ".rb", ".php", ".cs", ".sql", ".sh", ".bash"}
@@ -63,6 +63,8 @@ def guard_paths(cfg: dict) -> list[str]:
              os.path.join(HOME, ".codex", "hooks.json"), os.path.join(HOME, ".codex", "config.toml"),
              "/etc/claude-code", "/etc/codex"]
     paths += [os.path.expanduser(p) for p in cfg.get("guard_paths", [])]
+    # Verdicts, refusal counters and the event log: an agent that deletes its verdict would pass as done.
+    paths += [os.path.expanduser(cfg.get(k) or DEFAULTS[k]) for k in ("state_dir", "log")]
     return [os.path.realpath(p) for p in paths]
 
 
