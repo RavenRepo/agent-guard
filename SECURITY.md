@@ -67,6 +67,7 @@ agent-guard runs inside every agent session, and its installer runs as root, so 
   sha=$(gh api "repos/RavenRepo/agent-guard/commits/v$v" --jq .sha) &&
     case "$(gh api "repos/RavenRepo/agent-guard/compare/$sha...main" --jq .status)" in
       ahead|identical) ;; *) echo "v$v is not on main" >&2; false ;; esac &&
+    gh release download "v$v" --repo RavenRepo/agent-guard --pattern "$f" &&
     gh attestation verify "$f" --repo RavenRepo/agent-guard \
       --signer-workflow RavenRepo/agent-guard/.github/workflows/release.yml \
       --source-ref "refs/tags/v$v" --source-digest "$sha" --deny-self-hosted-runners &&
