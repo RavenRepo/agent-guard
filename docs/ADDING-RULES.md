@@ -41,7 +41,7 @@ A rule pack is a JSON file with a `rules` list.
 
 | Field | Values |
 |---|---|
-| `id` | Lowercase words joined with `-`. Unique across all packs. |
+| `id` | Lowercase words joined with `-`. Unique across the built-in rules and all packs: `rules check` rejects a duplicate, and loading reports and skips it. |
 | `kind` | `line`: each added line. `blob`: the added text as one string, for multi-line patterns. `shell`: each segment of a shell command, with quoted strings and heredoc bodies removed. `claim`: the agent's final message. |
 | `pattern`, `flags` | A Python regular expression. `flags` may contain `i`, `m` and `s`. |
 | `part` (line) | `all`, `code` (the line without its comment), or `comment` (the comment text only) |

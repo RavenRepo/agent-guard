@@ -55,6 +55,24 @@ class Engine(unittest.TestCase):
             self.assertTrue(any("duplicate id" in e for e in errors))
             self.assertEqual(sum(r.id == "type-escape" for r in rules), 1)
 
+    def test_rule_ids_are_unique_across_packs(self):
+        rule = {"id": "dup-rule", "kind": "line", "pattern": "zzz", "help": "h", "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            one, two = os.path.join(tmp, "one.json"), os.path.join(tmp, "two.json")
+            Path(one).write_text(json.dumps({"rules": [rule, rule]}))
+            Path(two).write_text(json.dumps({"rules": [rule]}))
+            p = cli("rules", "check", one)
+            self.assertEqual(p.returncode, 1, p.stdout)
+            self.assertIn("dup-rule: duplicate id", p.stdout)
+            Path(one).write_text(json.dumps({"rules": [rule]}))
+            self.assertEqual(cli("rules", "check", one).returncode, 0)
+            p = cli("rules", "check", one, two)
+            self.assertEqual(p.returncode, 1, p.stdout)
+            self.assertIn("dup-rule: duplicate id", p.stdout)
+            rules, errors = R.load({"rule_packs": [one, two]})
+            self.assertTrue(any("duplicate id" in e for e in errors))
+            self.assertEqual(sum(r.id == "dup-rule" for r in rules), 1)
+
     def test_calibration_on_this_repository_is_clean(self):
         # The product's own code must pass its own rules.
         p = cli("files", os.path.join(ROOT, "agentguard"), os.path.join(ROOT, "examples"), os.path.join(ROOT, "install"))
