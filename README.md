@@ -79,6 +79,8 @@ pipx install git+https://github.com/RavenRepo/agent-guard.git@v0.3.0
 agent-guard selftest
 ```
 
+agent-guard isn't on PyPI: the `agent-guard` package there is a different project. Install only from this repository, by tag.
+
 agent-guard runs inside every agent session, so check what you install: see [Verifying what you install](SECURITY.md#verifying-what-you-install).
 
 ## Set up the hooks
