@@ -138,6 +138,11 @@ class TestProtection(Base):
             env = config(allow=[{"rule": "gate-config", "path": "*/tsconfig.json", "until": until, "reason": "r", "approved_by": "owner"}])
             self.refused(edit("tsconfig.json", "a", "b", env), "gate-config")
 
+    def test_an_entry_still_applies_on_its_until_day(self):
+        env = config(allow=[{"rule": "gate-config", "path": "*/tsconfig.json", "until": datetime.date.today().isoformat(),
+                             "reason": "r", "approved_by": "owner"}])
+        self.passed(edit("tsconfig.json", "a", "b", env))
+
 
 class ShellRules(Base):
     def test_shell_patterns(self):
@@ -316,7 +321,7 @@ class StopClaims(Base):
     def substop(self, main, own, env, agent="ag-1", active=False, own_path=True):
         """A Claude Code SubagentStop: the main session's transcript, and the subagent's own."""
         paths = {}
-        for name, entries in (("main", main), (agent, own)):
+        for name, entries in (("main", main), ("own", own)):
             paths[name] = os.path.join(TMP, f"sub-{name}.jsonl")
             with open(paths[name], "w") as fh:
                 for e in entries:
@@ -324,7 +329,7 @@ class StopClaims(Base):
         event = {"hook_event_name": "SubagentStop", "cwd": REPO, "session_id": "s-sub", "stop_hook_active": active,
                  "transcript_path": paths["main"], "agent_id": agent, "last_assistant_message": "All tests pass."}
         if own_path:
-            event["agent_transcript_path"] = paths[agent]
+            event["agent_transcript_path"] = paths["own"]
         return run("stop", event, env)
 
     def test_a_subagent_is_judged_on_its_own_transcript(self):
@@ -350,6 +355,17 @@ class StopClaims(Base):
         with open(log) as fh:
             self.assertEqual([(r["kind"], r.get("agent")) for r in map(json.loads, fh)],
                              [("stop", None), ("stop", "ag-1"), ("stop", "ag-1"), ("stop-persisted", "ag-1")])
+
+    def test_a_hostile_agent_id_stays_in_the_state_folder(self):
+        state = os.path.join(TMP, "state-hostile")
+        env = config(state_dir=state, stop_blocks=1)
+        edited = [self.call("1", "Edit"), self.result("1")]
+        for agent in ("../../escape", "a/b", "x" * 300):
+            self.refused(self.substop(edited, edited, env, agent=agent), "unbacked-claim")
+            self.assertEqual(self.substop(edited, edited, env, agent=agent, active=True)[0], 0)
+        self.assertEqual(sorted(os.listdir(state)), ["stops", "verdicts"])
+        self.assertEqual(sorted(os.listdir(os.path.join(state, "verdicts"))),
+                         ["s-sub.ab.json", "s-sub.escape.json", "s-sub." + "x" * 80 + ".json"])
 
     def test_a_subagent_without_its_transcript_is_not_judged(self):
         log = os.path.join(TMP, "sub-log.jsonl")
