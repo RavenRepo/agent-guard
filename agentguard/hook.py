@@ -167,11 +167,12 @@ def decide(findings: list[R.Finding], cfg: dict, event: dict, kind: str) -> int:
 def _session_file(cfg: dict, folder: str, session: str, agent: str = "") -> str:
     """One file per session, or per session and subagent: the "." between them can't occur in either part. A clean id
     (ASCII letters, digits, - and _, up to 80 characters) is the name as it is; one that had to be cleaned or shortened
-    gets a hash of the original, so two ids never share a file and a name stays under 200 bytes."""
+    gets "+" and a hash of the original, so two ids never share a file and a name stays under 200 bytes. A clean id
+    can't hold "+", so it never names the file of a hashed one."""
     def safe(s) -> str:
         s = str(s)
         clean = "".join(ch for ch in s if ch.isascii() and (ch.isalnum() or ch in "-_"))[:80]
-        return clean if clean == s else f"{clean}-{hashlib.sha256(s.encode('utf-8', 'surrogatepass')).hexdigest()[:12]}"
+        return clean if clean == s else f"{clean}+{hashlib.sha256(s.encode('utf-8', 'surrogatepass')).hexdigest()[:12]}"
     name = (safe(session) or "unknown") + (f".{safe(agent) or 'unknown'}" if agent else "")
     return os.path.join(os.path.expanduser(cfg.get("state_dir") or C.DEFAULTS["state_dir"]), folder, name + ".json")
 
