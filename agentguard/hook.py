@@ -100,11 +100,11 @@ def allowed(f: R.Finding, cfg: dict) -> bool:
         return False
     if f.rule in (cfg.get("disabled_rules") or []):
         return True
-    today = _dt.date.today().isoformat()
+    today = _dt.date.today()
     for a in cfg.get("allow") or []:
         if a.get("rule") not in (f.rule, "*"):
             continue
-        if a.get("until") and str(a["until"]) < today:
+        if a.get("until") and _dt.date.fromisoformat(a["until"]) < today:
             continue
         if fnmatch.fnmatch(f.path or "", a.get("path", "*")):
             return True

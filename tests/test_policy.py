@@ -39,6 +39,15 @@ class Config(unittest.TestCase):
         self.assertEqual(len(cfg["allow"]), 1)
         self.assertEqual(len(errors), 5)
 
+    def test_until_must_be_written_yyyy_mm_dd(self):
+        # Python 3.11+ also reads these as dates; compared with today's date as text, they would never expire.
+        for until in ("20270101", "2027-W01-1"):
+            cfg = dict(C.DEFAULTS, allow=[{"rule": "type-escape", "path": "*", "until": until, "reason": "r", "approved_by": "maintainer"}])
+            errors = C.validate(cfg)
+            self.assertEqual(cfg["allow"], [], until)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("YYYY-MM-DD", errors[0])
+
     def test_roles_are_assigned_by_path_and_the_environment_cannot_loosen_them(self):
         cfg = dict(C.DEFAULTS, roles=[{"role": "builder", "paths": ["/work/builders/*"]}])
         C.validate(cfg)
