@@ -335,7 +335,8 @@ class StopClaims(Base):
         self.refused(self.substop(tested, edited, env, agent="ag-2"), "unbacked-claim")
 
     def test_a_subagent_has_its_own_refusals_and_verdict(self):
-        env = config(state_dir=os.path.join(TMP, "state-sub2"), stop_blocks=1)
+        log = os.path.join(TMP, "sub-verdict.jsonl")
+        env = config(state_dir=os.path.join(TMP, "state-sub2"), stop_blocks=1, log=log)
         edited = [self.call("1", "Edit"), self.result("1")]
         self.refused(self.stop(edited + [self.say("All tests pass.")], session="s-sub", env=env), "unbacked-claim")
         self.refused(self.substop(edited, edited, env), "unbacked-claim")  # the main session's refusal isn't the subagent's
@@ -346,6 +347,9 @@ class StopClaims(Base):
                            env={**{k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}, **env})
         self.assertEqual(v.returncode, 1, v.stdout)
         self.assertEqual([(x["status"], x.get("agent")) for x in map(json.loads, v.stdout.splitlines())], [("unresolved", "ag-1")])
+        with open(log) as fh:
+            self.assertEqual([(r["kind"], r.get("agent")) for r in map(json.loads, fh)],
+                             [("stop", None), ("stop", "ag-1"), ("stop", "ag-1"), ("stop-persisted", "ag-1")])
 
     def test_a_subagent_without_its_transcript_is_not_judged(self):
         log = os.path.join(TMP, "sub-log.jsonl")

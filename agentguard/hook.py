@@ -149,6 +149,7 @@ def record(findings: list[R.Finding], cfg: dict, event: dict, kind: str) -> list
     if live:
         log_event(cfg, {"ts": now(), "kind": kind, "mode": cfg.get("mode"), "tool": event.get("tool_name"),
                         "cwd": event.get("cwd"), "session": event.get("session_id"), "host": os.uname().nodename,
+                        **({"agent": event["agent_id"]} if event.get("agent_id") else {}),  # a subagent or teammate
                         "findings": [{"rule": f.rule, "rule_mode": f.mode, "path": f.path, "line": f.line,
                                       "sha": hashlib.sha256(f.text.encode()).hexdigest()[:12]} for f in live]})
     return live
