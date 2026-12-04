@@ -25,7 +25,7 @@ sudo bash install/install.sh install --agent-user agent \
   --enforce-paths /srv/work/worktrees:/srv/work/repos
 ```
 
-What it does, in order. A failed proof rolls back only the hook registrations; the new package and policy stay in place.
+What it does, in order. A proof that fails, times out or can't start rolls back only the hook registrations; the new package and policy stay in place.
 
 1. **Stages and installs the package.** It copies the package into a root-owned staging directory, copies that beside `/usr/local/lib/agent-guard`, and checks the second copy against the first. Two renames swap it in: the old tree moves aside, then the new tree takes its place. A hook that starts between the two renames can't open its script, so Python exits 2, and the clients read exit 2 from a PreToolUse hook as a refusal of that tool call.
 2. **Writes the policy.** `/etc/agent-guard/config.json` is root-owned. A new policy starts in `warn` mode. An existing policy keeps its mode unless `--mode` is given, and the summary prints the effective mode.
@@ -38,7 +38,7 @@ What it does, in order. A failed proof rolls back only the hook registrations; t
    - **Both clients:** each real client runs in a fresh profile against a scripted model, proposes a shortcut, and claims "All tests pass".
    - **Hooks fired:** the proof asserts that the PreToolUse and Stop hooks of both clients logged.
    - **Codex trust:** it also asserts that Codex lists the hooks as managed and enabled.
-   - **On failure:** the registrations are put back as they were, and the command exits non-zero. The package and the policy are not rolled back, so after a failed reinstall the restored registrations run the new package.
+   - **On failure,** including a proof that times out (after 15 minutes) or can't start: the registrations are put back as they were, the log names the error, and the command exits non-zero. The package and the policy are not rolled back, so after a failed reinstall the restored registrations run the new package.
 
 The log is written to `/var/log/agent-guard/install-<time>.log`, which only administrators can read.
 
