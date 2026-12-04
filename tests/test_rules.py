@@ -73,6 +73,26 @@ class Engine(unittest.TestCase):
             self.assertTrue(any("duplicate id" in e for e in errors))
             self.assertEqual(sum(r.id == "dup-rule" for r in rules), 1)
 
+    def test_rules_check_counts_each_pack_once(self):
+        rule = {"id": "team-rule", "kind": "line", "pattern": "zzz", "help": "h", "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            installed, staged, other = Path(tmp, "rules.d"), Path(tmp, "staged"), Path(tmp, "other.json")
+            installed.mkdir()
+            staged.mkdir()
+            Path(installed, "team.json").write_text(json.dumps({"rules": [rule]}))
+            Path(staged, "team.json").write_text(json.dumps({"rules": [dict(rule, help="new help")]}))
+            other.write_text(json.dumps({"rules": [rule]}))
+            cfg = Path(tmp, "agent-guard.json")
+            cfg.write_text(json.dumps({"rule_packs": [str(installed)]}))
+            # A staged copy of an installed pack replaces it, and a pack named twice is read once.
+            for packs in ([str(staged / "team.json")], [str(installed / "team.json")] * 2):
+                p = cli("rules", "check", *packs, cfg=str(cfg))
+                self.assertEqual(p.returncode, 0, p.stdout)
+            # The same id in a different pack is still a duplicate, and the error names that pack.
+            p = cli("rules", "check", str(other), cfg=str(cfg))
+            self.assertEqual(p.returncode, 1, p.stdout)
+            self.assertIn(f"team-rule: duplicate id, already in {installed / 'team.json'}", p.stdout)
+
     def test_replay_rule_filters_built_in_rules_and_refuses_unknown_ids(self):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "proj").mkdir()
