@@ -1,8 +1,9 @@
 name: Release artifacts
 
 # When a maintainer publishes a release, build the sdist and wheel from its tag with the hash-pinned tools, sign build
-# provenance for them (Sigstore, via GitHub artifact attestations) and attach them with a SHA256SUMS file.
-# The build job holds a read-only token; only the publish job, which runs no project code, can write.
+# provenance for them (Sigstore, via GitHub artifact attestations) and attach them with a SHA256SUMS file. Then, once a
+# maintainer approves the pypi environment, upload the same wheel and sdist to PyPI as ravenrepo-agent-guard.
+# The build job holds a read-only token; only the jobs that run no project code can write or publish.
 # Verify a download as shown in SECURITY.md ("Verifying what you install").
 on:
   release:
@@ -45,7 +46,7 @@ jobs:
           "$RUNNER_TEMP/build-env/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r .github/build-requirements.txt
           rm -rf dist
           "$RUNNER_TEMP/build-env/bin/python" -m build --no-isolation
-          test "$(LC_ALL=C ls dist)" = "$(printf '%s\n' "agent_guard-${TAG#v}-py3-none-any.whl" "agent_guard-${TAG#v}.tar.gz")"
+          test "$(LC_ALL=C ls dist)" = "$(printf '%s\n' "ravenrepo_agent_guard-${TAG#v}-py3-none-any.whl" "ravenrepo_agent_guard-${TAG#v}.tar.gz")"
           cd dist && sha256sum -- * > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -95,3 +96,24 @@ jobs:
               echo "::error::$name is already on the release with different content"; exit 1
             fi
           done
+
+  pypi:
+    name: Publish to PyPI
+    # Last, because a file on PyPI can never be replaced: only after the GitHub release has the same attested files.
+    # Re-run only this job if it fails; it reuses the build above, and PyPI accepts a file it already has unchanged.
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi # waits for a maintainer's approval; PyPI trusts only this workflow, in this environment
+      url: https://pypi.org/project/ravenrepo-agent-guard/
+    permissions:
+      id-token: write # Trusted Publishing to PyPI, and signing the PEP 740 attestations
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Keep only the summed wheel and sdist
+        run: cd dist && sha256sum -c SHA256SUMS && rm SHA256SUMS
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-guard"
+name = "ravenrepo-agent-guard"
 dynamic = ["version"]
 description = "Guardrails for AI coding agents: refuse shortcuts at edit time, gate 'all tests pass' claims on real checks, and prove behaviour for guarded builds."
 readme = "README.md"
