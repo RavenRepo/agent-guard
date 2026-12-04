@@ -61,8 +61,8 @@ Other commands, such as `scan` and `verdicts`, start at step 2. An invalid setti
 | Key | Default | Meaning |
 |---|---|---|
 | `mode` | `"enforce"` | `enforce` refuses; `warn` only logs. Any other value means `enforce`. The mode applies to the hooks; `scan` exits 1 on a `block` finding in either mode. |
-| `enforce_paths` | `[]` | Directories the hooks enforce in. Empty means everywhere. |
-| `exclude_paths` | `[]` | Directories the hooks never enforce in. They win over `enforce_paths`. |
+| `enforce_paths` | `[]` | Directories the hooks enforce in. Empty means everywhere. `guard-tamper` applies everywhere, whatever this and `exclude_paths` say. |
+| `exclude_paths` | `[]` | Directories the hooks don't enforce in, except for `guard-tamper`. They win over `enforce_paths`. |
 | `roles` | `[]` | `[{"role": "builder", "paths": [glob, ...]}]`. Builders may not change tests. |
 | `disabled_rules` | `[]` | Rule ids that never refuse, on any path. `guard-tamper` can't be disabled. |
 | `allow` | `[]` | Exceptions: `{"rule", "path", "until", "reason", "approved_by"}`, all required. `path` is a glob, and `until` is a date written `YYYY-MM-DD`; the entry stops applying after that day. `"rule": "*"` covers every rule except `guard-tamper`. |

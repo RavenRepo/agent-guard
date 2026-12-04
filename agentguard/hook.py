@@ -259,7 +259,8 @@ def run(kind: str, config_file: str | None = None) -> int:
         if kind == "pre":
             findings = pre_findings(event, cfg, rules)
             if not in_scope([cwd] + [f.path for f in findings if f.path], cfg):
-                return 0
+                # The guard's own files, state and log sit outside most workspaces: protect them wherever the agent is.
+                findings = [f for f in findings if f.rule == "guard-tamper"]
             return decide(findings, cfg, event, kind)
         if kind == "stop":
             if not in_scope([cwd], cfg):
