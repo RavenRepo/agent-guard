@@ -121,6 +121,8 @@ def load(explicit: str | None = None) -> dict:
                 errors.append(f"{path}: not a JSON object; using defaults")
         except (OSError, ValueError, RecursionError) as e:  # never raise: the hook loads this before failing open
             errors.append(f"{path}: {e}; using defaults")
+    elif os.path.exists(path):  # a folder, or a pipe that open would wait on
+        errors.append(f"{path}: not a regular file; using defaults")
     errors += validate(cfg)
     cfg["_path"] = path
     cfg["_errors"] = errors
