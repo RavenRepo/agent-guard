@@ -5,6 +5,10 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Changed
+- **Install instructions** in the README and on the website pin the `v0.3.0` tag instead of `main`.
+- **SECURITY.md:** response targets, scope, safe harbour, how to verify a release, and how the project protects itself.
+- **CONTRIBUTING.md:** rules for test data and privacy, AI-assisted contributions, workflow changes, commits and licensing. The pull request template asks about AI assistance, test data and workflow changes.
+- **CODEOWNERS** also covers `.github/` and `SECURITY.md`.
 - **The docs match the code.**
   - The runner scan is described as it is: it applies the content rules and the rules about test, gate and guard files, while the shell and claim rules run only in the hooks. The README's CI example checks out with `fetch-depth: 0`, which the scan needs.
   - The README says guarded builds run with Claude Code, shows the refusal message in full, says content rules check only added lines while the test, gate and guard rules also look at removals and touched files, and it states the guarded-build acceptance conditions as `docs/CONTRACTS.md` does.
@@ -28,11 +32,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Least-privilege workflows.** Write permissions are granted per job, and checkouts no longer keep credentials.
 - **Dependabot** now also updates the build tools (with the `uv` updater, which keeps the universal lock), and waits 7 days before proposing a new version.
 - **A hidden-text test** (`tests/test_hidden_text.py`) fails on bidirectional controls, invisible fillers, zero-width, control and tag characters, lone carriage returns and stacked variation selectors in tracked files and file names, and on non-ASCII Python identifiers.
-- **Install instructions** in the README and on the website pin the `v0.3.0` tag instead of `main`.
-- **SECURITY.md:** response targets, scope, safe harbour, how to verify a release, and how the project protects itself.
-- **CONTRIBUTING.md:** rules for test data and privacy, AI-assisted contributions, workflow changes, commits and licensing. The pull request template asks about each.
 
 ## [0.3.0] - 2026-11-26
+
+The first public release. Versions 0.2.0 and 0.1.0 below were internal and never published.
 
 ### Added
 - **Packaging.** `pyproject.toml` with an `agent-guard` console script and the core rule pack as package data. `python -m agentguard` also works.
@@ -58,9 +61,9 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Removed
 - The example contract that depended on a private repository. The self-contained classifier example remains.
 
-## [0.2.0] - 2026-11-26
+## 0.2.0 - 2026-11-26
 
-These changes answer an independent review of the hook prototype (request changes before any warn rollout). Each finding applied to this product as well.
+These changes answer an independent review of the earlier hooks prototype, which asked for changes before any rollout in `warn` mode. Each of its findings also applied to agent-guard.
 
 - **Activation is proven with the real clients.**
   - `agent-guard prove` runs Claude Code and Codex in fresh profiles against scripted models on loopback, and asserts that both the PreToolUse and the Stop hook logged.
@@ -85,11 +88,11 @@ These changes answer an independent review of the hook prototype (request change
 - **Repository detection** requires a real `.git` (a directory with `HEAD`, or a `gitdir:` file). A stray `/tmp/.git` no longer turns scratch files into product code.
 - **Replay** reports refused tool calls separately from rule hits, filters turn ends to the same window, and accepts `--role`.
 
-## [0.1.0] - 2026-11-26
+## 0.1.0 - 2026-11-26
 
-First release. It combines the two prototypes built on 2026-11-26.
+The first internal version. It combines two prototypes built on 2026-11-26: one for the hooks, and one for guarded builds.
 
-**From the hook prototype**
+**From the hooks prototype**
 - Hooks for Claude Code and Codex: refusals before each tool call, and a check of success claims when the agent stops.
 - The runner-side diff scan.
 
@@ -99,8 +102,11 @@ First release. It combines the two prototypes built on 2026-11-26.
 **Changes made while combining them**
 - **One rule engine.** Its pattern rules live in JSON packs. Each rule carries fault and clean examples, and `selftest` and `rules check` run them. Extra packs can add rules, but can't replace core ones. Rules can run in `warn` mode.
 - **Guarded builds use the full content rules,** not the earlier three-rule screen.
-- **The sandbox-aware bypass from the prototype review is closed.**
+- **A sandbox-aware bypass found in an earlier review is closed.**
   - The new `sandbox-probe` rule refuses checks on `PATH`, `HOME`, the working directory, `/.dockerenv` and fixed mount paths.
   - Each contract gets a randomised, ordinary-looking layout with a normal `PATH`. This is contract format 2, with `{src}`, `{checks}` and `{node}` placeholders.
 - **`agent-guard replay`** measures a rule against recorded sessions before enforcing it.
 - **A system install** with root-owned files, managed Claude settings, warn mode by default, a planted-fault proof and undo.
+
+[Unreleased]: https://github.com/RavenRepo/agent-guard/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/RavenRepo/agent-guard/releases/tag/v0.3.0
