@@ -4,5 +4,19 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # A new version waits a week before it is proposed, so a hijacked release is usually caught and pulled first.
+    # Security updates are not delayed.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci"
+  # The uv updater re-runs `uv pip compile` with the flags in the file's header (--universal, --python-version 3.10),
+  # so the hash-pinned build tools stay valid on every supported Python.
+  - package-ecosystem: uv
+    directory: /.github
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "ci"

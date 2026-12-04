@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Until 1.0, a minor version may change behaviour.
 
+## [Unreleased]
+
+### Security
+- **Release provenance.** A release workflow builds the wheel and sdist from the published tag (refusing a commit that isn't on `main`) in a job with a read-only token. A second job signs build provenance for them (GitHub artifact attestations) and attaches them with a `SHA256SUMS` file.
+- **Hash-pinned build tools.** CI and releases install `build` and `setuptools` only from `.github/build-requirements.txt`, and build without isolation, so their builds fetch nothing unpinned.
+- **Least-privilege workflows.** Write permissions are granted per job, and checkouts no longer keep credentials.
+- **Dependabot** now also updates the build tools (with the `uv` updater, which keeps the universal lock), and waits 7 days before proposing a new version.
+- **A hidden-text test** (`tests/test_hidden_text.py`) fails on bidirectional controls, invisible fillers, zero-width, control and tag characters, lone carriage returns and stacked variation selectors in tracked files and file names, and on non-ASCII Python identifiers.
+- **Install instructions** in the README and on the website pin the `v0.3.0` tag instead of `main`.
+- **SECURITY.md:** response targets, scope, safe harbour, how to verify a release, and how the project protects itself.
+- **CONTRIBUTING.md:** rules for test data and privacy, AI-assisted contributions, workflow changes, commits and licensing. The pull request template asks about each.
+
 ## [0.3.0] - 2026-11-26
 
 ### Added

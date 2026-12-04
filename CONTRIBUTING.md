@@ -1,6 +1,14 @@
 # Contributing to agent-guard
 
-Thanks for helping. The most valuable contributions are a **shortcut no rule catches yet**, and a **false positive**, meaning a rule that refused honest work. Both make every user's agents more trustworthy.
+Thanks for helping. The most valuable contributions are a **shortcut no rule catches yet** and a **false positive**, meaning a rule that refused honest work. Both make every user's agents more trustworthy.
+
+agent-guard runs inside other people's agent sessions, and its installer runs as root. We review every change as security-relevant, and this guide explains what that means for you.
+
+## Before you start
+
+- **Small fixes, docs, new rule examples:** open a pull request.
+- **A new rule, a change to the policy engine, the hooks, the broker or the installer:** open an issue first, so we can agree the approach before you write it.
+- **A way around the guard:** don't open an issue or a pull request. Report it privately, as described in [SECURITY.md](SECURITY.md).
 
 ## Ground rules
 
@@ -8,6 +16,7 @@ Thanks for helping. The most valuable contributions are a **shortcut no rule cat
 - **A rule must prove it can fail.** Every pattern rule ships with `refuse` examples (the fault) and `allow` examples (the clean twin), and `agent-guard rules check` runs them. A built-in rule gets the same pair as tests.
 - **Fail open, and say so.** A bug in the guard must never stop every agent. Errors are logged and the action proceeds. Don't add a code path that swallows an error silently; the guard's own rules apply to its code (`tests/test_rules.py`).
 - **No inline escape hatches.** An override written in a comment is a comment an agent can write. Exceptions belong in the operator's policy file.
+- **No network, no telemetry.** The guard never calls out. Tests that need a model use the scripted one on loopback.
 
 ## Development setup
 
@@ -35,17 +44,51 @@ Follow [docs/ADDING-RULES.md](docs/ADDING-RULES.md):
 
 New rules land in `warn` mode unless the replay shows almost no false positives.
 
+## Test data and privacy
+
+Everything you commit is public and permanent. Keep it synthetic:
+
+- **Never commit a real secret**, even an expired or revoked one. Build fake ones that can't be mistaken for real ones. Secret scanning blocks pushes that look like known credential formats.
+- **No real people, hosts or paths.** Use `example.com` and `example.org`, the documentation addresses `192.0.2.0/24` and `2001:db8::/32`, and users like `dev` or `agent`. Don't paste your own username, home directory, hostnames, internal URLs or email addresses.
+- **Scrub recorded sessions** before you attach them to an issue or a pull request: event logs, transcripts and `replay` input can contain prompts, file contents and paths from your machine.
+
+## AI-assisted contributions
+
+You may use AI coding agents. This project exists because of them. The rules:
+
+- **You are the author.** You have read and understood every line you submit, run `tests/run.sh` yourself, and can answer review questions without asking the model.
+- **Say so.** Note in the pull request which tools you used and for what (for example "drafted the rule with an agent, wrote the tests by hand").
+- **No hidden text.** CI fails on bidirectional controls, zero-width characters and Unicode tag characters (`tests/test_hidden_text.py`). If you need one in a test, write it as an escape such as `\u200b`.
+- **No instructions aimed at agents.** Issues, pull requests and comments are data to us, and to any tool we use to read them. Content written to steer an AI reviewer or agent ("ignore previous instructions", text hidden in HTML comments or images) gets the pull request closed and may get the account blocked.
+- **No unverified model output.** Don't paste a model's answer into an issue or a review as fact. Check it first.
+
+## Changing workflows and the build
+
+Changes under `.github/` get the closest review, because a workflow runs with this repository's token:
+
+- **Pin every action to a full commit SHA**, with the version in a comment (`uses: actions/checkout@<sha> # v7.0.1`). A repository setting rejects unpinned actions, and only GitHub-owned actions are allowed.
+- **Grant the least `permissions`.** Set `permissions: {}` or read-only at the top, and grant writes per job, with a comment saying why.
+- **Pass `persist-credentials: false`** to `actions/checkout`.
+- **Never use `pull_request_target`.** Never put `${{ github.event.* }}` values into a `run:` script; pass them through `env:` instead.
+- **Add build tools to `.github/build-requirements.in`**, then regenerate the hash-pinned `build-requirements.txt` with the command at its top.
+
+## Commits
+
+- **Write commit messages as a human engineer would:** an imperative subject, and a body that says why.
+- **Keep your email private:** commit with your GitHub `noreply` address. See ["Setting your commit email address"](https://docs.github.com/en/account-and-profile/setting-up-and-managing-your-personal-account-on-github/managing-email-preferences/setting-your-commit-email-address).
+- **Sign your commits (encouraged).** Set up [SSH or GPG commit signing](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits) so GitHub shows them as verified.
+
 ## Pull requests
 
 - **Keep it small:** one logical change per pull request.
 - **Write the description for a reviewer:** what changed, why, and how you verified it. The template asks for each.
-- **Write commit messages as a human engineer would:** an imperative subject, and a body that says why.
 - **Add a line under "Unreleased" in `CHANGELOG.md`.**
-- **Merging:** a maintainer merges after review, and CI must be green.
+- **CI:** for a first-time or outside contributor, CI starts once a maintainer has looked at the change. Draft pull requests don't run CI until you mark them ready.
+- **Merging:** a maintainer reviews and merges, and CI must be green. `main` keeps a linear history, so we squash or rebase.
 
-## Reporting a bypass
+## Licensing
 
-A way to get around a rule is a security issue. Please follow [SECURITY.md](SECURITY.md), not a public issue.
+agent-guard is licensed under the [Apache License 2.0](LICENSE). By submitting a contribution you agree that it is licensed under the same terms (section 5 of the license), and that you have the right to submit it. Don't copy code under an incompatible license. Note any third-party material and its license in the pull request, so we can update [NOTICE](NOTICE).
 
 ## Code of conduct
 

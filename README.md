@@ -58,7 +58,7 @@ There are 23 data-driven rules, plus 8 built-in rules; run `agent-guard rules` f
 ## Quick start
 
 ```sh
-git clone https://github.com/RavenRepo/agent-guard.git && cd agent-guard
+git clone --branch v0.3.0 https://github.com/RavenRepo/agent-guard.git && cd agent-guard
 tests/run.sh                                  # rule self-test plus the test suite
 bin/agent-guard rules                         # what it refuses
 echo '{"tool_name":"Bash","cwd":".","tool_input":{"command":"pnpm test || true"}}' | bin/agent-guard hook pre; echo "exit $?"
@@ -70,12 +70,14 @@ echo '{"tool_name":"Bash","cwd":".","tool_input":{"command":"pnpm test || true"}
 bin/agent-guard prove --disposable enforce
 ```
 
-**Install as a package** (Python 3.10+):
+**Install as a package** (Python 3.10+), from a release tag:
 
 ```sh
-pipx install git+https://github.com/RavenRepo/agent-guard.git
+pipx install git+https://github.com/RavenRepo/agent-guard.git@v0.3.0
 agent-guard selftest
 ```
+
+agent-guard runs inside every agent session, so check what you install: see [Verifying what you install](SECURITY.md#verifying-what-you-install).
 
 ## Set up the hooks
 
@@ -110,7 +112,7 @@ Start in `warn` mode, read the event log, then switch to `enforce`. See [docs/DE
 Add the runner scan to your full check, so nothing that slipped past the hooks reaches `main`:
 
 ```yaml
-- run: pipx run --spec git+https://github.com/RavenRepo/agent-guard.git agent-guard scan origin/main
+- run: pipx run --spec git+https://github.com/RavenRepo/agent-guard.git@v0.3.0 agent-guard scan origin/main
 ```
 
 ## Grow the rules
