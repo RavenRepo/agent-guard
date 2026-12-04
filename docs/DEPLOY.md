@@ -78,7 +78,7 @@ Other commands, such as `scan` and `verdicts`, start at step 2. An invalid setti
 ## Rollout
 
 1. **Warn, for 2–3 days.**
-   - Read `~agent/.local/state/agent-guard/events.jsonl`. Each line holds the time, the host, the session id, the working directory and the tool, and for each finding the rule, the file, the line and a hash of the text, never the text itself.
+   - Read `~agent/.local/state/agent-guard/events.jsonl`. Each line holds the time, the host, the session id, the working directory, the tool and, for a subagent, its agent id, and for each finding the rule, the file, the line and a hash of the text, never the text itself.
    - Run `agent-guard replay --since <date> --pattern <project>` to see real cases. It reports refused tool calls and rule hits separately, because one call can hit several rules.
 2. **Tune.** Fix false positives in the rules, or add `allow` entries. An entry is ignored unless it has a rule, a path, a real calendar date written `YYYY-MM-DD` for `until`, a reason and an approver.
 3. **Enforce.** Before switching to `--mode enforce`, meet both of these:

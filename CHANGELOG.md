@@ -39,6 +39,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **`log` and `state_dir` are validated.** A value that isn't a path, such as `"state_dir": 5`, made every stop fail open, or crash with a traceback for `log`. Each now falls back to its default and is reported, like the other settings.
 
 ### Security
+- **A subagent's log lines carry its agent id,** and the docs that list the log's fields name it.
 - **`config-error` log lines name a rejected `allow` entry by rule and path only.** They used to copy the entry's JSON, including the free-text `reason` and `approved_by`.
 - **Agents can't remove their verdicts or the event log directly.** The team install keeps verdicts, refusal counters and the event log in the agent's home, and the hooks didn't guard them. In `enforce` mode an agent that ran out of refusals could delete its unresolved verdict, and `verdicts` then reported the session as complete. 0.3.0 has the same gap. `state_dir` and the log file are now guarded paths, so the hooks refuse edits and commands that name them. They are still written as the agent's user, so `SECURITY.md` and `docs/DEPLOY.md` now say they are not a tamper-proof record.
 - **The event log holds hashes, not claim text.** The `stop-persisted` line, written when an unbacked claim reaches the refusal limit, logged up to 200 characters of each finding's text. It now logs a hash, like every other line. The docs now also name the host, session id, working directory and tool that each line carries.
