@@ -66,13 +66,16 @@ def product_edit(path: str) -> bool:
     return not path.startswith("/tmp/")
 
 
-def transcript_events(path: str) -> list[tuple[str, dict]]:
-    """Normalise Claude Code and Codex transcripts into (kind, data) events in order."""
+def transcript_events(path: str, must_read: bool = False) -> list[tuple[str, dict]]:
+    """Normalise Claude Code and Codex transcripts into (kind, data) events in order. A file that can't be opened gives
+    no events, or with must_read raises its OSError."""
     events: list[tuple[str, dict]] = []
     calls: dict[str, str] = {}
     try:
         fh = open(path, encoding="utf-8", errors="replace")
     except OSError:
+        if must_read:
+            raise
         return events
     with fh:
         for line in fh:

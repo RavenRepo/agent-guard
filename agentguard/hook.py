@@ -203,16 +203,23 @@ def stop(event: dict, cfg: dict, rules: list[R.Rule]) -> int:
     agent, transcript = "", event.get("transcript_path") or ""
     if event.get("hook_event_name") == "SubagentStop":
         agent, transcript = str(event.get("agent_id") or ""), event.get("agent_transcript_path") or ""
-        # The main transcript doesn't hold the subagent's checks, and a transcript that can't be read would look like a
+        # The main transcript doesn't hold the subagent's checks, and a transcript that wasn't read would look like a
         # clean stop and resolve its verdict: judge neither.
-        why = ("the event has no agent_id or agent_transcript_path" if not (agent and transcript) else
-               "" if os.path.isfile(transcript) and os.access(transcript, os.R_OK) else "the subagent transcript can't be read")
+        why = "the event has no agent_id or agent_transcript_path" if not (agent and transcript) else ""
+        if not why:
+            try:
+                if not os.path.isfile(transcript):  # a folder or a pipe is not a transcript
+                    raise FileNotFoundError(transcript)
+                events = transcript_events(transcript, must_read=True)
+            except OSError:
+                why = "the subagent transcript can't be read"
         if why:
             log_event(cfg, {"ts": now(), "kind": "subagent-not-judged", "session": session, "agent": agent or None, "cwd": cwd,
                             "host": os.uname().nodename, "reason": why})
             print("{}")
             return 0
-    events = transcript_events(transcript)
+    else:
+        events = transcript_events(transcript)
     findings = [f for f in claim_findings(last_assistant_text(event, events), events, rules) if not allowed(f, cfg)]
     blocking = [f for f in findings if f.mode == "block"]  # a warn-mode rule only logs
     verdict_path = _session_file(cfg, "verdicts", session, agent) if session else ""

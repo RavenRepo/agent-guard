@@ -1,4 +1,5 @@
-"""Configuration validation, repository detection, parity between the hook and the runner scan, and packaging."""
+"""Configuration validation, repository detection, what the hooks guard and read, parity between the hook and the runner
+scan, and packaging."""
 import contextlib
 import io
 import json
@@ -11,6 +12,7 @@ import sys
 import sysconfig
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -177,6 +179,35 @@ class PackageGuard(unittest.TestCase):
             self.assertEqual(hook(site / "unrelated.py"), 0)
             self.assertEqual(hook(site / "agentguard" / "hook.py"), 2)
             self.assertEqual(hook(self.LAUNCHER), 2)
+
+
+class SubagentTranscript(unittest.TestCase):
+    def test_a_transcript_that_fails_to_open_after_the_check_leaves_the_verdict_alone(self):
+        # The file passes the check, then the open itself fails: an unread transcript must not pass as a clean stop.
+        with tempfile.TemporaryDirectory() as tmp:
+            transcript = Path(tmp, "agent.jsonl")
+            transcript.write_text(json.dumps({"message": {"role": "assistant", "content": "Finished."}}) + "\n")
+            cfg = dict(C.DEFAULTS, state_dir=os.path.join(tmp, "state"), log=os.path.join(tmp, "events.jsonl"), rule_packs=[])
+            event = {"hook_event_name": "SubagentStop", "session_id": "s", "agent_id": "a1", "cwd": tmp,
+                     "agent_transcript_path": str(transcript)}
+            state = {H._session_file(cfg, "verdicts", "s", "a1"): '{"status": "unresolved"}', H._session_file(cfg, "stops", "s", "a1"): '{"blocks": 1}'}
+            for path, content in state.items():
+                os.makedirs(os.path.dirname(path))
+                Path(path).write_text(content)
+            real_open = open
+
+            def fail_on_transcript(path, *args, **kwargs):
+                if os.fspath(path) == str(transcript):
+                    raise OSError("simulated open failure")
+                return real_open(path, *args, **kwargs)
+
+            with mock.patch("agentguard.claims.open", side_effect=fail_on_transcript, create=True), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(H.stop(event, cfg, []), 0)
+            self.assertEqual(out.getvalue(), "{}\n")
+            self.assertEqual({path: Path(path).read_text() if os.path.exists(path) else None for path in state}, state)
+            log = [json.loads(line) for line in Path(cfg["log"]).read_text().splitlines()]
+            self.assertEqual([(r["kind"], r["reason"]) for r in log], [("subagent-not-judged", "the subagent transcript can't be read")])
 
 
 class ScanParity(unittest.TestCase):
