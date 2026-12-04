@@ -1,9 +1,10 @@
-"""Configuration validation, repository detection, and parity between the hook and the runner scan."""
+"""Configuration validation, repository detection, parity between the hook and the runner scan, and packaging."""
 import contextlib
 import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -264,6 +265,16 @@ class ScanParity(unittest.TestCase):
         self.assertEqual(p.returncode, 2, p.stderr)
         self.assertEqual(len(p.stderr.splitlines()), 1, p.stderr)
         self.assertIn("agent-guard scan: could not run git", p.stderr)
+
+
+class Packaging(unittest.TestCase):
+    def test_ci_tests_every_python_version_the_package_lists(self):
+        ci = ROOT / ".github" / "workflows" / "ci.yml"
+        if not ci.exists() and (ROOT / "PKG-INFO").exists():
+            raise unittest.SkipTest("an sdist: it holds no workflows")
+        listed = re.findall(r'"Programming Language :: Python :: (3\.\d+)"', (ROOT / "pyproject.toml").read_text())
+        matrix = re.search(r"python: \[(.*)\]", ci.read_text()).group(1)
+        self.assertEqual(re.findall(r'"(3\.\d+)"', matrix), listed)
 
 
 if __name__ == "__main__":

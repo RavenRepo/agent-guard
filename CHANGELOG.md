@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 - **The distribution is named `ravenrepo-agent-guard`,** so the release files are `ravenrepo_agent_guard-<version>-…`. The command, the `agentguard` module and the configuration are unchanged.
 - **README links are absolute,** so they also work on the PyPI project page.
+- **CI tests Python 3.11 and 3.12 too.** The package lists Python 3.10 to 3.14, but CI tested only 3.10, 3.13 and 3.14. It now tests every listed version, and a test fails if the CI versions and the package classifiers drift apart.
 
 ### Fixed
 - **A subagent transcript that can't be read no longer resolves its verdict.** 0.3.1 skipped judging a SubagentStop event without `agent_transcript_path`, but when the path named a file the hook couldn't open, it judged an empty transcript. With no final reply in the event, that passed as a clean stop: it marked the subagent's unresolved verdict resolved and reset its refusal count. Such an event is now let through and logged as `subagent-not-judged`, and the subagent's counter and verdict are left alone.
