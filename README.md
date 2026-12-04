@@ -81,6 +81,8 @@ agent-guard selftest
 
 The `agent-guard` package on PyPI is a different project. To install from this repository instead, use a release tag: `pipx install git+https://github.com/RavenRepo/agent-guard.git@v0.3.2`.
 
+**Upgrading from 0.3.1 or earlier,** whose package was named `agent-guard`: remove it first, because both packages install the `agent-guard` command. With pipx, run `pipx uninstall agent-guard` before `pipx install ravenrepo-agent-guard`; otherwise pipx leaves the command pointing at the old version. In a shared virtual environment, run `pip uninstall agent-guard` before installing the new package; uninstalling it afterwards removes the command the two share. Then check that `agent-guard version` prints the new version.
+
 agent-guard runs inside every agent session, so check what you install: see [Verifying what you install](https://github.com/RavenRepo/agent-guard/blob/main/SECURITY.md#verifying-what-you-install).
 
 ## Set up the hooks

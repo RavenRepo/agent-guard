@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **On PyPI as `ravenrepo-agent-guard`.** `pipx install ravenrepo-agent-guard` installs the `agent-guard` command; the `agent-guard` package on PyPI is a different project. The release workflow uploads the same wheel and sdist it attaches to the GitHub release, through PyPI Trusted Publishing (no stored token) with PEP 740 attestations, after a maintainer approves the `pypi` environment.
 
 ### Changed
-- **The distribution is named `ravenrepo-agent-guard`,** so the release files are `ravenrepo_agent_guard-<version>-…`. The command, the `agentguard` module and the configuration are unchanged.
+- **The distribution is named `ravenrepo-agent-guard`,** so the release files are `ravenrepo_agent_guard-<version>-…`. The command, the `agentguard` module and the configuration are unchanged. **To upgrade,** remove the old package first, since both install the `agent-guard` command: `pipx uninstall agent-guard` before `pipx install ravenrepo-agent-guard`, or, in a shared virtual environment, `pip uninstall agent-guard` before installing the new one. Then check that `agent-guard version` prints 0.3.2. Installed over the old one, pipx keeps the command on the old version, and uninstalling the old package afterwards removes the shared command.
 - **README links are absolute,** so they also work on the PyPI project page.
 - **CI tests Python 3.11 and 3.12 too.** The package lists Python 3.10 to 3.14, but CI tested only 3.10, 3.13 and 3.14. It now tests every listed version, and a test fails if the CI versions and the package classifiers drift apart.
 - **The docs claim no more than the code does.**
