@@ -2,12 +2,12 @@
 
 ## Before the first install
 
-1. **Independent review** of this repository by a different model than the one that wrote it.
+1. **Review the version you install.** The installer runs as root, and the hooks run in every agent session, so read that release first. See [Verifying what you install](../SECURITY.md#verifying-what-you-install).
 2. **Check the host.**
    - `/usr/bin/python3` (3.10+), `git` and `sudo` are needed.
-   - The activation proof needs the clients the agents use (`claude`, `codex`) on the agent user's login `PATH`.
-   - Guarded builds also need `bwrap`, a running systemd user manager for the agent user, and Node.
-   - Check with `command -v bwrap node && systemctl --user is-system-running`, run as the agent user.
+   - Both clients, `claude` and `codex`, on the agent user's login `PATH`. The installer runs `agent-guard prove --installed` for both, and rolls back the registrations if either is missing. It has no option to prove one client, so it can't complete on a host with only one of them.
+   - Guarded builds also need `/usr/bin/bwrap` and a running systemd user manager for the agent user. Node is needed only for a contract that uses `{node}`.
+   - Check with `test -x /usr/bin/bwrap && systemctl --user is-system-running`, run as the agent user.
 3. **Rehearse without touching the host.** As the agent user:
 
    ```sh
@@ -27,7 +27,7 @@ sudo bash install/install.sh install --agent-user agent \
 
 What it does, as one transaction:
 
-1. **Stages and installs the package.** It copies the package into a root-owned staging directory, checks the copy, then installs it to `/usr/local/lib/agent-guard` by an atomic swap.
+1. **Stages and installs the package.** It copies the package into a root-owned staging directory, copies that beside `/usr/local/lib/agent-guard`, and checks the second copy against the first. Two renames swap it in: the old tree moves aside, then the new tree takes its place. A hook that starts between the two renames finds no package.
 2. **Writes the policy.** `/etc/agent-guard/config.json` is root-owned. A new policy starts in `warn` mode. An existing policy keeps its mode unless `--mode` is given, and the summary prints the effective mode.
 3. **Records the originals.** The first time it touches each registration file, it records the file's content, or the fact that it was absent, in `/var/lib/agent-guard/state.json`. A reinstall never overwrites that record.
 4. **Registers system hooks** with atomic writes. Either both registrations are written or neither is.
