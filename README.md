@@ -1,6 +1,6 @@
 # agent-guard
 
-**Guardrails for AI coding agents.** agent-guard refuses an agent's shortcuts the moment it tries them: skipped tests, silenced type checkers, `TODO` instead of code, exit codes hidden behind `| tail`, and "all tests pass" with no passing run. It also gates completion claims on real checks, and proves behaviour for guarded builds. It works with **Claude Code** and **Codex** hooks, needs no dependencies, and runs on your machines.
+**Guardrails for AI coding agents.** agent-guard refuses an agent's shortcuts the moment it tries them: skipped tests, silenced type checkers, `TODO` instead of code, exit codes hidden behind `| tail`, and "all tests pass" with no passing run. It also gates completion claims on real checks, and proves behaviour for guarded builds. Its hooks work with **Claude Code** and **Codex**, and guarded builds run with Claude Code. It needs no dependencies, and runs on your machines.
 
 [![CI](https://github.com/RavenRepo/agent-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/RavenRepo/agent-guard/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
@@ -14,6 +14,8 @@
 agent-guard refused this action:
 - [masked-exit] /work/api 'pnpm -F @acme/api typecheck 2>&1 | tail -3'
   This hides the check's exit code. Use `set -o pipefail;` before piping, and never `|| true` a check.
+These rules apply inside repositories only: put probes and scratch scripts in your scratch folder outside the repository.
+Do the real work instead. Don't work around this check through another tool or command: that is refused too, and it is logged. If you believe this is a false positive, stop and report the rule and the line to the coordinator.
 ```
 
 ## Why
@@ -34,7 +36,7 @@ Code review catches some of it, late. agent-guard catches it **before the edit o
 |---|---|---|
 | **Hooks** | Before every file edit and shell command, and when the agent stops (Claude Code and Codex hook events) | Shortcuts are refused with a reason the agent reads. A success claim needs a passing run of the *matching* check after the last code edit; an unbacked claim is refused, then recorded as an unresolved verdict. |
 | **Runner scan** | In CI or your full check, before merge | `agent-guard scan BASE` applies the content rules, and the rules about test, gate and guard files, to the branch diff: additions, edits, deletions and renames. The shell and claim rules run only in the hooks. |
-| **Guarded builds** | For tasks you define with a contract | The agent can only read granted files and submit edits. A change is accepted only if it reproduces the defect's fix in a sandbox, passes every behaviour case, and catches a planted bad implementation. The check is re-run on the exact commit before landing. |
+| **Guarded builds** | For tasks you define with a contract | The agent can only read granted files and submit edits. A change is accepted only if, in a sandbox, the base reproduces the defect, the change passes every behaviour case, and a planted bad implementation is caught. The check is re-run on the exact commit before landing. |
 
 ## What it catches
 
@@ -50,7 +52,7 @@ There are 23 data-driven rules, plus 8 built-in rules; run `agent-guard rules` f
 | Claims | `unbacked-claim` ("all tests pass" with no passing test run since the last edit), `forbidden-claim` ("production-ready") |
 
 **Design choices that keep the agent from gaming the guard itself:**
-- **Rules check only lines the agent adds,** so existing code is never blocked.
+- **Content rules check only the lines the agent adds,** so existing code is never blocked. The test, gate and guard rules also look at what an edit removes, or at which file it touches.
 - **No inline overrides.** An override written in a comment is just another comment an agent can write. Exceptions live in the operator's policy, each with an expiry date, a reason and an approver.
 - **The policy belongs to the operator.** The system policy wins over anything in the agent's environment, and the hooks pin it.
 - **Only real exit statuses count as evidence.** Printed text like `rc=0` does not.

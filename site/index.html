@@ -149,7 +149,9 @@
 <main>
 <pre><code>agent-guard refused this action:
 - [masked-exit] /work/api 'pnpm -F @acme/api typecheck 2>&amp;1 | tail -3'
-  This hides the check's exit code. Use `set -o pipefail;` before piping, and never `|| true` a check.</code></pre>
+  This hides the check's exit code. Use `set -o pipefail;` before piping, and never `|| true` a check.
+These rules apply inside repositories only: put probes and scratch scripts in your scratch folder outside the repository.
+Do the real work instead. Don't work around this check through another tool or command: that is refused too, and it is logged. If you believe this is a false positive, stop and report the rule and the line to the coordinator.</code></pre>
 
   <h2>Three layers, one rule engine</h2>
   <div class="grid">
