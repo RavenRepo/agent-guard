@@ -58,8 +58,8 @@ Until 1.0, only the latest minor release receives security fixes.
 agent-guard runs inside every agent session, and its installer runs as root, so check what you install:
 
 - **Install from this repository, not PyPI:** the `agent-guard` package on PyPI is a different project. Install only from this repository, by tag.
-- **Install a release, not `main`:** `pipx install git+https://github.com/RavenRepo/agent-guard.git@v0.3.0`, or `git clone --branch v0.3.0`. Release tags can't be moved or deleted, and no branch can be created with a `v` name that would shadow one. Installing from git builds the package on your machine, which fetches the current `setuptools` from PyPI.
-- **Better, from the release after 0.3.0 on: install the verified wheel.** The release workflow builds the wheel, the sdist and a `SHA256SUMS` file from the tag (only for a commit already on `main`) and signs their build provenance. The commands below don't take that workflow's word for it. They check three things themselves and install only if all three hold:
+- **Install a release, not `main`:** `pipx install git+https://github.com/RavenRepo/agent-guard.git@v0.3.1`, or `git clone --branch v0.3.1`. Release tags can't be moved or deleted, and no branch can be created with a `v` name that would shadow one. Installing from git builds the package on your machine, which fetches the current `setuptools` from PyPI.
+- **Better, from 0.3.1 on: install the verified wheel.** The release workflow builds the wheel, the sdist and a `SHA256SUMS` file from the tag (only for a commit already on `main`) and signs their build provenance. The commands below don't take that workflow's word for it. They check three things themselves and install only if all three hold:
   - the tagged commit is on `main`, so it went through review;
   - the file was built from exactly that commit;
   - `release.yml` signed it, for that tag, on a GitHub-hosted runner.

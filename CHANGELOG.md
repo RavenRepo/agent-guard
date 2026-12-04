@@ -4,11 +4,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-04
+
 ### Added
 - **Python 3.14** is tested in CI and listed in the package classifiers.
 
 ### Changed
-- **Install instructions** in the README and on the website pin the `v0.3.0` tag instead of `main`.
+- **Install instructions** in the README and on the website pin the release tag, `v0.3.1`, instead of `main`.
 - **SECURITY.md:** response targets, scope, safe harbour, how to verify a release, and how the project protects itself.
 - **CONTRIBUTING.md:** rules for test data and privacy, AI-assisted contributions, workflow changes, commits and licensing. The pull request template asks about AI assistance, test data and workflow changes.
 - **CODEOWNERS** also covers `.github/` and `SECURITY.md`.
@@ -124,5 +126,6 @@ The first internal version. It combines two prototypes built on 2026-11-26: one 
 - **`agent-guard replay`** measures a rule against recorded sessions before enforcing it.
 - **A system install** with root-owned files, managed Claude settings, warn mode by default, a planted-fault proof and undo.
 
-[Unreleased]: https://github.com/RavenRepo/agent-guard/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/RavenRepo/agent-guard/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/RavenRepo/agent-guard/releases/tag/v0.3.1
 [0.3.0]: https://github.com/RavenRepo/agent-guard/releases/tag/v0.3.0
