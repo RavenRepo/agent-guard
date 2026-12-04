@@ -25,7 +25,7 @@ We agree the disclosure date with you, publish a GitHub security advisory (with 
 ## In scope
 
 - **Bypasses:** an edit, command or claim that a documented rule should refuse but doesn't, because of how the guard parses or scopes it. A pattern no rule covers yet is different: open a "Missed shortcut" issue for those.
-- **Tampering:** a way for an agent to disable, redirect or weaken the hooks, the policy or the rule packs. In the team install, the root-owned parts (the package, the policy, the rule packs and the registrations) are the tamper boundary. The verdicts, refusal counters and event log are written as the agent's user: the hooks refuse direct edits and commands that name them, but they aren't a tamper-proof record, because an agent with that user's rights could still remove them indirectly. In the one-developer setup, the hooks and the policy are the developer's own files, so they guard against an agent's shortcuts, not against deliberate tampering by something with that account's rights.
+- **Tampering:** a way for an agent to disable, redirect or weaken the hooks, the policy or the rule packs. In the team install, the root-owned parts (the package, the policy, the rule packs and the registrations) are the tamper boundary. The verdicts, refusal counters and event log are written as the agent's user: the hooks refuse direct edits and commands that change them, but they aren't a tamper-proof record, because an agent with that user's rights could still remove them indirectly. In the one-developer setup, the hooks and the policy are the developer's own files, so they guard against an agent's shortcuts, not against deliberate tampering by something with that account's rights.
 - **Sandbox escapes:** a way out of the sandbox in guarded builds, or a way to make the broker accept a change whose behaviour wasn't proven.
 - **Leaks:** secrets or file contents leaking into the event log. The log is meant to hold only rule ids, paths, line numbers and hashes, and each event's host name, session id, working directory, tool and, for a subagent, agent id.
 - **Installer flaws:** anything in the installer that leaves a host less safe than before, or that can't be undone.
@@ -37,7 +37,7 @@ We agree the disclosure date with you, publish a GitHub security advisory (with 
 - Shortcuts no rule covers yet (open a "Missed shortcut" issue), and false positives (open a "False positive" issue).
 - Attacks that need the operator's account or root on the host. agent-guard treats the agent as untrusted; the operator who installs and configures it is trusted.
 - Deliberate tampering, in the one-developer setup, by code that runs with the developer's own rights. Use the team install where that matters.
-- Removing the verdicts, refusal counters or event log indirectly, with the agent user's own rights. The hooks refuse only edits and commands that name them.
+- Removing the verdicts, refusal counters or event log indirectly, with the agent user's own rights. The hooks refuse only edits and commands that change them; reading them is allowed.
 - Scanner output without a demonstrated impact, missing best-practice headers on the project website, and denial of service against GitHub.
 
 ## Safe harbour
