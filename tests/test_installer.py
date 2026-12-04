@@ -1,15 +1,23 @@
 """The installer as a transaction, under a test prefix: clean install, reinstall, undo and a failure part-way."""
+import contextlib
 import getpass
+import importlib.util
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 INSTALLER = ROOT / "install" / "installer.py"
 USER = getpass.getuser()
+SPEC = importlib.util.spec_from_file_location("installer", INSTALLER)
+installer = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(installer)
 
 
 class Installer(unittest.TestCase):
@@ -74,6 +82,25 @@ class Installer(unittest.TestCase):
         p = self.run_installer("install")
         self.assertNotEqual(p.returncode, 0)
         self.assertFalse(self.claude.exists(), "the first registration must be rolled back")
+
+    def test_a_proof_that_raises_rolls_back_the_registrations(self):
+        original = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "/usr/local/bin/notify-done"}]}]}}
+        self.claude.parent.mkdir(parents=True)
+        self.claude.write_text(json.dumps(original))
+        paths = installer.Paths(str(self.root))
+        args = types.SimpleNamespace(agent_user=USER, enforce_paths="", mode=None, skip_prove=False)
+        for error in (subprocess.TimeoutExpired("prove", 900), OSError("sudo: not found")):
+            log = installer.Log(paths.logs)
+            self.addCleanup(log.fh.close)
+            out = io.StringIO()
+            with mock.patch.object(installer, "prove", side_effect=error), contextlib.redirect_stdout(out):
+                self.assertEqual(installer.cmd_install(args, paths, log), 1)
+            self.assertEqual(json.loads(self.claude.read_text()), original)
+            self.assertFalse(self.codex.exists())
+            self.assertIn(type(error).__name__, out.getvalue())
+            # As documented, the package and the policy stay installed.
+            self.assertTrue((self.root / "usr/local/lib/agent-guard/bin/agent-guard").is_file())
+            self.assertTrue(self.config.is_file())
 
 
 if __name__ == "__main__":

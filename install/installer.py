@@ -12,8 +12,8 @@ Install is a transaction:
 - it writes every file atomically;
 - it registers the hooks as system hooks (Claude Code managed settings and /etc/codex/hooks.json, which Codex trusts
   by policy).
-It then runs the activation proof as the agent user with the real clients. If the proof fails, the registrations
-are rolled back and the command exits non-zero. Undo removes only agent-guard's own entries, and deletes a
+It then runs the activation proof as the agent user with the real clients. If the proof fails, times out or can't
+start, the registrations are rolled back and the command exits non-zero. Undo removes only agent-guard's own entries, and deletes a
 registration file it created when nothing else is left in it.
 
 --root PREFIX puts every system path under PREFIX and skips the root check and the proof (for tests)."""
@@ -224,7 +224,11 @@ def cmd_install(args, paths: Paths, log: Log) -> int:
     hook = f"/usr/bin/python3 -I -B {paths.system(paths.lib / 'bin' / 'agent-guard')} hook --config {paths.system(paths.config)}"
     plan = {c: registration(read_text(paths.registrations[c]), c, hook) for c in paths.registrations}
     before = write_registrations(paths, plan, log)
-    proved = args.skip_prove or prove(paths, args.agent_user, log)
+    try:
+        proved = args.skip_prove or prove(paths, args.agent_user, log)
+    except Exception as exc:  # a proof that times out or can't start proves nothing either
+        log(f"activation proof raised {type(exc).__name__}: {exc}")
+        proved = False
     if not proved:
         log("activation proof FAILED: rolling back the registrations")
         restore(paths, before, log)
