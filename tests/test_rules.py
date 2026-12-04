@@ -167,6 +167,20 @@ class Engine(unittest.TestCase):
             path.write_text('null\n[1]\n"text"\n' + json.dumps({"message": {"role": "assistant", "content": "Done."}}) + "\n")
             self.assertEqual(claims.transcript_events(str(path)), [("assistant_text", {"text": "Done.", "ts": ""})])
 
+    def test_replay_skips_a_line_whose_message_or_timestamp_has_the_wrong_type(self):
+        call = {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "pnpm test || true"}}]}
+        lines = [{"timestamp": 5, "cwd": "/", "message": call},
+                 {"timestamp": "2026-01-02T00:00:00Z", "message": "not an object"},
+                 {"timestamp": "2026-01-02T00:00:00Z", "cwd": "/", "message": call},
+                 {"timestamp": 20260102, "message": {"role": "assistant", "content": "All tests pass."}}]
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "proj").mkdir()
+            Path(tmp, "proj", "t.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+            p = cli("replay", "--projects", tmp, "--since", "2026-01-01")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            out = json.loads(p.stdout)
+            self.assertEqual((out["tool_calls_total"], out["rule_hits_by_rule"], out["turn_ends"]), (1, {"masked-exit": 1}, 0))
+
     def test_calibration_on_this_repository_is_clean(self):
         # The product's own code must pass its own rules.
         p = cli("files", os.path.join(ROOT, "agentguard"), os.path.join(ROOT, "examples"), os.path.join(ROOT, "install"))

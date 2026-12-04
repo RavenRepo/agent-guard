@@ -174,10 +174,11 @@ def cmd_replay(args) -> int:
                 o = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(o, dict) or o.get("timestamp", "") < since:
+            ts = o.get("timestamp", "") if isinstance(o, dict) else None
+            if not isinstance(ts, str) or ts < since:
                 continue
             m = o.get("message") or {}
-            if m.get("role") != "assistant" or not isinstance(m.get("content"), list):
+            if not isinstance(m, dict) or m.get("role") != "assistant" or not isinstance(m.get("content"), list):
                 continue
             for it in m["content"]:
                 if not isinstance(it, dict) or it.get("type") != "tool_use" or it.get("name") not in ("Edit", "Write", "MultiEdit", "Bash"):
@@ -192,7 +193,8 @@ def cmd_replay(args) -> int:
                         ex[rid].append(f"{it['name']}: {os.path.basename(x.path or '')}:{x.line or ''} {redact(x.text)}")
         evs = transcript_events(f)
         for i, (k, d) in enumerate(evs):
-            if k == "assistant_text" and (i + 1 == len(evs) or evs[i + 1][0] == "user_text") and d.get("ts", "") >= since:
+            if (k == "assistant_text" and (i + 1 == len(evs) or evs[i + 1][0] == "user_text")
+                    and isinstance(d.get("ts"), str) and d["ts"] >= since):
                 turns += 1
                 found = chosen(claim_findings(d.get("text", ""), evs[:i + 1], rules))
                 refused_turns += bool(found)
