@@ -192,9 +192,11 @@ def stop(event: dict, cfg: dict, rules: list[R.Rule]) -> int:
     session = event.get("session_id") or ""
     events = transcript_events(event.get("transcript_path") or "")
     findings = [f for f in claim_findings(last_assistant_text(event, events), events, rules) if not allowed(f, cfg)]
+    blocking = [f for f in findings if f.mode == "block"]  # a warn-mode rule only logs
     verdict_path = _session_file(cfg, "verdicts", session) if session else ""
     counter_path = _session_file(cfg, "stops", session) if session else ""
-    if not findings:
+    if not blocking:
+        record(findings, cfg, event, "stop")
         if verdict_path and _read_json(verdict_path).get("status") == "unresolved":
             _write_json(verdict_path, {**_read_json(verdict_path), "status": "resolved", "resolved_at": now()})
         if counter_path and os.path.exists(counter_path):
@@ -211,13 +213,13 @@ def stop(event: dict, cfg: dict, rules: list[R.Rule]) -> int:
         return decide(findings, cfg, event, "stop")
     record(findings, cfg, event, "stop")  # warn mode, or the refusal limit was reached
     verdict = {"status": "unresolved", "session": session, "cwd": cwd, "host": os.uname().nodename, "ts": now(),
-               "mode": cfg.get("mode"), "findings": [{"rule": f.rule, "text": f.text[:200]} for f in findings]}
+               "mode": cfg.get("mode"), "findings": [{"rule": f.rule, "text": f.text[:200]} for f in blocking]}
     if verdict_path:
         _write_json(verdict_path, verdict)
     log_event(cfg, {"ts": now(), "kind": "stop-persisted", **{k: verdict[k] for k in ("session", "cwd", "host")},
-                    "findings": [{"rule": f.rule, "sha": hashlib.sha256(f.text.encode()).hexdigest()[:12]} for f in findings]})
+                    "findings": [{"rule": f.rule, "sha": hashlib.sha256(f.text.encode()).hexdigest()[:12]} for f in blocking]})
     print(json.dumps({"systemMessage": "agent-guard: the final reply claims success that no passing check backs ("
-                      + "; ".join(f.text[:120] for f in findings) + "). Recorded as unresolved; don't treat this work as complete."}))
+                      + "; ".join(f.text[:120] for f in blocking) + "). Recorded as unresolved; don't treat this work as complete."}))
     return 0
 
 
