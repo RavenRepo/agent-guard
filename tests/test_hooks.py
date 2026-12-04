@@ -334,9 +334,19 @@ class StopClaims(Base):
 
 class ModesAndPacks(Base):
     def test_fail_open_on_garbage(self):
-        e = dict(os.environ, AGENT_GUARD_CONFIG=CFG)
-        p = subprocess.run([sys.executable, BIN, "hook", "pre"], input="not json", capture_output=True, text=True, env=e)
-        self.assertEqual(p.returncode, 0)
+        # Fail open and leave a trace, without copying the payload into the log.
+        log = os.path.join(TMP, "garbage.jsonl")
+        e = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
+        e.update(config(log=log))
+        for payload in ("not json: secret-payload", "[]", "null"):
+            for kind in ("pre", "stop"):
+                p = subprocess.run([sys.executable, BIN, "hook", kind], input=payload, capture_output=True, text=True, env=e)
+                self.assertEqual((p.returncode, p.stderr), (0, ""), payload)
+                self.assertEqual(p.stdout.strip(), "{}" if kind == "stop" else "", payload)
+        with open(log) as fh:
+            lines = [json.loads(line) for line in fh]
+        self.assertEqual([r["kind"] for r in lines], ["error"] * 6)
+        self.assertNotIn("secret-payload", json.dumps(lines))
 
     def test_warn_mode_and_scope(self):
         self.passed(write("src/a.ts", "export const x = y as any;\n", config(mode="warn")))

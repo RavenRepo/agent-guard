@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 - **Allow entries expire on Python 3.11+ too.** `until` must be written `YYYY-MM-DD`, and it is compared as a date. Python 3.11 and later also accept dates such as `20260101` and `2026-W01-1`, which, compared as text, never expired.
 - **A `warn` claim rule only logs.** At the Stop hook, a claim found by a `warn`-mode rule counted toward the refusal limit, and once the limit was reached it produced an unresolved verdict and a message to the user. Now only `block`-mode findings count; `warn` findings are logged.
+- **The hooks fail open on any unreadable event.** An event that was JSON but not an object (`[]`, `null`) crashed the hook with a traceback and exit 1, and unparseable JSON was let through without a log line. Both now exit 0 and log an error line that holds none of the payload.
 
 ### Security
 - **The event log holds hashes, not claim text.** The `stop-persisted` line, written when an unbacked claim reaches the refusal limit, logged up to 200 characters of each finding's text. It now logs a hash, like every other line. The docs now also name the host, session id, working directory and tool that each line carries.
