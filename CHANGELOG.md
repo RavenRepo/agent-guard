@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows [Kee
   - The runner scan is described as it is: it applies the content rules and the rules about test, gate and guard files, while the shell and claim rules run only in the hooks. The README's CI example checks out with `fetch-depth: 0`, which the scan needs.
   - The README says guarded builds run with Claude Code, shows the refusal message in full, says content rules check only added lines while the test, gate and guard rules also look at removals and touched files, and it states the guarded-build acceptance conditions as `docs/CONTRACTS.md` does.
   - `docs/ADDING-RULES.md` says claim examples are plain text (a `{path, text}` case crashed the self-test), and that the test suite, not `rules check`, requires a `source` on core rules.
+  - `docs/DEPLOY.md` has a configuration reference: where the policy file is found, and every key. The README says which exceptions carry an expiry, a reason and an approver (`allow` entries) and which don't (`disabled_rules`).
 
 ### Fixed
 - **Allow entries expire on Python 3.11+ too.** `until` must be written `YYYY-MM-DD`, and it is compared as a date. Python 3.11 and later also accept dates such as `20260101` and `2026-W01-1`, which, compared as text, never expired.

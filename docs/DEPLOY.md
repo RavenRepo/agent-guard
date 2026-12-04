@@ -48,12 +48,39 @@ The log is written to `/var/log/agent-guard/install-<time>.log`, which only admi
 | `sudo bash install/install.sh undo` | Removes only agent-guard's entries. It deletes a registration file that agent-guard created once nothing else is left in it, and keeps other hooks. |
 | `undo --purge` | Also removes the package, the policy and the state |
 
+## Configuration
+
+The policy is one JSON file. The hooks use the first of these that applies:
+1. the file a registration pins with `hook --config` (the team install pins `/etc/agent-guard/config.json`);
+2. `/etc/agent-guard/config.json`, the system policy;
+3. the file named by `AGENT_GUARD_CONFIG`, honoured only when there is no system policy (for development);
+4. `~/.config/agent-guard/config.json`.
+
+Other commands, such as `scan` and `verdicts`, start at step 2. An invalid setting falls back to the strict default, and the hook logs a `config-error` line.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `"enforce"` | `enforce` refuses; `warn` only logs. Any other value means `enforce`. The mode applies to the hooks; `scan` exits 1 on a `block` finding in either mode. |
+| `enforce_paths` | `[]` | Directories the hooks enforce in. Empty means everywhere. |
+| `exclude_paths` | `[]` | Directories the hooks never enforce in. They win over `enforce_paths`. |
+| `roles` | `[]` | `[{"role": "builder", "paths": [glob, ...]}]`. Builders may not change tests. |
+| `disabled_rules` | `[]` | Rule ids that never refuse, on any path. `guard-tamper` can't be disabled. |
+| `allow` | `[]` | Exceptions: `{"rule", "path", "until", "reason", "approved_by"}`, all required. `path` is a glob, and `until` is a date written `YYYY-MM-DD`; the entry stops applying after that day. `"rule": "*"` covers every rule except `guard-tamper`. |
+| `guard_paths` | `[]` | More files and directories agents may not change, on top of the built-in guard files. The hooks check them; `scan` doesn't. |
+| `rule_packs` | `["/etc/agent-guard/rules.d"]` | Extra rule packs: files, or directories of `*.json` files. They can only add rules. |
+| `log` | `~/.local/state/agent-guard/events.jsonl` | The event log |
+| `state_dir` | `~/.local/state/agent-guard` | Where the Stop hook keeps verdicts and refusal counters |
+| `stop_blocks` | `2` | How many times the Stop hook refuses one unbacked claim per session before it records an unresolved verdict |
+| `check_wrappers` | `[]` | Programs that run another check, such as a lock or queue script. The command they wrap decides what kind of check it is. |
+
+**Warn mode:** set `"mode": "warn"`, or run `sudo bash install/install.sh install --mode warn`. A new team install starts in `warn`.
+
 ## Rollout
 
 1. **Warn, for 2–3 days.**
    - Read `~agent/.local/state/agent-guard/events.jsonl`. Each line holds the time, the host, the session id, the working directory and the tool, and for each finding the rule, the file, the line and a hash of the text, never the text itself.
    - Run `agent-guard replay --since <date> --pattern <project>` to see real cases. It reports refused tool calls and rule hits separately, because one call can hit several rules.
-2. **Tune.** Fix false positives in the rules, or add `allow` entries. An entry is ignored unless it has a rule, a path, a real calendar date for `until`, a reason and an approver.
+2. **Tune.** Fix false positives in the rules, or add `allow` entries. An entry is ignored unless it has a rule, a path, a real calendar date written `YYYY-MM-DD` for `until`, a reason and an approver.
 3. **Enforce.** Before switching to `--mode enforce`, meet both of these:
    - **Runner parity:** the full check runs `agent-guard scan <base> [--role builder]`. It applies the hooks' content rules and path policy to added, modified, deleted and renamed files. It checks guard files inside the repository, such as `.claude/settings.json`, but not the host paths the hooks guard, including `guard_paths`. The shell and claim rules run only in the hooks, because a diff holds no commands or replies.
    - **Completion evidence:** the controller treats work as complete only when `agent-guard verdicts --session <id>` exits 0 and the runner's own result for the named check on the exact commit is green.
