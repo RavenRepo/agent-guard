@@ -161,7 +161,9 @@ def cmd_replay(args) -> int:
     refused_calls = refused_turns = turns = 0
     redact = lambda t: re.sub(r"[A-Za-z0-9_\-]{32,}", "[redacted]", t)[:120]
     folders = [f"*{args.pattern}*", "**"] if args.pattern else ["**"]  # two "**" in a row would match files more than once
-    files = [f for f in glob.glob(os.path.join(os.path.expanduser(args.projects), *folders, "*.jsonl"), recursive=True)
+    found = glob.glob(os.path.join(os.path.expanduser(args.projects), *folders, "*.jsonl"), recursive=True)
+    # "**" also walks symlinked folders, so one transcript can match under several names: read each file once.
+    files = [f for f in {os.path.realpath(f): f for f in found}.values()
              if os.path.getmtime(f) >= _dt.datetime.fromisoformat(since).timestamp()]
     for f in files:
         for line in open(f, errors="replace"):
@@ -169,7 +171,7 @@ def cmd_replay(args) -> int:
                 o = json.loads(line)
             except ValueError:
                 continue
-            if o.get("timestamp", "") < since:
+            if not isinstance(o, dict) or o.get("timestamp", "") < since:
                 continue
             m = o.get("message") or {}
             if m.get("role") != "assistant" or not isinstance(m.get("content"), list):
