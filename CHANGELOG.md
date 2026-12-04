@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- **Python 3.14** is tested in CI and listed in the package classifiers.
+
 ### Changed
 - **Install instructions** in the README and on the website pin the `v0.3.0` tag instead of `main`.
 - **SECURITY.md:** response targets, scope, safe harbour, how to verify a release, and how the project protects itself.
