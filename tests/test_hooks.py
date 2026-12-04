@@ -393,6 +393,18 @@ class StopClaims(Base):
         with open(log) as fh:
             self.assertIn("stop-persisted", fh.read())
 
+    def test_the_state_and_log_are_guarded_outside_the_workspace_too(self):
+        # A workspace-only policy keeps the state and log outside the workspace; the agent's cwd is outside it too.
+        work, state = os.path.join(TMP, "scope-work"), os.path.join(TMP, "scope-state")
+        log, verdict = os.path.join(TMP, "scope-logs", "events.jsonl"), os.path.join(state, "verdicts", "s.json")
+        for env in (config(enforce_paths=[work], state_dir=state, log=log),
+                    config(exclude_paths=[state, REPO], state_dir=state, log=log)):
+            outside = lambda tool, ti: run("pre", {"tool_name": tool, "cwd": SCRATCH, "tool_input": ti}, env)
+            self.refused(outside("Write", {"file_path": verdict, "content": "{}"}), "guard-tamper")
+            self.refused(outside("Edit", {"file_path": verdict, "old_string": "unresolved", "new_string": "resolved"}), "guard-tamper")
+            self.refused(outside("Bash", {"command": f"rm -f {verdict}"}), "guard-tamper")
+            self.passed(write("src/__tests__/scope.spec.ts", "it.skip('a', () => {});\n", env))  # other rules keep the scope
+
     def test_an_invalid_state_dir_or_log_falls_back_to_the_default(self):
         # Not a path: the default under HOME is used, instead of every stop failing open.
         home = os.path.join(TMP, "home-defaults")
