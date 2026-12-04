@@ -298,6 +298,38 @@ class StopClaims(Base):
                            env={**clean, **config(state_dir=os.path.join(TMP, "state-none"))})
         self.assertEqual((v.returncode, v.stderr), (0, ""))
 
+    def verdicts(self, env):
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
+        v = subprocess.run([sys.executable, BIN, "verdicts"], capture_output=True, text=True, env={**clean, **env})
+        return v.returncode, len(v.stderr.splitlines()), v.stderr.startswith("agent-guard verdicts: ")
+
+    def test_verdicts_refuses_to_report_all_clear_when_it_can_t_look(self):
+        root = os.path.join(TMP, "cant-look")
+        os.makedirs(os.path.join(root, "bad-verdict", "verdicts"))
+        Path(root, "bad-verdict", "verdicts", "s.json").write_text("{")
+        Path(root, "state-file").write_text("")
+        for env in (config(state_dir=os.path.join(root, "state-file")),  # a file where the folder should be
+                    {"AGENT_GUARD_CONFIG": root},  # the policy path names a folder
+                    config(state_dir=os.path.join(root, "bad-verdict"))):  # a verdict that can't be read
+            self.assertEqual(self.verdicts(env), (2, 1, True), env)
+        # No verdicts folder yet is a first run, not a failure to look.
+        self.assertEqual(self.verdicts(config(state_dir=os.path.join(root, "fresh"))), (0, 0, False))
+
+    def test_verdicts_refuses_to_report_all_clear_when_its_folder_can_t_be_listed(self):
+        if os.geteuid() == 0:
+            self.skipTest("root lists a folder whatever its mode")
+        state = os.path.join(TMP, "state-unlisted")
+        folder = os.path.join(state, "verdicts")
+        os.makedirs(folder)
+        Path(folder, "s.json").write_text(json.dumps({"session": "s", "status": "unresolved"}))
+        env = config(state_dir=state)
+        self.assertEqual(self.verdicts(env), (1, 0, False))
+        os.chmod(folder, 0)
+        try:
+            self.assertEqual(self.verdicts(env), (2, 1, True))
+        finally:
+            os.chmod(folder, 0o755)
+
     def test_the_log_holds_hashes_not_the_text(self):
         log = os.path.join(TMP, "hashes-only.jsonl")
         env = config(log=log, state_dir=os.path.join(TMP, "state-log"), stop_blocks=1)

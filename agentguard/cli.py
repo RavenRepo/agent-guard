@@ -127,10 +127,22 @@ def cmd_verdicts(args) -> int:
               file=sys.stderr)
         return 2
     folder = os.path.join(os.path.expanduser(cfg.get("state_dir") or C.DEFAULTS["state_dir"]), "verdicts")
+    # listdir, not glob: glob reports a folder it can't read, or a state_dir that is a file, as holding no verdicts.
+    try:
+        names = sorted(n for n in os.listdir(folder) if n.endswith(".json"))
+    except FileNotFoundError:  # no verdict recorded yet
+        names = []
+    except OSError as e:
+        print(f"agent-guard verdicts: not checked, can't list {folder}: {e}", file=sys.stderr)
+        return 2
     unresolved = 0
-    for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
-        with open(path, encoding="utf-8") as fh:
-            v = json.load(fh)
+    for path in (os.path.join(folder, n) for n in names):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                v = json.load(fh)
+        except (OSError, ValueError) as e:
+            print(f"agent-guard verdicts: not checked, can't read {path}: {e}", file=sys.stderr)
+            return 2
         if args.session and v.get("session") != args.session:
             continue
         if v.get("status") == "unresolved":
@@ -235,7 +247,7 @@ def main(argv=None) -> int:
     s.add_argument("--repo", default=".")
     s.add_argument("--role", choices=["builder"], help="apply a role's file policy (builders may not change tests)")
     v = sub.add_parser("verdicts", help="completion verdicts recorded by the Stop hook; exit 1 if any is unresolved, "
-                         "2 if the policy's state_dir can't be used")
+                         "2 if they can't be read")
     v.add_argument("--session")
     v.add_argument("--all", action="store_true", help="also list resolved verdicts")
     fl = sub.add_parser("files", help="the content rules over whole files (calibration)")
