@@ -295,6 +295,24 @@ class StopClaims(Base):
         self.assertNotIn("as any", text)
         self.assertNotIn("tests pass", text)
 
+    def test_a_warn_claim_rule_only_logs(self):
+        pack = os.path.join(TMP, "claim-pack.json")
+        with open(pack, "w") as fh:
+            json.dump({"rules": [{"id": "hedged-claim", "kind": "claim", "mode": "warn", "pattern": r"\bbulletproof\b",
+                                  "help": "Run it and say what happened.",
+                                  "examples": {"refuse": ["The fix is bulletproof."], "allow": ["The fix is small."]}}]}, fh)
+        log = os.path.join(TMP, "warn-claim.jsonl")
+        env = config(rule_packs=[pack], log=log, state_dir=os.path.join(TMP, "state-warn"), stop_blocks=1)
+        for active in (False, True, True):
+            self.passed(self.stop([self.say("The fix is bulletproof.")], active=active, session="s-warn", env=env))
+        v = subprocess.run([sys.executable, BIN, "verdicts"], capture_output=True, text=True,
+                           env={**{k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}, **env})
+        self.assertEqual((v.returncode, v.stdout), (0, ""))
+        with open(log) as fh:
+            lines = [json.loads(line) for line in fh]
+        self.assertEqual([(r["kind"], [(f["rule"], f["rule_mode"]) for f in r["findings"]]) for r in lines],
+                         [("stop", [("hedged-claim", "warn")])] * 3)
+
     def test_codex_stop_payload(self):
         # Codex sends last_assistant_message and no transcript for ephemeral sessions; exit 0 must print JSON.
         env = config(state_dir=os.path.join(TMP, "state2"))
