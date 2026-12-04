@@ -138,7 +138,7 @@ See [docs/ADDING-RULES.md](docs/ADDING-RULES.md).
 ## FAQ
 
 **Does it send anything anywhere?**
-No. It makes no network calls. The event log holds rule ids, paths, line numbers and hashes, never your code.
+No. It makes no network calls. The event log holds rule ids, paths, line numbers and hashes, and each event's host name, session id, working directory and tool, never your code.
 
 **How much does it slow the agent down?**
 One short-lived process per tool call: about 120 ms median on a laptop, mostly Python start-up.
