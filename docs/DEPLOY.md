@@ -16,6 +16,7 @@
    ```
 
    These register the hooks for that one run only, with a throwaway policy, against a scripted model on loopback.
+   A client that is not installed fails the proof. `--client claude` (or `codex`) proves one client only. `--allow-missing` skips a client that is not installed, but the proof still fails unless at least one client is proved.
 
 ## Install
 
