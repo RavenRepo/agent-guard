@@ -123,4 +123,5 @@ jobs:
           test "$(LC_ALL=C ls)" = "$(printf '%s\n' SHA256SUMS "ravenrepo_agent_guard-${TAG#v}-py3-none-any.whl" "ravenrepo_agent_guard-${TAG#v}.tar.gz")"
           sha256sum -c SHA256SUMS
           rm SHA256SUMS
+      # This action runs PyPA's container image tagged with the pinned commit, so the image is pinned by tag, not digest.
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
