@@ -33,6 +33,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **`scan` reports a missing base in one line.** When the base wasn't in the clone, as in a shallow CI checkout, `scan` crashed with a traceback. It now prints one error line that names the base and says the checkout needs `fetch-depth: 0`, and exits 2.
 - **`prove --allow-missing` needs one proved client.** With no client installed it passed and exited 0, though nothing was proved. It now fails unless at least one client is proved.
 - **`replay --rule` covers the built-in rules.** It filtered only the pack rules, so built-in rules such as `masked-exit` were reported whatever `--rule` named, and an unknown id was accepted silently. It now limits every rule, and an unknown id is an error.
+- **`replay` reads each transcript once.** With the default empty `--pattern`, its file pattern held two `**` parts, which matched the same transcript several times and inflated every count.
 
 ### Security
 - **The event log holds hashes, not claim text.** The `stop-persisted` line, written when an unbacked claim reaches the refusal limit, logged up to 200 characters of each finding's text. It now logs a hash, like every other line. The docs now also name the host, session id, working directory and tool that each line carries.
