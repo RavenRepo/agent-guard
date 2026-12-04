@@ -67,8 +67,9 @@ def validate(cfg: dict) -> list[str]:
     kept = []
     for a in cfg.get("allow") or []:
         why = _valid_allow(a)
-        if why:
-            errors.append(f"allow entry ignored ({why}): {json.dumps(a)[:160]}")
+        if why:  # name the entry by rule and path only: reason and approved_by are free text
+            shown = {k: a.get(k) for k in ("rule", "path")} if isinstance(a, dict) else type(a).__name__
+            errors.append(f"allow entry ignored ({why}): {json.dumps(shown)[:160]}")
         else:
             kept.append(a)
     cfg["allow"] = kept

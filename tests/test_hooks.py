@@ -416,6 +416,16 @@ class ModesAndPacks(Base):
         self.assertEqual([r["kind"] for r in lines], ["error"] * 6)
         self.assertNotIn("secret-payload", json.dumps(lines))
 
+    def test_a_rejected_allow_entry_is_logged_without_its_free_text(self):
+        log = os.path.join(TMP, "config-error.jsonl")
+        env = config(log=log, allow=[{"rule": "type-escape", "path": "*/legacy.ts", "until": "2999-01-01", "reason": "private-reason-text"}])
+        self.passed(bash("ls", env))
+        with open(log) as fh:
+            lines = [json.loads(line) for line in fh]
+        self.assertEqual([r["kind"] for r in lines], ["config-error"])
+        self.assertIn('"rule": "type-escape", "path": "*/legacy.ts"', lines[0]["errors"][0])
+        self.assertNotIn("private-reason-text", json.dumps(lines))
+
     def test_warn_mode_and_scope(self):
         self.passed(write("src/a.ts", "export const x = y as any;\n", config(mode="warn")))
         self.passed(write("src/a.ts", "export const x = y as any;\n", config(enforce_paths=["/nonexistent/project"])))
