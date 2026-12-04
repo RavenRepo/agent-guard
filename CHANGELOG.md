@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **A `warn` claim rule only logs.** At the Stop hook, a claim found by a `warn`-mode rule counted toward the refusal limit, and once the limit was reached it produced an unresolved verdict and a message to the user. Now only `block`-mode findings count; `warn` findings are logged.
 - **The hooks fail open on any unreadable event.** An event that was JSON but not an object (`[]`, `null`) crashed the hook with a traceback and exit 1, and unparseable JSON was let through without a log line. Both now exit 0 and log an error line that holds none of the payload.
 - **`rules check` rejects duplicate rule ids** within a pack and across the packs it checks, the built-in rules and the packs already loaded. It used to report a pack with two rules of the same id as OK, and it no longer flags the core pack's own ids as duplicates when given a relative path to it.
+- **`scan` reports a missing base in one line.** When the base wasn't in the clone, as in a shallow CI checkout, `scan` crashed with a traceback. It now prints one error line that names the base and says the checkout needs `fetch-depth: 0`, and exits 2.
 
 ### Security
 - **The event log holds hashes, not claim text.** The `stop-persisted` line, written when an unbacked claim reaches the refusal limit, logged up to 200 characters of each finding's text. It now logs a hash, like every other line. The docs now also name the host, session id, working directory and tool that each line carries.
