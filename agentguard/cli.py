@@ -102,6 +102,9 @@ def cmd_scan(args) -> int:
     rules, _ = R.load(cfg)
     try:
         findings = scan_diff(args.base, cfg, rules, args.repo)
+    except OSError as e:  # git didn't start, so there is no git output to explain
+        print(f"agent-guard scan: could not run git: {e}", file=sys.stderr)
+        return 2
     except subprocess.CalledProcessError as e:
         reason = ((e.stderr or "").strip().splitlines() or ["git failed"])[0].rstrip(".")
         git = lambda *a: subprocess.run(["git", "-C", args.repo, *a], capture_output=True).returncode == 0

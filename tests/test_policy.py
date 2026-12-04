@@ -227,6 +227,15 @@ class ScanParity(unittest.TestCase):
         self.assertIn("Not a git repository", p.stderr)
         self.assertNotIn("fetch-depth", p.stderr)
 
+    def test_scan_without_git_is_one_clear_error(self):
+        empty = self.tmp / "no-git-here"
+        empty.mkdir()
+        p = subprocess.run([sys.executable, str(BIN), "scan", self.base, "--repo", str(self.repo)], capture_output=True, text=True,
+                           env=clean_env(AGENT_GUARD_CONFIG=str(self.cfg), PATH=str(empty)))
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertEqual(len(p.stderr.splitlines()), 1, p.stderr)
+        self.assertIn("agent-guard scan: could not run git", p.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
