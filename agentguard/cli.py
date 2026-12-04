@@ -25,6 +25,9 @@ def cmd_rules(args) -> int:
             print(f"{r.id:24} {r.kind:8}  {r.mode:5}  {r.help}  [{os.path.basename(r.pack)}]")
     elif args.action == "check":
         packs = args.packs or [R.CORE_PACK]
+        checked = {os.path.realpath(p) for p in packs}
+        # Ids are unique across the built-in rules, the packs already loaded and the packs being checked.
+        seen = set(R.BUILTIN) | {r.id for r in rules if os.path.realpath(r.pack) not in checked}
         failed = 0
         for path in packs:
             raws, errs = R.read_pack(path)
@@ -34,12 +37,13 @@ def cmd_rules(args) -> int:
             built = []
             for raw in raws:
                 e = R.validate(raw)
-                if path != R.CORE_PACK and (raw.get("id") in R.BUILTIN or raw.get("id") in {r.id for r in rules if r.pack == R.CORE_PACK}):
-                    e.append(f"{raw.get('id')}: duplicate of a core rule id")
+                if not e and raw["id"] in seen:
+                    e.append(f"{raw['id']}: duplicate id (ids are unique across the built-in rules and all packs)")
                 if e:
                     print("ERROR", *e, sep="\n  ")
                     failed += len(e)
                     continue
+                seen.add(raw["id"])
                 built.append(R.build(raw, path))
             for f in R.selftest(built, cfg):
                 print("FAIL", f)
