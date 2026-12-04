@@ -229,6 +229,11 @@ def run(kind: str, config_file: str | None = None) -> int:
         raw = sys.stdin.read()
         event = json.loads(raw) if raw.strip() else {}
     except ValueError:
+        event = None
+    if not isinstance(event, dict):  # fail open; the payload stays out of the log
+        log_event(cfg, {"ts": now(), "kind": "error", "error": "the hook event is not a JSON object"})
+        if kind == "stop":
+            print("{}")
         return 0
     try:
         configure_shell(cfg)
