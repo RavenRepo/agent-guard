@@ -72,6 +72,8 @@ On a host with agent transcripts, replay the recorded sessions through the rule.
 bin/agent-guard replay --since 2026-11-20 --pattern myproject --rule no-sleep-in-tests
 ```
 
+`--rule` (repeatable) limits the report to the rules you name, built-in or from a pack. An unknown id is an error.
+
 Read every example it prints:
 - a true positive is the reason the rule exists;
 - for a false positive, tighten the pattern, add an `unless`, or add the case to `allow`.

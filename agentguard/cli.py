@@ -126,7 +126,12 @@ def cmd_replay(args) -> int:
         cfg["_role_override"] = args.role
     rules, _ = R.load(cfg)
     if args.rule:
+        unknown = sorted(set(args.rule) - set(R.BUILTIN) - {r.id for r in rules})
+        if unknown:
+            print(f"agent-guard replay: unknown rule id {', '.join(unknown)}; `agent-guard rules` lists them", file=sys.stderr)
+            return 2
         rules = [r for r in rules if r.id in args.rule]
+    chosen = lambda found: [x for x in found if not args.rule or x.rule in args.rule]  # built-in rules always run: filter what they find
     F.read_file = lambda p: ""  # judge each Write as new content: the files on disk have moved on since
     since = args.since
     calls, hits, claims, ex = collections.Counter(), collections.Counter(), collections.Counter(), collections.defaultdict(list)
@@ -149,7 +154,7 @@ def cmd_replay(args) -> int:
                 if not isinstance(it, dict) or it.get("type") != "tool_use" or it.get("name") not in ("Edit", "Write", "MultiEdit", "Bash"):
                     continue
                 calls[it["name"]] += 1
-                fs = pre_findings({"tool_name": it["name"], "tool_input": it.get("input") or {}, "cwd": o.get("cwd") or "/"}, cfg, rules)
+                fs = chosen(pre_findings({"tool_name": it["name"], "tool_input": it.get("input") or {}, "cwd": o.get("cwd") or "/"}, cfg, rules))
                 refused_calls += bool(fs)
                 for rid in sorted({x.rule for x in fs}):
                     hits[rid] += 1
@@ -160,7 +165,7 @@ def cmd_replay(args) -> int:
         for i, (k, d) in enumerate(evs):
             if k == "assistant_text" and (i + 1 == len(evs) or evs[i + 1][0] == "user_text") and d.get("ts", "") >= since:
                 turns += 1
-                found = claim_findings(d.get("text", ""), evs[:i + 1], rules)
+                found = chosen(claim_findings(d.get("text", ""), evs[:i + 1], rules))
                 refused_turns += bool(found)
                 for x in found:
                     claims[x.rule] += 1

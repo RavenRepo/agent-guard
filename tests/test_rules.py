@@ -73,6 +73,20 @@ class Engine(unittest.TestCase):
             self.assertTrue(any("duplicate id" in e for e in errors))
             self.assertEqual(sum(r.id == "dup-rule" for r in rules), 1)
 
+    def test_replay_rule_filters_built_in_rules_and_refuses_unknown_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "proj").mkdir()
+            Path(tmp, "proj", "s.jsonl").write_text(json.dumps({"timestamp": "2026-01-02T00:00:00Z", "cwd": "/", "message": {
+                "role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "pnpm test || true"}}]}}) + "\n")
+            replay = lambda rule: cli("replay", "--projects", tmp, "--pattern", "proj", "--since", "2026-01-01", "--rule", rule)
+            p = replay("masked-exit")
+            self.assertEqual(json.loads(p.stdout)["rule_hits_by_rule"], {"masked-exit": 1}, p.stderr)
+            out = json.loads(replay("hook-bypass").stdout)
+            self.assertEqual((out["rule_hits_by_rule"], out["refused_tool_calls"]), ({}, 0))
+            p = replay("no-such-rule")
+            self.assertEqual((p.returncode, p.stdout), (2, ""))
+            self.assertIn("unknown rule id no-such-rule", p.stderr)
+
     def test_calibration_on_this_repository_is_clean(self):
         # The product's own code must pass its own rules.
         p = cli("files", os.path.join(ROOT, "agentguard"), os.path.join(ROOT, "examples"), os.path.join(ROOT, "install"))
