@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-## [0.3.2] - 2026-12-04
+## [0.3.2] - 2026-12-05
 
 ### Added
 - **On PyPI as `ravenrepo-agent-guard`.** `pipx install ravenrepo-agent-guard` installs the `agent-guard` command; the `agent-guard` package on PyPI is a different project. The release workflow uploads the same wheel and sdist it attaches to the GitHub release, through PyPI Trusted Publishing (no stored token) with PEP 740 attestations, after a maintainer approves the `pypi` environment.
