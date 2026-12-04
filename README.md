@@ -92,12 +92,13 @@ agent-guard runs inside every agent session, so check what you install: see [Ver
   "hooks": {
     "PreToolUse": [{"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
                     "hooks": [{"type": "command", "command": "agent-guard hook pre", "timeout": 10}]}],
-    "Stop": [{"hooks": [{"type": "command", "command": "agent-guard hook stop", "timeout": 10}]}]
+    "Stop": [{"hooks": [{"type": "command", "command": "agent-guard hook stop", "timeout": 10}]}],
+    "SubagentStop": [{"hooks": [{"type": "command", "command": "agent-guard hook stop", "timeout": 10}]}]
   }
 }
 ```
 
-**Codex:** add the same `hooks` object, with `"matcher": "*"` for `PreToolUse`, to `~/.codex/hooks.json`. Then trust the hooks in `/hooks`. Codex skips user hooks until they are reviewed.
+**Codex:** add the same `hooks` object, without `SubagentStop` and with `"matcher": "*"` for `PreToolUse`, to `~/.codex/hooks.json`. Then trust the hooks in `/hooks`. Codex skips user hooks until they are reviewed.
 
 ### A team host or a fleet of agents
 

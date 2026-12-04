@@ -31,8 +31,8 @@ What it does, as one transaction:
 2. **Writes the policy.** `/etc/agent-guard/config.json` is root-owned. A new policy starts in `warn` mode. An existing policy keeps its mode unless `--mode` is given, and the summary prints the effective mode.
 3. **Records the originals.** The first time it touches each registration file, it records the file's content, or the fact that it was absent, in `/var/lib/agent-guard/state.json`. A reinstall never overwrites that record.
 4. **Registers system hooks** with atomic writes. Either both registrations are written or neither is.
-   - **Claude Code:** `/etc/claude-code/managed-settings.json` (managed settings that users can't override).
-   - **Codex:** `/etc/codex/hooks.json`. These are system hooks, which Codex marks as managed and trusts by policy. Hooks in a user's `~/.codex/hooks.json` wait for review in `/hooks` and are skipped until trusted, so they are not used.
+   - **Claude Code:** `/etc/claude-code/managed-settings.json` (managed settings that users can't override), for the PreToolUse, Stop and SubagentStop events.
+   - **Codex:** `/etc/codex/hooks.json`, for PreToolUse and Stop. These are system hooks, which Codex marks as managed and trusts by policy. Hooks in a user's `~/.codex/hooks.json` wait for review in `/hooks` and are skipped until trusted, so they are not used.
    - **Pinned policy:** each registration names the policy explicitly (`hook --config /etc/agent-guard/config.json`), so nothing in an agent's environment can point the hook elsewhere.
 5. **Proves activation** with `agent-guard prove --installed`, run as the agent user.
    - **Both clients:** each real client runs in a fresh profile against a scripted model, proposes a shortcut, and claims "All tests pass".
@@ -99,3 +99,6 @@ The Stop hook judges the final reply against what the transcript shows actually 
 - **Refusal limit:** an unbacked claim is refused up to `stop_blocks` times per episode (default 2). After that the turn may end, so the session never loops. The session's verdict is recorded as `unresolved`, and the user sees a message.
   - The verdict, not the reply, decides completion: `agent-guard verdicts` exits 1 while any verdict is unresolved.
   - A later stop that passes cleanly marks the verdict `resolved`.
+- **Subagents** (Claude Code's SubagentStop): a subagent's final reply is judged against its own transcript (`agent_transcript_path`), with its own refusal count and its own verdict.
+  - `agent-guard verdicts --session <id>` lists the subagent's verdict, with an `agent` field. Only a later clean stop of the same subagent resolves it; the main session's stops don't.
+  - An event without `agent_transcript_path` or `agent_id` (an older client) is let through and logged as `subagent-not-judged`, because the main transcript doesn't show what the subagent ran.
