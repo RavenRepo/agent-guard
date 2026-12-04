@@ -129,7 +129,7 @@ def cmd_verdicts(args) -> int:
     folder = os.path.join(os.path.expanduser(cfg.get("state_dir") or C.DEFAULTS["state_dir"]), "verdicts")
     # listdir, not glob: glob reports a folder it can't read, or a state_dir that is a file, as holding no verdicts.
     try:
-        names = sorted(n for n in os.listdir(folder) if n.endswith(".json"))
+        names = sorted(n for n in os.listdir(folder) if n.endswith(".json") and not n.startswith("."))
     except FileNotFoundError:  # no verdict recorded yet
         names = []
     except OSError as e:

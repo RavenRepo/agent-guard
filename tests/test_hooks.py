@@ -318,6 +318,25 @@ class StopClaims(Base):
         # No verdicts folder yet is a first run, not a failure to look.
         self.assertEqual(self.verdicts(config(state_dir=os.path.join(root, "fresh"))), (0, 0, False))
 
+    def test_verdicts_refuses_to_report_all_clear_when_the_policy_can_t_be_reached(self):
+        if os.geteuid() == 0:
+            self.skipTest("root searches a folder whatever its mode")
+        hidden = os.path.join(TMP, "policy-unreachable")
+        os.makedirs(hidden)
+        Path(hidden, "agent-guard.json").write_text(json.dumps({"state_dir": os.path.join(TMP, "state-unreachable")}))
+        env = {"AGENT_GUARD_CONFIG": os.path.join(hidden, "agent-guard.json")}
+        os.chmod(hidden, 0)
+        try:  # the policy exists, so the defaults it would replace are not the policy's state
+            self.assertEqual(self.verdicts(env), (2, 1, True))
+        finally:
+            os.chmod(hidden, 0o755)
+
+    def test_verdicts_skips_hidden_files_in_its_folder(self):
+        state = os.path.join(TMP, "state-hidden")
+        os.makedirs(os.path.join(state, "verdicts"))
+        Path(state, "verdicts", ".editor-backup.json").write_text("{")
+        self.assertEqual(self.verdicts(config(state_dir=state)), (0, 0, False))
+
     def test_verdicts_refuses_to_report_all_clear_when_its_folder_can_t_be_listed(self):
         if os.geteuid() == 0:
             self.skipTest("root lists a folder whatever its mode")
