@@ -392,21 +392,24 @@ class StopClaims(Base):
         self.assertEqual(sorted(os.listdir(state)), ["stops", "verdicts"])
         digest = lambda s: hashlib.sha256(s.encode()).hexdigest()[:12]
         self.assertEqual(sorted(os.listdir(os.path.join(state, "verdicts"))),
-                         [f"s-sub.ab-{digest('a/b')}.json", f"s-sub.escape-{digest('../../escape')}.json",
-                          "s-sub." + "x" * 80 + f"-{digest('x' * 300)}.json"])
+                         [f"s-sub.ab+{digest('a/b')}.json", f"s-sub.escape+{digest('../../escape')}.json",
+                          "s-sub." + "x" * 80 + f"+{digest('x' * 300)}.json"])
 
     def test_distinct_agent_ids_get_distinct_files(self):
         state = os.path.join(TMP, "state-distinct")
         env = config(state_dir=state, stop_blocks=1)
         edited = [self.call("1", "Edit"), self.result("1")]
         uuid = "0b4c3a52-6f1e-4c55-9d1e-3f0f7a1b2c3d"
-        for agent in ("build.alpha", "buildalpha", uuid):
+        digest = lambda s: hashlib.sha256(s.encode()).hexdigest()[:12]
+        # Ids shaped like the name another id gets once hashed: neither may land on that id's file.
+        lookalikes = [f"buildalpha-{digest('build.alpha')}", f"buildalpha+{digest('build.alpha')}"]
+        for agent in ("build.alpha", "buildalpha", uuid, *lookalikes):
             self.refused(self.substop(edited, edited, env, agent=agent), "unbacked-claim")  # each has its own refusals
             self.assertEqual(self.substop(edited, edited, env, agent=agent, active=True)[0], 0)
         # A clean id, such as a UUID, keeps the name earlier versions gave it, so existing state still matches.
         self.assertEqual(sorted(os.listdir(os.path.join(state, "verdicts"))),
-                         sorted(["s-sub.buildalpha.json", f"s-sub.buildalpha-{hashlib.sha256(b'build.alpha').hexdigest()[:12]}.json",
-                                 f"s-sub.{uuid}.json"]))
+                         sorted(["s-sub.buildalpha.json", f"s-sub.buildalpha+{digest('build.alpha')}.json", f"s-sub.{uuid}.json",
+                                 f"s-sub.{lookalikes[0]}.json", f"s-sub.buildalpha{digest('build.alpha')}+{digest(lookalikes[1])}.json"]))
 
     def test_a_subagent_without_its_transcript_is_not_judged(self):
         log = os.path.join(TMP, "sub-log.jsonl")
