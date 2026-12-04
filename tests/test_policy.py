@@ -48,6 +48,12 @@ class Config(unittest.TestCase):
             self.assertEqual(len(errors), 1, errors)
             self.assertIn("YYYY-MM-DD", errors[0])
 
+    def test_log_and_state_dir_must_be_paths(self):
+        cfg = dict(C.DEFAULTS, log=5, state_dir="")
+        errors = C.validate(cfg)
+        self.assertEqual((cfg["log"], cfg["state_dir"]), (C.DEFAULTS["log"], C.DEFAULTS["state_dir"]))
+        self.assertEqual(len(errors), 2, errors)
+
     def test_roles_are_assigned_by_path_and_the_environment_cannot_loosen_them(self):
         cfg = dict(C.DEFAULTS, roles=[{"role": "builder", "paths": ["/work/builders/*"]}])
         C.validate(cfg)

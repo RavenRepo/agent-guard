@@ -83,6 +83,10 @@ def validate(cfg: dict) -> list[str]:
         if not isinstance(cfg.get(key), list):
             errors.append(f"{key} must be a list; using the default")
             cfg[key] = list(DEFAULTS[key])
+    for key in ("log", "state_dir"):
+        if not isinstance(cfg.get(key), str) or not cfg[key].strip():
+            errors.append(f"{key} must be a path; using the default")
+            cfg[key] = DEFAULTS[key]
     if not isinstance(cfg.get("stop_blocks"), int) or cfg["stop_blocks"] < 1:
         errors.append("stop_blocks must be a positive integer; using 2")
         cfg["stop_blocks"] = 2
