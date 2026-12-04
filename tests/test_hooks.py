@@ -285,6 +285,19 @@ class StopClaims(Base):
         self.passed(self.stop(backed, session="s-1", env=env))
         self.assertEqual(verdicts().returncode, 0)
 
+    def test_verdicts_refuses_to_check_when_the_policy_s_state_dir_was_rejected(self):
+        # 0.3.1 accepted a relative state_dir; checking the default folder instead would miss the verdicts left there.
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
+        broken = os.path.join(TMP, "broken-policy.json")
+        Path(broken).write_text("{not json")
+        for env in (config(state_dir="state"), {"AGENT_GUARD_CONFIG": broken}):
+            v = subprocess.run([sys.executable, BIN, "verdicts"], capture_output=True, text=True, cwd=TMP, env={**clean, **env})
+            self.assertEqual((v.returncode, v.stdout, len(v.stderr.splitlines())), (2, "", 1), v.stderr)
+            self.assertIn("agent-guard verdicts:", v.stderr)
+        v = subprocess.run([sys.executable, BIN, "verdicts"], capture_output=True, text=True,
+                           env={**clean, **config(state_dir=os.path.join(TMP, "state-none"))})
+        self.assertEqual((v.returncode, v.stderr), (0, ""))
+
     def test_the_log_holds_hashes_not_the_text(self):
         log = os.path.join(TMP, "hashes-only.jsonl")
         env = config(log=log, state_dir=os.path.join(TMP, "state-log"), stop_blocks=1)
