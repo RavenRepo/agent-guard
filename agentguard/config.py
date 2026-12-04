@@ -27,7 +27,7 @@ DEFAULTS = {
     "rule_packs": ["/etc/agent-guard/rules.d"],  # extra rule packs (files or directories); they can only add rules
     "log": "~/.local/state/agent-guard/events.jsonl",
     "state_dir": "~/.local/state/agent-guard",
-    "stop_blocks": 2,           # refusals of one unbacked claim per session before it is let through and recorded
+    "stop_blocks": 2,           # refusals per session or subagent before a claim is let through; a clean stop resets
     "check_wrappers": [],       # programs that run another check, e.g. a lock or queue script: "run-check pnpm test"
 }
 

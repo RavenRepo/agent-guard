@@ -188,10 +188,11 @@ def _write_json(path: str, data: dict) -> None:
 
 
 def stop(event: dict, cfg: dict, rules: list[R.Rule]) -> int:
-    """Refuse an unbacked claim up to stop_blocks times per session, then let the turn end but record an unresolved
-    verdict the controller can read (agent-guard verdicts) and tell the user. The verdict, not the reply, decides
-    whether work is complete. A Claude Code subagent is judged on its own transcript, with its own counter and
-    verdict file, so the main session's stops neither use up its refusals nor resolve its verdict."""
+    """Refuse unbacked claims up to stop_blocks times per session, or per subagent, until a stop passes cleanly. Then
+    let the turn end but record an unresolved verdict the controller can read (agent-guard verdicts) and tell the
+    user. The verdict, not the reply, decides whether work is complete. A Claude Code subagent is judged on its own
+    transcript, with its own counter and verdict file, so the main session's stops neither use up its refusals nor
+    resolve its verdict."""
     cwd = event.get("cwd") or os.getcwd()
     session = event.get("session_id") or ""
     agent, transcript = "", event.get("transcript_path") or ""
