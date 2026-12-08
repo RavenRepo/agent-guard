@@ -63,34 +63,42 @@ def _flags(s: str) -> int:
 
 def _exts(langs) -> set:
     out: set = set()
-    for lang in langs or ["code"]:
-        if not isinstance(lang, str):
-            raise ValueError(f"unknown language {lang!r}")
-        if lang.startswith("."):
+    for i, lang in enumerate(langs or ["code"]):
+        if isinstance(lang, str) and lang.startswith("."):
             out.add(lang.lower())
-        elif lang in F.LANGUAGES:
+        elif isinstance(lang, str) and lang in F.LANGUAGES:
             out |= F.LANGUAGES[lang]
         else:
-            raise ValueError(f"unknown language {lang!r}")
+            raise ValueError(f"languages entry {i + 1} is no known language or extension")
     return out
 
 
-# Each field a rule may have, and its JSON type. Leave an optional field out for its default: null is the wrong type.
+# Each field a rule may have, and its JSON type. An optional field left out or set to null gets its default.
 FIELDS = {"id": str, "kind": str, "pattern": str, "flags": str, "help": str, "mode": str, "part": str, "languages": list,
           "files": str, "skip_block_comments": bool, "unless": str, "unless_before": str, "needs_evidence": bool,
           "examples": dict, "source": str}
+REQUIRED = {"id", "kind", "pattern", "help", "examples"}
+JSON_TYPES = {dict: "an object", list: "an array", str: "a string", bool: "true or false", int: "a number",
+              float: "a number", type(None): "null"}
 
 
-def validate(raw) -> list[str]:
+def validate(raw, label: str = "the rule") -> list[str]:
+    """The rule's errors. They name the rule, by its id or else by `label`, and the field, never the value: the hook
+    logs them, and the log holds no content. An optional field set to null is removed from `raw`, as if left out."""
     if not isinstance(raw, dict):
-        return [f"a rule is an object, not {json.dumps(raw)[:60]}"]
-    wrong = sorted(k for k, t in FIELDS.items() if k in raw and not isinstance(raw[k], t))
+        return [f"{label}: a rule is an object, not {JSON_TYPES[type(raw)]}"]
+    for k in [k for k, v in raw.items() if v is None and k in FIELDS and k not in REQUIRED]:
+        del raw[k]
+    rid = raw.get("id")
+    if not (isinstance(rid, str) and ID_RE.match(rid)):
+        rid = label
+    wrong = [f"{k} must be {JSON_TYPES[t]}, not {JSON_TYPES[type(raw[k])]}" for k, t in FIELDS.items()
+             if k in raw and not isinstance(raw[k], t)]
     if wrong:
-        return [f"{raw.get('id')!r}: wrong type for {', '.join(wrong)}"]
+        return [f"{rid}: {'; '.join(wrong)}"]
     errs = []
-    rid = raw.get("id", "")
-    if not isinstance(rid, str) or not ID_RE.match(rid):
-        errs.append(f"bad id {rid!r}")
+    if rid == label:
+        errs.append(f"{label}: id must be 2 to 49 lowercase letters, digits or '-', starting with a letter or digit")
     if raw.get("kind") not in KINDS:
         errs.append(f"{rid}: kind must be one of {sorted(KINDS)}")
     for key in ("pattern", "help"):
@@ -188,8 +196,8 @@ def load_packs(files: tuple[str, ...]) -> tuple[list[Rule], list[tuple[str, str]
             try:
                 raws, errs = read_pack(path)
                 pack_errors = [(path, e) for e in errs]
-                for raw in raws:
-                    e = validate(raw)
+                for n, raw in enumerate(raws, 1):
+                    e = validate(raw, f"rule {n}")
                     where = None if e else seen.get(raw["id"]) or ids.get(raw["id"])
                     if where:
                         e.append(f"{raw['id']}: duplicate id, already in {where} (ids are unique across the built-in "

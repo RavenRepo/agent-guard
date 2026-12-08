@@ -155,12 +155,12 @@ class ContractPolicy(unittest.TestCase):
             Path(tmp, "null-rule.json").write_text('{"rules": [null]}')
             Path(tmp, "overflow.json").write_text(json.dumps({"rules": [{"id": "overflow", "kind": "line", "pattern": "x{4294967296}",
                                                   "help": "h", "examples": {"refuse": ["x"], "allow": ["y"]}}]}))
-            Path(tmp, "null-flags.json").write_text(json.dumps({"rules": [{"id": "null-flags", "kind": "line", "pattern": "zzz",
-                                                    "help": "h", "flags": None, "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}]}))
+            Path(tmp, "null-pattern.json").write_text(json.dumps({"rules": [{"id": "null-pattern", "kind": "line", "pattern": None,
+                                                      "help": "h", "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}]}))
             for cfg, error in (({"rule_packs": [str(pack)]}, "broken-pack.json: "),
                                ({"rule_packs": [str(Path(tmp, "missing-pack.json"))]}, "missing-pack.json: "),
                                ({"rule_packs": [str(Path(tmp, "null-rule.json"))]}, "null-rule.json: "),
-                               ({"rule_packs": [str(Path(tmp, "null-flags.json"))]}, "null-flags.json: "),
+                               ({"rule_packs": [str(Path(tmp, "null-pattern.json"))]}, "null-pattern.json: "),
                                ({"rule_packs": [tmp + "/nul\0pack.json"]}, "a path can't hold a NUL character"),
                                ({"rule_packs": [str(Path(tmp, "overflow.json"))]}, "overflow.json: "),
                                ({"rule_packs": [tmp + "/bad\ud800.json"]}, "UnicodeEncodeError"),

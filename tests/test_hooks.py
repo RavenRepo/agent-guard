@@ -620,8 +620,8 @@ class ModesAndPacks(Base):
         missing = os.path.join(TMP, "missing-pack.json")
         rule = {"id": "no-sample-marker", "kind": "line", "pattern": "sample_marker", "help": "h",
                 "examples": {"refuse": ["sample_marker"], "allow": ["other_marker"]}}
-        packs = {name: os.path.join(TMP, name) for name in ("null-rule.json", "null-flags.json", "overflow.json", "good.json")}
-        for name, rules in (("null-rule.json", [None]), ("null-flags.json", [dict(rule, id="null-flags", flags=None)]),
+        packs = {name: os.path.join(TMP, name) for name in ("null-rule.json", "null-pattern.json", "overflow.json", "good.json")}
+        for name, rules in (("null-rule.json", [None]), ("null-pattern.json", [dict(rule, id="null-pattern", pattern=None)]),
                             ("overflow.json", [dict(rule, id="overflow", pattern="x{4294967296}")]), ("good.json", [rule])):
             with open(packs[name], "w") as fh:
                 json.dump({"rules": rules}, fh)
@@ -635,8 +635,31 @@ class ModesAndPacks(Base):
         self.assertTrue(errors[0].startswith(f"{missing}: "), errors)
         self.assertIn("a path can't hold a NUL character", errors[1])
         self.assertIn("UnicodeEncodeError", errors[2])
-        for error, pack in zip(errors[3:], ("null-rule.json", "null-flags.json", "overflow.json"), strict=True):
+        for error, pack in zip(errors[3:], ("null-rule.json", "null-pattern.json", "overflow.json"), strict=True):
             self.assertTrue(error.startswith(f"{pack}: "), errors)
+
+    def test_a_pack_error_names_where_it_is_never_what_the_pack_holds(self):
+        # The event log holds no content (SECURITY.md), and a pack can hold anything by mistake.
+        log = os.path.join(TMP, "pack-content.jsonl")
+        marker = "synthetic marker in pack text"
+        rule = {"id": "fine", "kind": "line", "pattern": "zzz", "help": "h", "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}
+        entries = [marker, dict(rule, id=marker), dict(rule, id="lang", languages=[marker]), dict(rule, id="kind", kind=marker),
+                   dict(rule, id="mode", mode=marker), dict(rule, id="part", part=marker), dict(rule, id="files", files=marker),
+                   dict(rule, id="flags", flags=[marker]), dict(rule, id="regex", unless=marker + "(")]
+        pack = os.path.join(TMP, "content.json")
+        with open(pack, "w") as fh:
+            json.dump({"rules": entries}, fh)
+        env = config(log=log, rule_packs=[pack])
+        self.passed(bash("ls", env))
+        with open(log) as fh:
+            records = fh.read()
+        errors = next(r["errors"] for r in map(json.loads, records.splitlines()) if r["kind"] == "config-error")
+        self.assertEqual(len(errors), len(entries), errors)
+        self.assertNotIn(marker.split()[1], records)
+        p = subprocess.run([sys.executable, BIN, "scan", "HEAD", "--repo", REPO], capture_output=True, text=True,
+                           env={**{k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}, **env})
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertNotIn(marker.split()[1], p.stderr)
 
     def test_any_failure_building_one_pack_costs_only_that_pack(self):
         # Whatever goes wrong with one pack, even an error no check foresaw, becomes that pack's error.

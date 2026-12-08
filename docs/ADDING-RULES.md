@@ -56,7 +56,7 @@ A rule pack is a JSON file with a `rules` list.
 | `source` | Where the pattern was found. The test suite requires one on every rule in the core pack. |
 | `examples` | At least one `refuse` and one `allow` case. Line and blob cases are text or `{path, text}`; claim cases are the text of a final message; shell cases are commands. |
 
-Leave an optional field out to get its default: `null`, or a value of another JSON type, makes the rule invalid.
+An optional field left out or set to `null` gets its default. A value of another JSON type makes the rule invalid, and so does `null` in a required field: `id`, `kind`, `pattern`, `help` or `examples`. Errors name the pack, the rule's id (or its place in the pack when the id is invalid), the field and the JSON type, never the value, since the hook writes them to its log.
 
 ## 3. Prove it can fail
 

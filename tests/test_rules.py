@@ -56,7 +56,7 @@ class Engine(unittest.TestCase):
                dict(good, examples={"refuse": "zzz", "allow": ["yyy"]}), dict(good, examples={"refuse": [5], "allow": ["yyy"]})]
         # Every field with every JSON type it can't have, null included: none may reach the rule builder.
         bad += [dict(good, **{field: value}) for field, kind in R.FIELDS.items() for value in (None, True, 1, "x", [], {})
-                if not isinstance(value, kind)]
+                if not isinstance(value, kind) and (value is not None or field in R.REQUIRED)]
         self.assertEqual(R.validate(good), [])
         for raw in bad:
             with self.subTest(rule=raw):
@@ -72,6 +72,20 @@ class Engine(unittest.TestCase):
             self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
             self.assertEqual(p.stderr, "")
             self.assertEqual(p.stdout.count("ERROR"), len(bad), p.stdout)
+
+    def test_an_optional_field_set_to_null_gets_its_default(self):
+        # Packs written by a generator often hold null for a field they leave unset; 0.3.3 loaded them.
+        good = {"id": "nulls", "kind": "line", "pattern": "zzz", "help": "h", "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}
+        nulls = dict(good, **dict.fromkeys(set(R.FIELDS) - R.REQUIRED))
+        self.assertEqual(R.validate(dict(nulls)), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = os.path.join(tmp, "nulls.json")
+            Path(pack).write_text(json.dumps({"rules": [nulls]}))
+            rules, errors = R.load({"rule_packs": [pack]})
+            self.assertEqual(errors, [])
+            rule = next(r for r in rules if r.id == "nulls")
+            self.assertEqual(R.selftest([rule]), [])
+            self.assertEqual((rule.mode, rule.part, rule.files, rule.unless, rule.source), ("block", "all", "any", None, ""))
 
     def test_a_configured_pack_that_cannot_be_read_is_an_error_but_the_default_folder_may_be_absent(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,7 +117,7 @@ class Engine(unittest.TestCase):
             # Checking the core pack, the installed pack's error still counts: scan would refuse this setup.
             p = cli("rules", "check", cfg=str(cfg))
             self.assertEqual(p.returncode, 1, p.stdout)
-            self.assertIn("ERROR team.json: a rule is an object, not null", p.stdout)
+            self.assertIn("ERROR team.json: rule 1: a rule is an object, not null", p.stdout)
             # A staged repair is judged on its own content, so it can replace the broken pack.
             p = cli("rules", "check", str(staged), cfg=str(cfg))
             self.assertEqual(p.returncode, 0, p.stdout)
@@ -375,11 +389,11 @@ class Engine(unittest.TestCase):
             overflow = os.path.join(tmp, "overflow.json")  # a repeat count re can't hold: OverflowError, not re.error
             Path(overflow).write_text(json.dumps({"rules": [{"id": "overflow", "kind": "line", "pattern": "x{4294967296}", "help": "h",
                                                              "examples": {"refuse": ["x"], "allow": ["y"]}}]}))
-            null_flags = os.path.join(tmp, "null-flags.json")
-            Path(null_flags).write_text(json.dumps({"rules": [{"id": "null-flags", "kind": "line", "pattern": "zzz", "help": "h",
-                                                               "flags": None, "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}]}))
+            null_pattern = os.path.join(tmp, "null-pattern.json")
+            Path(null_pattern).write_text(json.dumps({"rules": [{"id": "null-pattern", "kind": "line", "pattern": None, "help": "h",
+                                                                 "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}]}))
             for policy, error in (({"rule_packs": [pack]}, "broken-pack.json: "), ({"rule_packs": [missing]}, "missing-pack.json: "),
-                                  ({"rule_packs": [no_object]}, "null-rule.json: "), ({"rule_packs": [null_flags]}, "null-flags.json: "),
+                                  ({"rule_packs": [no_object]}, "null-rule.json: "), ({"rule_packs": [null_pattern]}, "null-pattern.json: "),
                                   ({"rule_packs": [tmp + "/nul\0pack.json"]}, "a path can't hold a NUL character"),
                                   ({"rule_packs": [overflow]}, "overflow.json: "), ({"rule_packs": [tmp + "/bad\ud800.json"]}, "UnicodeEncodeError"),
                                   ({"mode": "loose", "rule_packs": []}, "mode 'loose'")):
