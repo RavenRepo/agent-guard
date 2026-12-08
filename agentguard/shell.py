@@ -22,8 +22,12 @@ MUTATORS = {"rm", "unlink", "shred", "truncate", "mv"}
 WRITE_FLAGS_RE = re.compile(r"^-[a-zA-Z]*i")
 
 
-def strip_quoted(cmd: str) -> str:
-    return re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", "''", cmd)
+def strip_quoted(cmd: str, keep_words: bool = False) -> str:
+    """Replace each quoted string with ''. keep_words unquotes a one-word string instead: the program reads '-u' as -u."""
+    def sub(m: re.Match) -> str:
+        inner = m.group(0)[1:-1]
+        return inner if keep_words and re.fullmatch(r"[\w@%+=:,./-]+", inner) else "''"
+    return re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", sub, cmd)
 
 
 def strip_heredocs(cmd: str) -> str:
@@ -198,8 +202,12 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
     shell = strip_heredocs(cmd)
     bare = strip_quoted(shell)
     bare_segs, _ = split_ops(bare)
+    # A check reads a quoted flag as the flag itself, so its segment keeps one-word strings. One-word strings hold no
+    # operator, so both splits line up.
+    worded, _ = split_ops(strip_quoted(shell, keep_words=True))
+    rule_segs = [w if is_check_segment(w) else b for b, w in zip(bare_segs, worded)]
     for r in shell_rules:
-        hit = next((sg for sg in bare_segs if r.pattern.search(sg)), None)
+        hit = next((sg for sg in rule_segs if r.pattern.search(sg)), None)
         if hit:
             out.append(Finding(r.id, cwd, None, hit.strip()[:200], r.help, r.mode))
     if not builtins:

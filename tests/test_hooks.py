@@ -167,6 +167,9 @@ class ShellRules(Base):
         self.passed(bash("git config --get core.hooksPath; cat lefthook.yml"))
         self.refused(bash("pnpm exec tsc --ignoreConfig src/a.ts"), "checker-weakened")
         self.refused(bash("npx playwright test --update-snapshots"), "checker-weakened")
+        self.refused(bash("npx playwright test '--update-snapshots'"), "checker-weakened")
+        self.passed(bash("npx playwright test --update-snapshots none"))
+        self.passed(bash("git log --grep=--update-snapshots"))
         self.refused(bash("git push --force origin feat/x"), "force-push")
 
     def test_masked_exit(self):

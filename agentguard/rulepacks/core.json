@@ -702,7 +702,7 @@
   {
    "id": "checker-weakened",
    "kind": "shell",
-   "pattern": "--ignoreConfig\\b|--passWithNoTests\\b|--no-typecheck\\b|--skipLibCheck\\b|--no-coverage-threshold\\b|--coverage\\.thresholds\\.\\w+=0\\b|--max-warnings[= ]\\d{3,}|\\b(?:vitest|jest)\\b.*\\s(?:-u|--update(?:Snapshot)?)\\b|\\bplaywright\\b.*\\s-u\\b|--update-snapshots\\b(?!=none\\b)|\\b(?:playwright|e2e)\\b.*\\s--retries(?:=|\\s+)[1-9]",
+   "pattern": "--ignoreConfig\\b|--passWithNoTests\\b|--no-typecheck\\b|--skipLibCheck\\b|--no-coverage-threshold\\b|--coverage\\.thresholds\\.\\w+=0\\b|--max-warnings[= ]\\d{3,}|\\b(?:vitest|jest)\\b.*\\s(?:-u|--update(?:Snapshot)?)\\b|^[\\s(${]*(?:\\w+=\\S*\\s+|(?:env|time|nice|nohup|command|sudo)\\s+|timeout\\s+\\S+\\s+)*(?:(?:npx|pnpx|bunx|pnpm|npm|yarn|bun)\\s+(?:\\S+\\s+)*?)?(?:\\S*/)?(?:playwright(?:@\\S*)?\\s+test|(?:[\\w-]+:)*e2e(?:[:-][\\w:-]*)?)(?=\\s|$)(?:\\s+\\S+)*?\\s+(?:(?:-u|--update-snapshots)(?![^\\s=)])(?!(?:=|\\s+)none(?:[\\s)]|$))|--retries(?:=|\\s+)0*[1-9])",
    "help": "This flag weakens the check. Run it with the project's own settings.",
    "examples": {
     "refuse": [
@@ -711,13 +711,23 @@
      "npx jest --passWithNoTests",
      "pnpm exec playwright test --update-snapshots",
      "npx playwright test --retries=3",
-     "pnpm test:e2e --retries 2"
+     "pnpm test:e2e --retries 2",
+     "npx playwright test -u",
+     "npx playwright test '--update-snapshots'",
+     "pnpm --filter web exec playwright test --update-snapshots=all",
+     "CI=1 npx playwright test --retries 01",
+     "(cd apps/web && npx playwright test -u)"
     ],
     "allow": [
      "pnpm vitest run",
      "pnpm exec tsc -p tsconfig.json --noEmit",
      "pnpm exec playwright test",
-     "npx playwright test --retries=0"
+     "npx playwright test --retries=0",
+     "npx playwright test --update-snapshots none",
+     "npx playwright test --update-snapshots=none",
+     "npx playwright test -u none",
+     "git log --grep=--update-snapshots",
+     "rg -n -e '--update-snapshots' docs"
     ]
    },
    "source": "agents that ran the type checker with --ignoreConfig to get a clean result"
