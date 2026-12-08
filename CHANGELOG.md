@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows [Kee
   - `suppress-checker` refuses `oxlint-disable` and `ast-grep-ignore` comments, which switch off oxlint and ast-grep rules as `eslint-disable` does for ESLint.
   - `skipped-test` refuses Playwright's `test.fixme` and `test.fail`, and `test.describe.fixme`, which skip a test or expect it to fail.
   - `checker-weakened` refuses `--update-snapshots` and `playwright … -u`, which rewrite the screenshots a visual test compares against, and `--retries` above 0 on a `playwright` or `e2e` command, which hides a flaky test.
+- **More gate files need the owner's approval.** `gate-config` and the shell's `test-file-mutation` missed `.oxlintrc.json`, a named Playwright config such as `playwright.design.config.ts`, `.github/rulesets/` and `CODEOWNERS`, so an agent could switch an oxlint rule off, raise a visual suite's retries, or drop a required check or a code owner. They now cover `.oxlintrc*` files, `.github/rulesets/`, `CODEOWNERS` anywhere, and every `playwright*.config.*`, with the same named variants for Vitest, Jest and Vite, such as `vitest.integration.config.ts`.
 
 ## [0.3.2] - 2026-12-05
 

@@ -119,6 +119,10 @@ class TestProtection(Base):
         self.refused(edit("tsconfig.json", '"strict": true', '"strict": false'), "gate-config")
         self.refused(write(".github/workflows/ci.yml", "jobs: {}\n"), "gate-config")
         self.refused(write("package.json", "{}\n"), "gate-config")
+        for path in (".oxlintrc.json", "apps/web/playwright.design.config.ts", "vitest.integration.config.mts",
+                     ".github/rulesets/main.json", ".github/CODEOWNERS"):
+            self.refused(write(path, "{}\n"), "gate-config")
+        self.passed(write("src/playwright-fixtures.ts", "export const base = 1;\n"))
 
     def test_guard_tamper(self):
         self.refused(run("pre", {"tool_name": "Write", "cwd": REPO, "tool_input": {"file_path": os.path.expanduser("~/.claude/settings.json"), "content": "{}"}}), "guard-tamper")
