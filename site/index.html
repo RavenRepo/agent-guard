@@ -182,7 +182,7 @@ Do the real work instead. Don't work around this check through another tool or c
       <tr><td>Claims</td><td>"all tests pass" with no passing test run since the last edit; "production-ready"</td></tr>
     </tbody>
   </table>
-  <p class="muted">25 data-driven rules plus 8 built-in rules. The two marked (warn) are unreleased: they log and refuse nothing, and v0.3.2, which the quick start installs, has 23 data-driven rules. Every rule ships with examples of the shortcut and of the honest code next to it, and is proven to refuse one and allow the other.</p>
+  <p class="muted">25 data-driven rules plus 8 built-in rules. The two marked (warn) are unreleased: they log and refuse nothing, and v0.3.2, which the quick start installs, has 23 data-driven rules. Every rule ships with examples of the shortcut and of the honest code next to it, and is proven to catch one and pass the other. A blocking rule refuses what it catches; a warn rule only logs it.</p>
 
   <h2>Quick start</h2>
 <pre><code>git clone --branch v0.3.2 https://github.com/RavenRepo/agent-guard.git &amp;&amp; cd agent-guard
