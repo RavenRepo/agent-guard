@@ -102,6 +102,24 @@ class Installer(unittest.TestCase):
             self.assertTrue((self.root / "usr/local/lib/agent-guard/bin/agent-guard").is_file())
             self.assertTrue(self.config.is_file())
 
+    def test_the_proof_runs_in_the_agent_users_login_shell(self):
+        # A zsh user whose PATH reaches claude and codex only through zsh's startup files must not be proved under bash.
+        cases = {"/usr/bin/zsh": "/usr/bin/zsh", "/usr/sbin/nologin": "bash", "/bin/false": "bash", "": "bash",
+                 "/nonexistent/shell": "bash"}
+        for shell, expected in cases.items():
+            with self.subTest(shell=shell), \
+                    mock.patch.object(installer.pwd, "getpwnam", return_value=types.SimpleNamespace(pw_shell=shell)), \
+                    mock.patch.object(installer.os, "access", side_effect=lambda p, m: p == "/usr/bin/zsh"):
+                self.assertEqual(installer.login_shell("agent"), expected)
+        paths = installer.Paths(str(self.root))
+        log = installer.Log(paths.logs)
+        self.addCleanup(log.fh.close)
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(installer, "login_shell", return_value="/usr/bin/zsh"), \
+                mock.patch.object(installer.subprocess, "run", return_value=done) as run:
+            self.assertTrue(installer.prove(paths, "agent", log))
+        self.assertEqual(run.call_args.args[0][:7], ["sudo", "-u", "agent", "-H", "--", "/usr/bin/zsh", "-lc"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -200,9 +200,17 @@ def write_config(paths: Paths, agent_home: str, enforce_paths: list[str], mode: 
     return cfg
 
 
+def login_shell(agent_user: str) -> str:
+    """The agent user's own login shell, so the proof sees the PATH their sessions get (zsh users often set it only for zsh)."""
+    shell = pwd.getpwnam(agent_user).pw_shell
+    if not shell or os.path.basename(shell) in ("nologin", "false") or not os.access(shell, os.X_OK):
+        return "bash"
+    return shell
+
+
 def prove(paths: Paths, agent_user: str, log: Log) -> bool:
     entry = paths.lib / "bin" / "agent-guard"
-    cmd = ["sudo", "-u", agent_user, "-H", "--", "bash", "-lc", f"/usr/bin/python3 -I -B {entry} prove --installed"]
+    cmd = ["sudo", "-u", agent_user, "-H", "--", login_shell(agent_user), "-lc", f"/usr/bin/python3 -I -B {entry} prove --installed"]
     run = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
     for line in (run.stdout + run.stderr).splitlines():
         log("  ", line)
