@@ -33,34 +33,39 @@ def cmd_rules(args) -> int:
             print(f"{r.id:24} {r.kind:8}  {r.mode:5}  {r.help}  [{os.path.basename(r.pack)}]")
     elif args.action == "check":
         packs = list({os.path.realpath(p): p for p in args.packs or [R.CORE_PACK]}.values())  # each file once
-        # A checked pack takes the place of the loaded pack at its real path, or else of the one loaded pack with its
-        # file name, such as a staged copy of an installed pack; with several of that name, which one it replaces can't
-        # be guessed. A pack that replaces none is added. Ids, duplicates and errors are then those of the resulting set,
-        # as the loader will see it once the checked packs are installed, and the policy's errors count too, as scan
-        # would refuse them. A configured pack counts even when the loader skipped all its rules. The core pack is
-        # matched only by its real path: a pack can't replace core rules, whatever its name.
-        core = os.path.realpath(R.CORE_PACK)
+        # A checked pack takes the place of the configured pack that is the same file, by canonical path, or else of the
+        # one configured pack with its file name, such as a staged copy of an installed pack. The name is the one in
+        # rule_packs or in a folder it names: a symlink's own name, not its target's. With several of that name, or two
+        # checked packs for one configured pack, which one goes where can't be guessed. A pack that replaces none is
+        # added. Ids, duplicates and errors are then those of the resulting set, as the loader will see it once the
+        # checked packs are installed, and the policy's errors count too, as scan would refuse them. A configured pack
+        # counts even when the loader skipped all its rules. The core pack is matched only by its canonical path: a pack
+        # can't replace core rules, whatever its name.
         files, missing = R.pack_files(cfg)
-        loaded = {core, *map(os.path.realpath, files)}
-        stand_in, added, failed = {}, [], 0
+        slots, added, failed = {}, [], 0  # a configured pack, or the core pack -> the checked pack in its place
         for path in packs:
-            named = sorted(p for p in loaded - {core} if os.path.basename(p) == os.path.basename(path))
-            if os.path.realpath(path) in loaded:
-                stand_in[os.path.realpath(path)] = path
-            elif len(named) == 1:
-                stand_in[named[0]] = path
-            elif named:
+            exact = [f for f in [R.CORE_PACK, *files] if os.path.realpath(f) == os.path.realpath(path)]
+            named = sorted({f for f in files if os.path.basename(f) == os.path.basename(path)})
+            if not exact and len(named) > 1:
                 print("ERROR", f"{path}: {len(named)} loaded packs are named {os.path.basename(path)} "
                       f"({', '.join(named)}); pass the installed path of the pack it replaces")
                 failed += 1
+                continue
+            targets = exact or named
+            taken = next((t for t in targets if t in slots), None)
+            if taken:
+                print("ERROR", f"{path} and {slots[taken]} would both replace {taken}; check them one at a time")
+                failed += 1
+            elif targets:
+                slots.update(dict.fromkeys(targets, path))
             else:
                 added.append(path)
-        rules, errors = R.load_packs((*(stand_in.get(os.path.realpath(f), f) for f in files), *added))
+        rules, errors = R.load_packs((*(slots.get(f, f) for f in files), *added))
         for e in cfg["_errors"] + missing + [e for _, e in errors]:
             print("ERROR", e)
             failed += 1
         for path in packs:
-            if path not in (*stand_in.values(), *added):
+            if path not in (*slots.values(), *added):
                 continue
             mine = [r for r in rules if os.path.realpath(r.pack) == os.path.realpath(path)]
             for f in R.selftest(mine, cfg):

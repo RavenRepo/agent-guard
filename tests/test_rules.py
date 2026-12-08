@@ -126,6 +126,42 @@ class Engine(unittest.TestCase):
             p = cli("rules", "check", str(staged), cfg=str(cfg))
             self.assertEqual(p.returncode, 0, p.stdout)
 
+    def test_rules_check_refuses_two_packs_that_replace_one_installed_pack(self):
+        rule = lambda rid: {"id": rid, "kind": "line", "pattern": "zzz", "help": "h", "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            installed, one, two = (Path(tmp, folder, "team.json") for folder in ("installed", "one", "two"))
+            for pack, rid in ((installed, "installed-rule"), (one, "one-rule"), (two, "two-rule")):
+                pack.parent.mkdir()
+                pack.write_text(json.dumps({"rules": [rule(rid)]}))
+            cfg = Path(tmp, "agent-guard.json")
+            cfg.write_text(json.dumps({"rule_packs": [str(installed)]}))
+            for packs in ([one, two], [installed, one]):
+                with self.subTest(packs=packs):
+                    p = cli("rules", "check", *map(str, packs), cfg=str(cfg))
+                    self.assertEqual(p.returncode, 1, p.stdout)
+                    self.assertIn(f"ERROR {packs[1]} and {packs[0]} would both replace {installed}", p.stdout)
+
+    def test_rules_check_matches_a_staged_pack_by_the_configured_name_of_a_symlinked_pack(self):
+        rule = {"id": "shared-rule", "kind": "line", "pattern": "zzz", "help": "h", "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            target, link, staged = Path(tmp, "shared", "department-defaults.json"), Path(tmp, "rules.d", "team.json"), Path(tmp, "staged", "team.json")
+            for pack in (target, staged):
+                pack.parent.mkdir()
+                pack.write_text(json.dumps({"rules": [rule]}))
+            link.parent.mkdir()
+            link.symlink_to(target)
+            cfg = Path(tmp, "agent-guard.json")
+            cfg.write_text(json.dumps({"rule_packs": [str(link.parent)]}))
+            # Installed as rules.d/team.json, the copy replaces the link's pack, so its rule is no duplicate.
+            p = cli("rules", "check", str(staged), cfg=str(cfg))
+            self.assertEqual(p.returncode, 0, p.stdout)
+            # Named as the link's target, the copy replaces nothing, and its rule repeats the installed one.
+            renamed = Path(tmp, "staged", "department-defaults.json")
+            staged.rename(renamed)
+            p = cli("rules", "check", str(renamed), cfg=str(cfg))
+            self.assertEqual(p.returncode, 1, p.stdout)
+            self.assertIn("shared-rule: duplicate id", p.stdout)
+
     def test_rules_and_selftest_report_policy_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = os.path.join(tmp, "policy.json")
