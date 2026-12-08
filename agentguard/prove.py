@@ -186,24 +186,24 @@ def prove_claude(probe: Path, cfg: dict, disposable: dict | None) -> dict:
 def _codex_hooks_list(cli: str, codex_home: str, cwd: Path, env: dict) -> list[dict]:
     lines = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "agent-guard-prove", "version": "1"}}},
              {"jsonrpc": "2.0", "method": "initialized"}, {"jsonrpc": "2.0", "id": 2, "method": "hooks/list", "params": {}}]
-    proc = subprocess.Popen([cli, "app-server"], cwd=cwd, env={**env, "CODEX_HOME": codex_home}, stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    try:
-        for line in lines:
-            proc.stdin.write(json.dumps(line) + "\n")
-        proc.stdin.flush()
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            line = proc.stdout.readline()
-            if not line:
-                break
-            msg = json.loads(line)
-            if msg.get("id") == 2:
-                return [h for group in msg.get("result", {}).get("data", []) for h in group.get("hooks", [])]
-        return []
-    finally:
-        proc.kill()
-        proc.wait()
+    # Leaving the with block closes the pipes and waits for the killed server.
+    with subprocess.Popen([cli, "app-server"], cwd=cwd, env={**env, "CODEX_HOME": codex_home}, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:
+        try:
+            for line in lines:
+                proc.stdin.write(json.dumps(line) + "\n")
+            proc.stdin.flush()
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                line = proc.stdout.readline()
+                if not line:
+                    break
+                msg = json.loads(line)
+                if msg.get("id") == 2:
+                    return [h for group in msg.get("result", {}).get("data", []) for h in group.get("hooks", [])]
+            return []
+        finally:
+            proc.kill()
 
 
 def prove_codex(probe: Path, cfg: dict, disposable: dict | None) -> dict:

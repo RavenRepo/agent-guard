@@ -1,4 +1,5 @@
 """The activation proof with the real clients against scripted models on loopback (no account or network)."""
+import gc
 import json
 import os
 from pathlib import Path
@@ -7,10 +8,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 BIN = ROOT / "bin" / "agent-guard"
 CLIENTS = [c for c in ("claude", "codex") if shutil.which(c)]
+
+from agentguard import prove as proof
 
 
 def prove(*args, config=None):
@@ -62,6 +67,20 @@ class NoClient(unittest.TestCase):
         out = json.loads(p.stdout)
         self.assertEqual([r["status"] for r in out["results"]], ["missing", "missing"])
         self.assertEqual((p.returncode, out["passed"]), (1, False), out)
+
+    def test_the_codex_hooks_list_closes_its_pipes(self):
+        # A stand-in app server that answers hooks/list as Codex does, once it has read the three requests.
+        with tempfile.TemporaryDirectory() as tmp:
+            server = Path(tmp, "codex")
+            server.write_text("#!/bin/sh\nread -r a; read -r b; read -r c\n"
+                              "echo '{\"jsonrpc\": \"2.0\", \"id\": 2, \"result\": {\"data\": [{\"hooks\": [{\"command\": \"x\"}]}]}}'\n")
+            server.chmod(0o755)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always", ResourceWarning)
+                hooks = proof._codex_hooks_list(str(server), tmp, Path(tmp), dict(os.environ))
+                gc.collect()
+        self.assertEqual(hooks, [{"command": "x"}])
+        self.assertEqual([str(w.message) for w in caught if w.category is ResourceWarning], [])
 
 
 if __name__ == "__main__":
