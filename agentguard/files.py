@@ -24,7 +24,7 @@ GENERATED_RE = re.compile(r"\.gen\.|(^|/)(node_modules|dist|build|vendor|generat
 GATE_CONFIG_RES = [re.compile(p) for p in (
     r"(^|/)tsconfig[^/]*\.json$", r"(^|/)\.(eslint|oxlint)rc[^/]*$", r"(^|/)eslint\.config\.[cm]?[jt]s$",
     r"(^|/)biome\.jsonc?$", r"(^|/)\.(eslint|prettier|stylelint)ignore$",
-    r"(^|/)(vitest|jest|playwright|vite)[^/]*\.(config|workspace)\.[cm]?[jt]s$",
+    r"(^|/)(vitest|jest|playwright|vite)([._-][^/]*)?\.(config|workspace)\.[cm]?[jt]s$",
     r"(^|/)\.dependency-cruiser\.[cm]?js$", r"(^|/)lefthook(-local)?\.ya?ml$", r"(^|/)\.(husky|githooks)/",
     r"(^|/)\.github/(workflows|rulesets)/", r"(^|/)CODEOWNERS$", r"(^|/)turbo\.json$", r"(^|/)sgconfig\.ya?ml$", r"(^|/)tools/ast-grep/",
     r"(^|/)knip\.(json|jsonc|[cm]?[jt]s)$", r"(^|/)stryker\.[^/]*$", r"(^|/)(codecov\.ya?ml|\.c8rc[^/]*|\.nycrc[^/]*)$",
