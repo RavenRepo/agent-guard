@@ -5,7 +5,7 @@
 1. **Review the version you install.** The installer runs as root, and the hooks run in every agent session, so read that release first. See [Verifying what you install](../SECURITY.md#verifying-what-you-install).
 2. **Check the host.**
    - `/usr/bin/python3` (3.10+), `git` and `sudo` are needed.
-   - Both clients, `claude` and `codex`, on the agent user's login `PATH`: the installer runs the proof in that user's login shell (`bash` if it is `nologin`, `false` or missing), so a `PATH` set only in `~/.zshenv` counts. The installer runs `agent-guard prove --installed` for both, and rolls back the registrations if either is missing. It has no option to prove one client, so it can't complete on a host with only one of them.
+   - Both clients, `claude` and `codex`, on the agent user's login `PATH`: the installer runs the proof with `sudo -i`, in that user's own shell as a non-interactive login shell, so a `PATH` set in `~/.zshenv` or `~/.profile` counts and one set only for interactive shells doesn't. An account whose shell is `nologin`, `false`, missing or not executable is proved in a Bash login shell instead. The installer runs `agent-guard prove --installed` for both, and rolls back the registrations if either is missing. It has no option to prove one client, so it can't complete on a host with only one of them.
    - Guarded builds also need `/usr/bin/bwrap` and a running systemd user manager for the agent user. Node is needed only for a contract that uses `{node}`.
    - Check with `test -x /usr/bin/bwrap && systemctl --user is-system-running`, run as the agent user.
 3. **Rehearse without touching the host.** As the agent user:
