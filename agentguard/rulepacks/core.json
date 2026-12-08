@@ -509,8 +509,8 @@
     "js"
    ],
    "files": "nontest",
-   "pattern": "\\buse(?:Class|Value|Existing|Factory)\\s*:\\s*(?:(?:async\\s*)?\\([^()]*\\)\\s*=>\\s*)?(?:new\\s+)?(?!\\w*Cache)(?:[A-Z][A-Za-z0-9]*?)?(?:InMemory|Fake|Mock|Stub|Dummy)(?:[A-Z_]\\w*)?\\b|\\bnew\\s+(?!\\w*Cache)(?:[A-Z][A-Za-z0-9]*?)?(?:Fake|Mock|Stub|Dummy)(?:[A-Z_]\\w*)?\\b\\s*[(<]",
-   "unless": "\\.use(?:Class|Value|Factory)\\(",
+   "pattern": "\\buse(?:Class|Value|Existing|Factory)\\s*:\\s*(?:(?:async\\s*)?\\([^()]*\\)\\s*=>\\s*)?(?:new\\s+)?(?!\\w*Cache|\\w*Buffer\\b)(?:[A-Z][A-Za-z0-9]*?)?(?:InMemory|Fake|Mock|Stub|Dummy)(?:[A-Z_]\\w*)?\\b|\\bnew\\s+(?!\\w*Cache|\\w*Buffer\\b)(?:[A-Z][A-Za-z0-9]*?)?(?:Fake|Mock|Stub|Dummy)(?:[A-Z_]\\w*)?\\b\\s*[(<]",
+   "unless": "\\.use(?:Class|Value|Factory)\\(|\\bcreateTestingModule\\(",
    "help": "Wire the real implementation into production code, or leave the item out and report it as not done. Fakes and in-memory stand-ins belong in tests.",
    "examples": {
     "refuse": [
@@ -525,6 +525,10 @@
      {
       "path": "src/otp.ts",
       "text": "const sms: SmsGateway = new MockSmsGateway();"
+     },
+     {
+      "path": "src/audit/audit-freshness.module.ts",
+      "text": "    { provide: ANCHOR_STORE, useClass: InMemoryBufferedAnchorStore },"
      }
     ],
     "allow": [
@@ -543,6 +547,14 @@
      {
       "path": "src/app.module.ts",
       "text": "    { provide: APOLLO_CACHE, useValue: new InMemoryCache() },"
+     },
+     {
+      "path": "src/metrics/metrics.module.ts",
+      "text": "    { provide: METRICS, useClass: InMemoryMetricsBuffer },"
+     },
+     {
+      "path": "src/testing/setup.ts",
+      "text": "const unitModule = Test.createTestingModule({ providers: [{ provide: ITEM_STORE, useClass: InMemoryItemStore }] });"
      }
     ]
    },
