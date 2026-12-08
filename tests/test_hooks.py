@@ -614,6 +614,21 @@ class ModesAndPacks(Base):
             self.assertEqual((p.returncode, p.stdout.strip(), p.stderr), (0, "{}", ""), extra)
             self.assertEqual(json.loads(Path(path).read_text().splitlines()[-1])["kind"], kind, extra)
 
+    def test_a_rule_pack_error_is_logged_and_the_rules_that_loaded_still_apply(self):
+        # The hook fails open (docs/DEPLOY.md): a missing or malformed pack costs its own rules, not the others.
+        log = os.path.join(TMP, "pack-error.jsonl")
+        missing = os.path.join(TMP, "missing-pack.json")
+        no_object = os.path.join(TMP, "null-rule.json")
+        with open(no_object, "w") as fh:
+            fh.write('{"rules": [null]}')
+        env = config(log=log, rule_packs=[missing, no_object])
+        self.refused(write("src/a.ts", "export const x = y as any;\n", env), "type-escape")
+        with open(log) as fh:
+            errors = next(r["errors"] for r in map(json.loads, fh) if r["kind"] == "config-error")
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(errors[0].startswith(f"{missing}: "), errors)
+        self.assertTrue(errors[1].startswith("null-rule.json: "), errors)
+
     def test_a_rejected_allow_entry_is_logged_without_its_free_text(self):
         log = os.path.join(TMP, "config-error.jsonl")
         env = config(log=log, allow=[{"rule": "type-escape", "path": "*/legacy.ts", "until": "2999-01-01", "reason": "private-reason-text"},

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, ROOT)
@@ -47,6 +48,45 @@ class Engine(unittest.TestCase):
     def test_a_rule_without_examples_is_rejected(self):
         errs = R.validate({"id": "bare", "kind": "line", "pattern": "x", "help": "h"})
         self.assertTrue(any("examples" in e for e in errs))
+
+    def test_a_rule_of_the_wrong_shape_is_reported_not_a_crash(self):
+        good = {"id": "shaped", "kind": "line", "pattern": "zzz", "help": "h", "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}
+        bad = [None, 7, "rule", [good], dict(good, id=["shaped"]), dict(good, kind=["line"]), dict(good, unless=5),
+               dict(good, flags=1), dict(good, languages=[5]), dict(good, languages="py"), dict(good, examples=[]),
+               dict(good, examples={"refuse": "zzz", "allow": ["yyy"]}), dict(good, examples={"refuse": [5], "allow": ["yyy"]})]
+        self.assertEqual(R.validate(good), [])
+        for raw in bad:
+            with self.subTest(rule=raw):
+                self.assertTrue(R.validate(raw))
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = os.path.join(tmp, "shapes.json")
+            Path(pack).write_text(json.dumps({"rules": [*bad, good]}))
+            rules, errors = R.load({"rule_packs": [pack]})
+            self.assertEqual(len(errors), len(bad), errors)
+            self.assertTrue(all(e.startswith("shapes.json: ") for e in errors), errors)
+            self.assertIn("shaped", [r.id for r in rules])
+            p = cli("rules", "check", pack)
+            self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+            self.assertEqual(p.stderr, "")
+            self.assertEqual(p.stdout.count("ERROR"), len(bad), p.stdout)
+
+    def test_a_configured_pack_that_cannot_be_read_is_an_error_but_the_default_folder_may_be_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = os.path.join(tmp, "missing-pack.json")
+            rules, errors = R.load({"rule_packs": [missing]})
+            self.assertEqual(len(errors), 1, errors)
+            self.assertTrue(errors[0].startswith(f"{missing}: "), errors)
+            self.assertTrue(rules, "the rules that load still load")
+            cfg = os.path.join(tmp, "policy.json")
+            Path(cfg).write_text(json.dumps({"rule_packs": [missing]}))
+            for args in (("rules", "check"), ("rules", "list"), ("selftest",)):
+                with self.subTest(command=args):
+                    p = cli(*args, cfg=cfg)
+                    self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                    self.assertIn(f"{missing}: ", p.stdout + p.stderr)
+            # The system folder for extra packs is optional: an install without packs has none.
+            with patch.dict(R.C.DEFAULTS, rule_packs=[missing]):
+                self.assertEqual(R.load({"rule_packs": [missing]})[1], [])
 
     def test_packs_cannot_replace_core_rules(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -227,7 +267,11 @@ class Engine(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pack = os.path.join(tmp, "broken-pack.json")
             Path(pack).write_text("not json")
-            for policy, error in (({"rule_packs": [pack]}, "broken-pack.json: "), ({"mode": "loose", "rule_packs": []}, "mode 'loose'")):
+            missing = os.path.join(tmp, "missing-pack.json")
+            no_object = os.path.join(tmp, "null-rule.json")
+            Path(no_object).write_text('{"rules": [null]}')
+            for policy, error in (({"rule_packs": [pack]}, "broken-pack.json: "), ({"rule_packs": [missing]}, "missing-pack.json: "),
+                                  ({"rule_packs": [no_object]}, "null-rule.json: "), ({"mode": "loose", "rule_packs": []}, "mode 'loose'")):
                 cfg = os.path.join(tmp, "policy.json")
                 Path(cfg).write_text(json.dumps(policy))
                 for args in (("scan", "HEAD", "--repo", ROOT), ("files", os.path.join(ROOT, "agentguard")),

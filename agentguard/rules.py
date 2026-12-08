@@ -2,7 +2,6 @@
 rules that need code (test shrinkage, protected paths, masked exits, claims backed by evidence) are built in."""
 from __future__ import annotations
 
-import glob
 import json
 import os
 import re
@@ -65,6 +64,8 @@ def _flags(s: str) -> int:
 def _exts(langs) -> set:
     out: set = set()
     for lang in langs or ["code"]:
+        if not isinstance(lang, str):
+            raise ValueError(f"unknown language {lang!r}")
         if lang.startswith("."):
             out.add(lang.lower())
         elif lang in F.LANGUAGES:
@@ -74,7 +75,18 @@ def _exts(langs) -> set:
     return out
 
 
-def validate(raw: dict) -> list[str]:
+# Each field a rule may have, and its JSON type; null leaves an optional field at its default.
+FIELDS = {"id": str, "kind": str, "pattern": str, "flags": str, "help": str, "mode": str, "part": str, "languages": list,
+          "files": str, "skip_block_comments": bool, "unless": str, "unless_before": str, "needs_evidence": bool,
+          "examples": dict, "source": str}
+
+
+def validate(raw) -> list[str]:
+    if not isinstance(raw, dict):
+        return [f"a rule is an object, not {json.dumps(raw)[:60]}"]
+    wrong = sorted(k for k, t in FIELDS.items() if raw.get(k) is not None and not isinstance(raw[k], t))
+    if wrong:
+        return [f"{raw.get('id')!r}: wrong type for {', '.join(wrong)}"]
     errs = []
     rid = raw.get("id", "")
     if not isinstance(rid, str) or not ID_RE.match(rid):
@@ -91,8 +103,13 @@ def validate(raw: dict) -> list[str]:
             except re.error as e:
                 errs.append(f"{rid}: {key} does not compile: {e}")
     ex = raw.get("examples") or {}
-    if not ex.get("refuse") or not ex.get("allow"):
+    cases = [ex.get("refuse"), ex.get("allow")]
+    if not all(isinstance(c, list) and c for c in cases):
         errs.append(f"{rid}: examples need at least one 'refuse' and one 'allow' case")
+    elif not all(isinstance(c, str) or (raw.get("kind") in ("line", "blob") and isinstance(c, dict)
+                                        and isinstance(c.get("path"), str) and isinstance(c.get("text"), str))
+                 for c in cases[0] + cases[1]):
+        errs.append(f"{rid}: an example is a string, or for a line or blob rule an object with a 'path' and a 'text'")
     if raw.get("mode", "block") not in ("block", "warn"):
         errs.append(f"{rid}: mode must be block or warn")
     if raw.get("files", "any") not in ("any", "test", "nontest"):
@@ -103,8 +120,7 @@ def validate(raw: dict) -> list[str]:
         _exts(raw.get("languages"))
     except ValueError as e:
         errs.append(f"{rid}: {e}")
-    unknown = set(raw) - {"id", "kind", "pattern", "flags", "help", "mode", "part", "languages", "files",
-                          "skip_block_comments", "unless", "unless_before", "needs_evidence", "examples", "source"}
+    unknown = set(raw) - set(FIELDS)
     if unknown:
         errs.append(f"{rid}: unknown fields {sorted(unknown)}")
     return errs
@@ -133,42 +149,50 @@ def read_pack(path: str) -> tuple[list[dict], list[str]]:
     return rules, []
 
 
-def pack_files(cfg: dict) -> list[str]:
-    out = []
+def pack_files(cfg: dict) -> tuple[list[str], list[str]]:
+    """The pack files `rule_packs` names, and an error for each entry that can't be read. The default folder is
+    optional: an install without extra packs has none."""
+    out, errors = [], []
     for p in cfg.get("rule_packs") or []:
         p = os.path.expanduser(p)
-        if os.path.isdir(p):
-            out += sorted(glob.glob(os.path.join(p, "*.json")))
-        elif os.path.isfile(p):
+        if os.path.isfile(p):
             out.append(p)
-    return out
+            continue
+        try:
+            out += sorted(os.path.join(p, n) for n in os.listdir(p) if n.endswith(".json") and not n.startswith("."))
+        except OSError as e:
+            if p not in C.DEFAULTS["rule_packs"] or os.path.lexists(p):
+                errors.append(f"{p}: {e.strerror or e}")
+    return out, errors
 
 
 _CACHE: dict = {}
 
 
 def load(cfg: dict) -> tuple[list[Rule], list[str]]:
-    """Core rules plus extra packs. Extra packs can only add rules; an invalid rule is skipped and reported."""
-    key = tuple(pack_files(cfg))
-    if key in _CACHE:
-        return _CACHE[key]
-    rules: list[Rule] = []
-    errors: list[str] = []
-    seen = set(BUILTIN)
-    for path in [CORE_PACK, *key]:
-        raws, errs = read_pack(path)
-        errors += errs
-        for raw in raws:
-            e = validate(raw)
-            if raw.get("id") in seen:
-                e.append(f"{raw.get('id')}: duplicate id (packs can add rules, not replace them)")
-            if e:
-                errors += [f"{os.path.basename(path)}: {x}" for x in e]
-                continue
-            seen.add(raw["id"])
-            rules.append(build(raw, path))
-    _CACHE[key] = (rules, errors)
-    return rules, errors
+    """Core rules plus extra packs, and the errors: a pack that can't be read, an invalid rule. Extra packs can only
+    add rules; an invalid rule is skipped."""
+    files, missing = pack_files(cfg)
+    key = tuple(files)
+    if key not in _CACHE:
+        rules: list[Rule] = []
+        errors: list[str] = []
+        seen = set(BUILTIN)
+        for path in [CORE_PACK, *key]:
+            raws, errs = read_pack(path)
+            errors += errs
+            for raw in raws:
+                e = validate(raw)
+                if not e and raw["id"] in seen:
+                    e.append(f"{raw['id']}: duplicate id (packs can add rules, not replace them)")
+                if e:
+                    errors += [f"{os.path.basename(path)}: {x}" for x in e]
+                    continue
+                seen.add(raw["id"])
+                rules.append(build(raw, path))
+        _CACHE[key] = (rules, errors)
+    rules, errors = _CACHE[key]
+    return rules, missing + errors
 
 
 def help_for(rule_id: str, rules: list[Rule]) -> str:

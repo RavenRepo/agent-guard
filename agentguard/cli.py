@@ -39,7 +39,8 @@ def cmd_rules(args) -> int:
         # pack counts even when the loader skipped all its rules. The core pack is matched only by its real path: a pack
         # can't replace core rules, whatever its name.
         core = os.path.realpath(R.CORE_PACK)
-        loaded = {core, *map(os.path.realpath, R.pack_files(cfg))}
+        files, missing = R.pack_files(cfg)
+        loaded = {core, *map(os.path.realpath, files)}
         replaced, ambiguous = set(), {}
         for path in packs:
             named = sorted(p for p in loaded - {core} if os.path.basename(p) == os.path.basename(path))
@@ -51,7 +52,10 @@ def cmd_rules(args) -> int:
                 ambiguous[path] = named
         seen = dict.fromkeys(R.BUILTIN, "the built-in rules")
         seen.update((r.id, r.pack) for r in rules if os.path.realpath(r.pack) not in replaced)
-        failed = 0
+        # Without a configured pack's ids, a duplicate of one would pass.
+        for e in missing:
+            print("ERROR", e)
+        failed = len(missing)
         for path in packs:
             if path in ambiguous:
                 print("ERROR", f"{path}: {len(ambiguous[path])} loaded packs are named {os.path.basename(path)} "
