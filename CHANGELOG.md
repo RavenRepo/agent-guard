@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- **`e2e-own-api-stub` refuses an end-to-end test that stubs the app's own API.** A Playwright `page.route` or `context.route` call whose URL is one of the app's own API paths (`/api/`, `/v1/` or another version, `/graphql`, `/trpc/`) lets the test pass against a fake. The URL is a string, template or regex literal, and the call may span lines. A URL with a host other than `localhost` or an IP address is a third-party origin and stays allowed, and so does a one-line handler that only aborts the request or passes it through. A test that has to stub its own API, for example to reach an error state the backend can't produce on demand, gets an `allow` entry.
+
 ## [0.3.2] - 2026-12-05
 
 ### Added

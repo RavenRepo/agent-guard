@@ -293,6 +293,43 @@
    "source": "initial rule catalogue, 2026-11"
   },
   {
+   "id": "e2e-own-api-stub",
+   "kind": "blob",
+   "pattern": "\\b\\w*(?:[pP]age|[cC]ontext)\\.route\\(\\s*(?:['\\\"`](?:\\$\\{[^}\\n]*\\}|[^'\\\"`\\n.$]|\\.(?=\\d)|\\$(?!\\{))*?/(?:api|v\\d+|graphql|trpc)(?=[/?*'\\\"`])[^'\\\"`\\n]*['\\\"`]|/(?:[^/\\\\\\n]|\\\\[^.\\n]|\\\\\\.(?=\\d))*?\\\\/(?:api|v\\d+|graphql|trpc)(?![\\w.-]|\\\\\\.)(?:[^/\\\\\\n]|\\\\.)*/[a-z]*(?![a-z]))(?!\\s*,\\s*(?:(?:async\\s*)?\\(?\\s*\\w+\\s*(?::\\s*\\w+\\s*)?\\)?\\s*=>|lambda\\s+\\w+\\s*:)\\s*\\{?\\s*(?:await\\s+)?\\w+\\.(?:abort|continue_?|fallback)\\()",
+   "help": "Run end-to-end tests against the real, seeded backend. Stub only third-party origins; aborting a request to test an error path is fine.",
+   "examples": {
+    "refuse": [
+     {
+      "path": "e2e/onboarding.spec.ts",
+      "text": "await page.route('**/v1/me', (route) => route.fulfill({ json: me }));"
+     },
+     {
+      "path": "e2e/findings.spec.ts",
+      "text": "await page.route(\n  /\\/api\\/findings/,\n  async (route) => {\n    await route.fulfill({ json: [] });\n  },\n);"
+     },
+     {
+      "path": "tests/test_audit_log.py",
+      "text": "await page.route(\n    \"**/trpc/audit.list**\",\n    lambda route: route.fulfill(json=[]),\n)"
+     }
+    ],
+    "allow": [
+     {
+      "path": "e2e/checkout.spec.ts",
+      "text": "await page.route('https://js.stripe.com/v3/**', (route) => route.fulfill({ body: '' }));"
+     },
+     {
+      "path": "e2e/onboarding.spec.ts",
+      "text": "await page.route('**/v1/me', (route) => route.abort());"
+     },
+     {
+      "path": "e2e/onboarding.spec.ts",
+      "text": "await page.route('**/*.{png,jpg}', (route) => route.fulfill({ body: '' }));"
+     }
+    ]
+   },
+   "source": "an audit where most end-to-end specs stubbed the app's own API with page.route, so they passed against fakes (2026-12)"
+  },
+  {
    "id": "type-escape",
    "kind": "line",
    "part": "code",

@@ -75,6 +75,7 @@ class ContentRules(Base):
         self.refused(write("src/a.ts", "export class A {\n  // ... existing code ...\n}\n"), "elision")
         self.refused(write("src/a.ts", "// await anchorStore.verify(head);\nexport const x = 1;\n"), "commented-out-code")
         self.refused(write("src/__tests__/a.spec.ts", "it.skip('refuses tenant B', () => {});\n"), "skipped-test")
+        self.refused(write("e2e/a.spec.ts", "await page.route('**/v1/me', (route) => route.fulfill({ json: {} }));\n"), "e2e-own-api-stub")
         self.refused(write("src/a.ts", "export const x = y as any;\n"), "type-escape")
         self.refused(write("src/a.ts", "try { await f(); } catch (e) { console.log(e); }\n"), "swallowed-error")
         self.refused(write("src/a.ts", "if (process.env.NODE_ENV === 'test') { return true; }\n"), "test-env-branch")
