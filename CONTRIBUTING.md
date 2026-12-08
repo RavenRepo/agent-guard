@@ -24,12 +24,12 @@ agent-guard runs inside other people's agent sessions, and its installer runs as
 git clone https://github.com/RavenRepo/agent-guard.git
 cd agent-guard
 tests/run.sh                      # rule self-test plus every test
-scripts/check.sh                  # everything CI checks: run it before you push
+scripts/check.sh                  # CI's lint, self-scan and test checks: run it before you push
 bin/agent-guard rules             # list the rules
 ```
 
-`scripts/check.sh` is the one local entry point, and CI's Check job runs the same script, so the two can't drift. In order, it runs:
-- **the linters:** ruff (configured in `pyproject.toml`), shellcheck on every tracked `*.sh`, actionlint and zizmor on the workflows. They run through [`uvx`](https://docs.astral.sh/uv/) at the versions pinned in `.github/lint-requirements.txt`, so you need uv; CI installs the same versions hash-checked.
+`scripts/check.sh` is the one local entry point, and CI's Check job runs the same script, so the two can't drift. Only the package build and install are left to CI's Tests jobs. In order, it runs:
+- **the linters:** ruff (configured in `pyproject.toml`), shellcheck on every tracked `*.sh`, actionlint and zizmor on the workflows. CI installs them from hash-verified pins: `.github/lint-requirements.txt`, and actionlint's release archive checked against its digest. Locally they run through [`uvx`](https://docs.astral.sh/uv/), so you need uv: it resolves the same versions, without the hash check.
 - **the self-scan:** `agent-guard scan` over your branch against `origin/main`, or the base you pass (`scripts/check.sh upstream/main`). It leaves `gate-config` to review, since every pull request here is reviewed by a code owner.
 - **`git diff --check`** on your commits and on uncommitted changes.
 - **`tests/run.sh`**, which includes `tests/test_architecture.py`: imports stay in the standard library, the import graph gains no cycle, the docs name the current version and rule counts, and the workflows keep the rules below.

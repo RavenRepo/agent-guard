@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Everything CI checks, from one place: run it before you push. CI's Check job runs this same script.
+# CI's lint, self-scan, whitespace and test checks, from one place: run it before you push. CI's Check job runs this
+# same script; building and installing the package is left to CI's Tests jobs.
 #   scripts/check.sh [BASE]    BASE (default origin/main): where the self-scan and the whitespace check start
 # The dev tools run at the versions pinned in .github/lint-requirements.txt: from CHECK_TOOLS, a folder where CI
-# installed them hash-checked, or else through uvx (https://docs.astral.sh/uv/).
+# installed them hash-checked, or else through uvx (https://docs.astral.sh/uv/), which resolves the same versions.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 base=${1:-origin/main}
-# actionlint has no wheel on PyPI. CI installs this release from its archive, checked against the digest in
-# .github/workflows/ci.yml; uvx builds actionlint-py, which fetches the same release. Change both together.
-actionlint=1.7.12
+# actionlint has no wheel on PyPI. CI installs release 1.7.12 from its archive, checked against the digest in
+# .github/workflows/ci.yml; uvx builds this actionlint-py, the wrapper that fetches 1.7.12. Change both together.
+actionlint_py=1.7.12.25
 
 if [ -n "${CHECK_TOOLS:-}" ]; then
   PATH="$CHECK_TOOLS:$PATH"
@@ -29,7 +30,7 @@ echo "== shellcheck"
 mapfile -d '' scripts < <(git ls-files -z -- '*.sh')
 tool shellcheck shellcheck-py "$(pinned shellcheck-py)" "${scripts[@]}"
 echo "== actionlint"
-tool actionlint actionlint-py "$actionlint.*"
+tool actionlint actionlint-py "$actionlint_py"
 echo "== zizmor"
 tool zizmor zizmor "$(pinned zizmor)" --offline --no-progress .
 

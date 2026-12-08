@@ -220,7 +220,7 @@ def prove(paths: Paths, agent_user: str, log: Log) -> bool:
 
 
 def cmd_install(args, paths: Paths, log: Log) -> int:
-    # Read, not imported: the installer runs isolated (python3 -I). Checked before anything is written.
+    # Read, not imported: the installer runs isolated (python3 -I). Checked before the package or the state changes.
     version = re.search(r'^VERSION = "([^"]+)"$', (SOURCE / "agentguard" / "__init__.py").read_text(encoding="utf-8"), re.M)
     if not version:
         raise RuntimeError("agentguard/__init__.py sets no VERSION")

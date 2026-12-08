@@ -6,13 +6,13 @@ agent-guard guards AI coding agents: Claude Code and Codex hooks refuse shortcut
 
 - `agentguard/`: the package. `cli.py` commands, `config.py` the policy, `files.py` path kinds, `rules.py` the rule engine and built-in rules, `rulepacks/core.json` the pattern rules, `shell.py` shell commands, `claims.py` success claims, `hook.py` the hooks, `scan.py` the runner scan, `broker.py` and `mcp.py` guarded builds, `prove.py` the activation proof.
 - `install/`: the system installer. `bin/agent-guard`: the launcher.
-- `tests/`: unittest suite, run by `tests/run.sh`. `scripts/check.sh`: everything CI checks.
+- `tests/`: unittest suite, run by `tests/run.sh`. `scripts/check.sh`: CI's lint, self-scan and test checks.
 - `docs/`, `site/`, `examples/classifier/` (the guarded-build fixture), `.github/workflows/`.
 
 ## Commands
 
 ```sh
-scripts/check.sh                   # everything CI checks; needs uv for the linters
+scripts/check.sh                   # CI's lint, self-scan and test checks; needs uv
 bash tests/run.sh < /dev/null      # the rule self-test and every test
 cd tests && AGENT_GUARD_CONFIG=/nonexistent/x.json python3 -B -m unittest test_rules   # one module
 bin/agent-guard rules check        # validate a rule pack and run its examples
