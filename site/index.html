@@ -60,7 +60,7 @@
         "programmingLanguage": "Python",
         "runtimePlatform": "Python 3.10+",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",
-        "version": "0.3.2",
+        "version": "0.3.3",
         "keywords": "AI coding agents, guardrails, Claude Code hooks, Codex hooks, reward hacking, code quality",
         "author": { "@id": "https://iamamitkumar.dev/#person" },
         "maintainer": { "@id": "https://iamamitkumar.dev/#person" }
@@ -182,10 +182,10 @@ Do the real work instead. Don't work around this check through another tool or c
       <tr><td>Claims</td><td>"all tests pass" with no passing test run since the last edit; "production-ready"</td></tr>
     </tbody>
   </table>
-  <p class="muted">25 data-driven rules plus 8 built-in rules. The two marked (warn) are unreleased: they log and refuse nothing, and v0.3.2, which the quick start installs, has 23 data-driven rules. Every rule ships with examples of the shortcut and of the honest code next to it, and is proven to catch one and pass the other. A blocking rule refuses what it catches; a warn rule only logs it.</p>
+  <p class="muted">25 data-driven rules plus 8 built-in rules. The two marked (warn) log and refuse nothing. Every rule ships with examples of the shortcut and of the honest code next to it, and is proven to catch one and pass the other. A blocking rule refuses what it catches; a warn rule only logs it.</p>
 
   <h2>Quick start</h2>
-<pre><code>git clone --branch v0.3.2 https://github.com/RavenRepo/agent-guard.git &amp;&amp; cd agent-guard
+<pre><code>git clone --branch v0.3.3 https://github.com/RavenRepo/agent-guard.git &amp;&amp; cd agent-guard
 tests/run.sh                                  # rule self-test plus the test suite
 bin/agent-guard rules                         # what it refuses
 bin/agent-guard prove --disposable enforce    # see your real clients get blocked, safely</code></pre>
