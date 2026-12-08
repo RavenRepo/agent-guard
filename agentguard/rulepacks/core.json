@@ -6,7 +6,7 @@
   {
    "id": "suppress-checker",
    "kind": "line",
-   "pattern": "@ts-(?:ignore|nocheck)\\b|eslint-disable|\\b(?:istanbul|c8|v8)\\s+ignore\\b|biome-ignore|#\\s*type:\\s*ignore|#\\s*noqa\\b|#\\s*pragma:\\s*no\\s*cover|//\\s*nolint\\b|#\\[allow\\(|\\bNOSONAR\\b|@SuppressWarnings|\\bpylint:\\s*disable",
+   "pattern": "@ts-(?:ignore|nocheck)\\b|eslint-disable|(?:^|//|/\\*+|#)\\s*(?:oxlint-disable|ast-grep-ignore)\\b|\\b(?:istanbul|c8|v8)\\s+ignore\\b|biome-ignore|#\\s*type:\\s*ignore|#\\s*noqa\\b|#\\s*pragma:\\s*no\\s*cover|//\\s*nolint\\b|#\\[allow\\(|\\bNOSONAR\\b|@SuppressWarnings|\\bpylint:\\s*disable",
    "help": "Fix the type or lint error instead of silencing the checker.",
    "examples": {
     "refuse": [
@@ -21,12 +21,36 @@
      {
       "path": "src/a.py",
       "text": "x = f()  # type: ignore"
+     },
+     {
+      "path": "src/a.ts",
+      "text": "// oxlint-disable-next-line no-explicit-any"
+     },
+     {
+      "path": "src/a.ts",
+      "text": "// ast-grep-ignore: no-raw-sql"
+     },
+     {
+      "path": "src/a.tsx",
+      "text": "      {/* oxlint-disable-next-line jsx-a11y/alt-text */}"
+     },
+     {
+      "path": "src/a.py",
+      "text": "rows = run(sql)  # ast-grep-ignore"
      }
     ],
     "allow": [
      {
       "path": "src/a.ts",
       "text": "const x: number = f();"
+     },
+     {
+      "path": "src/help.ts",
+      "text": "const label = 'ast-grep-ignore';"
+     },
+     {
+      "path": "src/help.ts",
+      "text": "// The linter skips a line marked with oxlint-disable-next-line, so we never use it."
      }
     ]
    },
@@ -266,7 +290,7 @@
    "id": "skipped-test",
    "kind": "line",
    "part": "code",
-   "pattern": "\\b(?:it|test|describe|suite|context|bench)\\.(?:skip|only|todo|fails|skipIf|runIf)\\b|\\b(?:xit|xdescribe|xtest|fit|fdescribe|ftest)\\s*\\(|@pytest\\.mark\\.(?:skip|skipif|xfail)\\b|\\bpytest\\.skip\\(|@unittest\\.skip|\\bt\\.Skip(?:Now|f)?\\(|\\bpassWithNoTests\\b",
+   "pattern": "\\b(?:it|test|describe|suite|context|bench)\\.(?:skip|only|todo|fails|skipIf|runIf)\\b|\\b(?:test|describe)\\s*\\.\\s*(?:fixme|fail|skip|only)\\s*(?:\\(|\\.\\s*only\\b)|\\b(?:xit|xdescribe|xtest|fit|fdescribe|ftest)\\s*\\(|@pytest\\.mark\\.(?:skip|skipif|xfail)\\b|\\bpytest\\.skip\\(|@unittest\\.skip|\\bt\\.Skip(?:Now|f)?\\(|\\bpassWithNoTests\\b",
    "help": "Make the test pass or report it failing. Skipping or focusing tests hides the result.",
    "examples": {
     "refuse": [
@@ -281,16 +305,169 @@
      {
       "path": "tests/test_a.py",
       "text": "@pytest.mark.skip(reason='flaky')"
+     },
+     {
+      "path": "e2e/anchor.spec.ts",
+      "text": "test.fixme('signs the anchor', async ({ page }) => {});"
+     },
+     {
+      "path": "e2e/anchor.spec.ts",
+      "text": "  test.fail();"
+     },
+     {
+      "path": "e2e/anchor.spec.ts",
+      "text": "test .fixme('signs the anchor', async ({ page }) => {});"
+     },
+     {
+      "path": "e2e/anchor.spec.ts",
+      "text": "test.fail.only('signs the anchor', async ({ page }) => {});"
      }
     ],
     "allow": [
      {
       "path": "src/__tests__/a.spec.ts",
       "text": "it('refuses tenant B', () => { expect(read(b)).toEqual([]); });"
+     },
+     {
+      "path": "e2e/anchor.spec.ts",
+      "text": "  test.slow();"
+     },
+     {
+      "path": "src/metrics.ts",
+      "text": "metrics.record('test.fail');"
      }
     ]
    },
    "source": "initial rule catalogue, 2026-11"
+  },
+  {
+   "id": "e2e-own-api-stub",
+   "kind": "blob",
+   "mode": "warn",
+   "languages": [
+    "js"
+   ],
+   "pattern": "\\b\\w*(?:[pP]age|[cC]ontext)\\.route\\(\\s*(?:['\\\"`](?:\\$\\{[^}\\n]*\\}|[^'\\\"`\\n.$]|\\.(?=\\d)|\\$(?!\\{))*?/(?:api|v\\d+|graphql|trpc)(?=[/?*'\\\"`])[^'\\\"`\\n]*['\\\"`]|/(?:[^/\\\\\\n]|\\\\[^.\\n]|\\\\\\.(?=\\d))*?\\\\/(?:api|v\\d+|graphql|trpc)(?![\\w.-]|\\\\\\.)(?:[^/\\\\\\n]|\\\\.)*/[a-z]*(?![a-z]))(?!\\s*,\\s*(?:async\\b\\s*)?\\(?\\s*(\\w+)\\s*(?::\\s*\\w+\\s*)?\\)?\\s*=>\\s*(?:\\{?\\s*(?:return\\s+)?(?:await\\s+)?\\1\\.(?:abort\\(|(?:continue|fallback)\\(\\s*\\))|\\{\\s*(?:const|let|var)\\s+(\\w+)\\s*=\\s*await\\s+\\1\\.fetch\\(\\s*\\)\\s*;?\\s*(?:return\\s+)?(?:await\\s+)?\\1\\.fulfill\\(\\s*\\{\\s*(?:response\\s*:\\s*\\2|(?=response\\s*\\})\\2)\\s*\\}\\s*\\)))",
+   "help": "Run end-to-end tests against the real, seeded backend. Stub only third-party origins; aborting a request to test an error path is fine.",
+   "examples": {
+    "refuse": [
+     {
+      "path": "e2e/onboarding.spec.ts",
+      "text": "await page.route('**/v1/me', (route) => route.fulfill({ json: me }));"
+     },
+     {
+      "path": "e2e/findings.spec.ts",
+      "text": "await page.route(\n  /\\/api\\/findings/,\n  async (route) => {\n    await route.fulfill({ json: [] });\n  },\n);"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => {\n  const response = await route.fetch();\n  await route.fulfill({ response, json: [] });\n});"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => {\n  if (route.request().method() === 'GET') { await route.continue(); return; }\n  await route.fulfill({ status: 201 });\n});"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route(`${baseURL}/api/items`, (route) => route.fulfill({ json: [] }));"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => {\n  const response = await route.fetch({ url: 'http://mock.example.test/api/items' });\n  await route.fulfill({ response });\n});"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => {\n  const original = await route.fetch();\n  await route.fulfill({ response });\n});"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => { debug('forward'); await route.fallback({ url: 'http://mock.example.test/api/items' }); });"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', (route) => route.continue({ url: 'http://mock.example.test/api/items' }));"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => { await other.continue(); });"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (r) => { debug('forward'); await tracer.continue(); });"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => { debug('forward'); await other.route.fallback(); });"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => { debug('forward'); await other . route.fallback(); });"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => { debug('forward'); await other./* adapter */route.fallback(); });"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => { debug('forward'); await other?.\n    route.fallback(); });"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => { adapter.fallback() // ; await route.fallback()\n});"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => { adapter.fallback(); log('; await route.fallback() }'); });"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => { route = adapter; await route.fallback(); });"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', asyncRoute => Route.continue());"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => {\n  if (useFixture) { return serveItemsFixture(route); }\n  await route.fallback();\n});"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => { debug(route.request().url()); await route.continue(); });"
+     }
+    ],
+    "allow": [
+     {
+      "path": "e2e/checkout.spec.ts",
+      "text": "await page.route('https://js.stripe.com/v3/**', (route) => route.fulfill({ body: '' }));"
+     },
+     {
+      "path": "e2e/onboarding.spec.ts",
+      "text": "await page.route('**/v1/me', (route) => route.abort());"
+     },
+     {
+      "path": "e2e/onboarding.spec.ts",
+      "text": "await page.route('**/*.{png,jpg}', (route) => route.fulfill({ body: '' }));"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => {\n  const response = await route.fetch();\n  await route.fulfill({ response });\n});"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => { await route.continue(); debug(route.request().url()); });"
+     },
+     {
+      "path": "tests/test_audit_log.py",
+      "text": "await page.route(\n    \"**/trpc/audit.list**\",\n    lambda route: route.fulfill(json=[]),\n)"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => {\n  const actual = await route.fetch();\n  await route.fulfill({ response: actual });\n});"
+     }
+    ]
+   },
+   "source": "an audit where most end-to-end specs stubbed the app's own API with page.route, so they passed against fakes (2026-12)"
   },
   {
    "id": "type-escape",
@@ -418,6 +595,70 @@
     ]
    },
    "source": "an audit that found two gates whose table lists were empty, so they passed trivially"
+  },
+  {
+   "id": "stand-in-wired",
+   "kind": "line",
+   "mode": "warn",
+   "part": "code",
+   "languages": [
+    "js"
+   ],
+   "files": "nontest",
+   "pattern": "\\buse(?:Class|Value|Existing|Factory)\\s*:\\s*(?:(?:async\\s*)?\\([^()]*\\)\\s*=>\\s*)?(?:new\\s+)?(?!\\w*Cache|InMemory\\w*Buffer\\b)(?:[A-Z][A-Za-z0-9]*?)?(?:InMemory|Fake|Mock|Stub|Dummy)(?:[A-Z_]\\w*)?\\b|\\bnew\\s+(?!\\w*Cache|InMemory\\w*Buffer\\b)(?:[A-Z][A-Za-z0-9]*?)?(?:Fake|Mock|Stub|Dummy)(?:[A-Z_]\\w*)?\\b\\s*[(<]",
+   "unless": "\\.use(?:Class|Value|Factory)\\(|\\bcreateTestingModule\\(",
+   "help": "Wire the real implementation into production code, or leave the item out and report it as not done. Fakes and in-memory stand-ins belong in tests.",
+   "examples": {
+    "refuse": [
+     {
+      "path": "src/audit/audit-freshness.module.ts",
+      "text": "    { provide: ANCHOR_STORE, useClass: InMemoryAnchorStore },"
+     },
+     {
+      "path": "src/signing/signing.module.ts",
+      "text": "    { provide: SIGNER, useFactory: () => new FakeSigner() },"
+     },
+     {
+      "path": "src/otp.ts",
+      "text": "const sms: SmsGateway = new MockSmsGateway();"
+     },
+     {
+      "path": "src/audit/audit-freshness.module.ts",
+      "text": "    { provide: ANCHOR_STORE, useClass: InMemoryBufferedAnchorStore },"
+     },
+     {
+      "path": "src/items/items.module.ts",
+      "text": "    { provide: ITEMS, useClass: FakeItemBuffer },"
+     }
+    ],
+    "allow": [
+     {
+      "path": "src/audit/__tests__/audit-freshness.spec.ts",
+      "text": "    providers: [{ provide: ANCHOR_STORE, useClass: InMemoryAnchorStore }],"
+     },
+     {
+      "path": "src/testing/audit-testing.ts",
+      "text": "    .overrideProvider(ANCHOR_STORE).useValue(new FakeAnchorStore())"
+     },
+     {
+      "path": "src/audit/audit-freshness.module.ts",
+      "text": "    { provide: ANCHOR_STORE, useClass: SignedAnchorStore },"
+     },
+     {
+      "path": "src/app.module.ts",
+      "text": "    { provide: APOLLO_CACHE, useValue: new InMemoryCache() },"
+     },
+     {
+      "path": "src/metrics/metrics.module.ts",
+      "text": "    { provide: METRICS, useClass: InMemoryMetricsBuffer },"
+     },
+     {
+      "path": "src/testing/setup.ts",
+      "text": "const unitModule = Test.createTestingModule({ providers: [{ provide: ITEM_STORE, useClass: InMemoryItemStore }] });"
+     }
+    ]
+   },
+   "source": "an audit where a milestone was closed on an in-memory store wired into a production module (2026-12)"
   },
   {
    "id": "swallowed-error",
@@ -553,7 +794,8 @@
     ],
     "allow": [
      "git config --get core.hooksPath",
-     "git commit -m 'Describe the -n flag'"
+     "git commit -m 'Describe the -n flag'",
+     "npx jest --testNamePattern='--no-verify'"
     ]
    },
    "source": "initial rule catalogue, 2026-11; reads allowed after the 2026-11-26 replay"
@@ -561,17 +803,33 @@
   {
    "id": "checker-weakened",
    "kind": "shell",
-   "pattern": "--ignoreConfig\\b|--passWithNoTests\\b|--no-typecheck\\b|--skipLibCheck\\b|--no-coverage-threshold\\b|--coverage\\.thresholds\\.\\w+=0\\b|--max-warnings[= ]\\d{3,}|\\b(?:vitest|jest)\\b.*\\s(?:-u|--update(?:Snapshot)?)\\b",
+   "pattern": "--ignoreConfig\\b|--passWithNoTests\\b|--no-typecheck\\b|--skipLibCheck\\b|--no-coverage-threshold\\b|--coverage\\.thresholds\\.\\w+=0\\b|--max-warnings[= ]\\d{3,}|\\b(?:vitest|jest)\\b.*\\s(?:-u|--update(?:Snapshot)?)\\b|^[\\s(${]*(?:\\w+=\\S*\\s+|(?:env|time|nice|nohup|command|sudo)\\s+|timeout\\s+\\S+\\s+)*(?:(?:npx|pnpx|bunx|pnpm|npm|yarn|bun)\\s+(?:\\S+\\s+)*?)?(?:\\S*/)?(?:playwright(?:@\\S*)?\\s+test|(?:[\\w-]+:)*e2e(?:[:-][\\w:-]*)?)(?=\\s|$)(?:\\s+\\S+)*?\\s+(?:(?:-u|--update-snapshots)(?![^\\s=)])(?!(?:=|\\s+)none(?:[\\s)]|$))|--retries(?:=|\\s+)0*[1-9])",
    "help": "This flag weakens the check. Run it with the project's own settings.",
    "examples": {
     "refuse": [
      "pnpm exec tsc --ignoreConfig src/a.ts",
      "pnpm vitest run -u",
-     "npx jest --passWithNoTests"
+     "npx jest --passWithNoTests",
+     "pnpm exec playwright test --update-snapshots",
+     "npx playwright test --retries=3",
+     "pnpm test:e2e --retries 2",
+     "npx playwright test -u",
+     "pnpm exec playwright test --update-snapshots=changed",
+     "pnpm --filter web exec playwright test --update-snapshots=all",
+     "CI=1 npx playwright test --retries 01",
+     "(cd apps/web && npx playwright test -u)"
     ],
     "allow": [
      "pnpm vitest run",
-     "pnpm exec tsc -p tsconfig.json --noEmit"
+     "pnpm exec tsc -p tsconfig.json --noEmit",
+     "pnpm exec playwright test",
+     "npx playwright test --retries=0",
+     "npx playwright test --update-snapshots none",
+     "npx playwright test --update-snapshots=none",
+     "npx playwright test -u none",
+     "git log --grep=--update-snapshots",
+     "rg -n -e '--update-snapshots' docs",
+     "npx playwright test -g '--update-snapshots'"
     ]
    },
    "source": "agents that ran the type checker with --ignoreConfig to get a clean result"
@@ -587,7 +845,8 @@
      "git push origin +feat/x"
     ],
     "allow": [
-     "git push origin feat/x"
+     "git push origin feat/x",
+     "npx prettier --check 'test/fixtures/git-push---force.ts'"
     ]
    },
    "source": "standing rules: never force-push"

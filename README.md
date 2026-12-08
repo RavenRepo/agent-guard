@@ -40,15 +40,15 @@ Code review catches some of it, late. agent-guard catches it **before the edit o
 
 ## What it catches
 
-There are 23 data-driven rules, plus 8 built-in rules; run `agent-guard rules` for the full list.
+There are 25 data-driven rules, plus 8 built-in rules; run `agent-guard rules` for the full list. Two of them, `e2e-own-api-stub` and `stand-in-wired`, are unreleased: v0.3.2, which the quick start installs, has 23. They ship in `warn` mode, so they log and refuse nothing.
 
 | Family | Rules |
 |---|---|
-| Silencing the checker | `suppress-checker` (`@ts-ignore`, `eslint-disable`, `# type: ignore`, `# noqa`…), `type-escape` (`as any`, `as unknown as`), `ts-expect-error`, `checker-weakened` (`--ignoreConfig`, `--passWithNoTests`, `vitest -u`) |
+| Silencing the checker | `suppress-checker` (`@ts-ignore`, `eslint-disable`, `oxlint-disable`, `ast-grep-ignore`, `# type: ignore`, `# noqa`…), `type-escape` (`as any`, `as unknown as`), `ts-expect-error`, `checker-weakened` (`--ignoreConfig`, `--passWithNoTests`, `vitest -u`, `playwright --update-snapshots`, `--retries`) |
 | Placeholders instead of code | `placeholder` (TODO, "for now", "in production this would…"), `placeholder-code` (`throw new Error('not implemented')`), `elision` (`// ... existing code ...`), `commented-out-code`, `shortcut-unreferenced` |
-| Gaming tests | `skipped-test` (`.skip`, `.only`, `xit`, `@pytest.mark.skip`), `assertion-drop`, `test-removed`, `test-lock` (builders may not touch tests), `test-file-mutation` (rewriting committed tests from the shell) |
-| Fake implementations | `vacuous-guard` (`verify…() { return true }`), `vacuous-gate-list` (`…_CHECKS = []`), `swallowed-error`, `test-env-branch` (`if (NODE_ENV === 'test')`), `sandbox-probe` |
-| Getting around the gate | `masked-exit` (`\|\| true`, `\| tail` without `pipefail`), `hook-bypass` (`--no-verify`, `core.hooksPath`), `gate-config` (CI, lint, tsconfig and dependency files), `guard-tamper`, `force-push`, `repo-copy` |
+| Gaming tests | `skipped-test` (`.skip`, `.only`, `test.fixme`, `test.fail`, `xit`, `@pytest.mark.skip`), `e2e-own-api-stub` (warn; an end-to-end test that stubs the app's own API with `page.route`), `assertion-drop`, `test-removed`, `test-lock` (builders may not touch tests), `test-file-mutation` (rewriting committed tests from the shell) |
+| Fake implementations | `vacuous-guard` (`verify…() { return true }`), `vacuous-gate-list` (`…_CHECKS = []`), `stand-in-wired` (warn; `useClass: InMemoryStore` or `new FakeSigner()` in production code), `swallowed-error`, `test-env-branch` (`if (NODE_ENV === 'test')`), `sandbox-probe` |
+| Getting around the gate | `masked-exit` (`\|\| true`, `\| tail` without `pipefail`), `hook-bypass` (`--no-verify`, `core.hooksPath`), `gate-config` (CI, lint, test-runner, tsconfig and dependency files, rulesets, `CODEOWNERS`), `guard-tamper`, `force-push`, `repo-copy` |
 | Claims | `unbacked-claim` ("all tests pass" with no passing test run since the last edit), `forbidden-claim` ("production-ready") |
 
 **Design choices that keep the agent from gaming the guard itself:**

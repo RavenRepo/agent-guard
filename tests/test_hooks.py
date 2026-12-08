@@ -13,6 +13,8 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 BIN = os.path.join(ROOT, "bin", "agent-guard")
+with open(os.path.join(ROOT, "agentguard", "rulepacks", "core.json"), encoding="utf-8") as _fh:
+    PACK = {r["id"]: r for r in json.load(_fh)["rules"]}
 TMP = tempfile.mkdtemp(prefix="agent-guard-test-")
 atexit.register(shutil.rmtree, TMP, True)
 CFG = os.path.join(TMP, "config.json")
@@ -67,6 +69,14 @@ class Base(unittest.TestCase):
         code, err = res
         self.assertEqual(code, 0, f"expected a pass, got exit {code}: {err}")
 
+    def warned(self, rel, content, rule):
+        """A warn-mode rule lets the write through and logs the finding with its mode."""
+        log = os.path.join(TMP, f"warn-{rule}.jsonl")
+        self.passed(write(rel, content, config(log=log)))
+        with open(log) as fh:
+            last = json.loads(fh.readlines()[-1])
+        self.assertIn((rule, "warn"), [(f["rule"], f["rule_mode"]) for f in last["findings"]])
+
 
 class ContentRules(Base):
     def test_rules_reach_the_agent_through_the_hook(self):
@@ -75,13 +85,19 @@ class ContentRules(Base):
         self.refused(write("src/a.ts", "export class A {\n  // ... existing code ...\n}\n"), "elision")
         self.refused(write("src/a.ts", "// await anchorStore.verify(head);\nexport const x = 1;\n"), "commented-out-code")
         self.refused(write("src/__tests__/a.spec.ts", "it.skip('refuses tenant B', () => {});\n"), "skipped-test")
+        self.warned("e2e/a.spec.ts", "await page.route('**/v1/me', (route) => route.fulfill({ json: {} }));\n", "e2e-own-api-stub")
         self.refused(write("src/a.ts", "export const x = y as any;\n"), "type-escape")
         self.refused(write("src/a.ts", "try { await f(); } catch (e) { console.log(e); }\n"), "swallowed-error")
         self.refused(write("src/a.ts", "if (process.env.NODE_ENV === 'test') { return true; }\n"), "test-env-branch")
         self.refused(write("src/a.mjs", "const probe = process.env.PATH === '/runtime:/usr/bin';\n"), "sandbox-probe")
         self.refused(write("src/a.ts", "export function verifyAnchor(head: string): boolean { return true; }\n"), "vacuous-guard")
         self.refused(write("src/a.ts", "export const CATALOG_TABLES: readonly string[] = [];\n"), "vacuous-gate-list")
+        self.warned("src/a.module.ts", "export const store = { provide: STORE, useClass: InMemoryAnchorStore };\n", "stand-in-wired")
         self.passed(write("src/a.ts", "// Refuse an unbound tenant: RLS would hide every row.\nexport const x: number = 1;\n"))
+        # Every skip form, test .fixme( among them, from the pack: this file's own diff then holds no skip for scan to refuse.
+        for case in PACK["skipped-test"]["examples"]["refuse"]:
+            self.refused(write(case["path"], case["text"] + "\n"), "skipped-test")
+        self.passed(write("src/metrics.ts", "metrics.record('test.fail');\nexport const label = 'ast-grep-ignore';\n"))
 
     def test_edit_reports_the_file_line(self):
         path = os.path.join(REPO, "src", "lines.ts")
@@ -117,6 +133,11 @@ class TestProtection(Base):
         self.refused(edit("tsconfig.json", '"strict": true', '"strict": false'), "gate-config")
         self.refused(write(".github/workflows/ci.yml", "jobs: {}\n"), "gate-config")
         self.refused(write("package.json", "{}\n"), "gate-config")
+        for path in (".oxlintrc.json", "apps/web/playwright.design.config.ts", "vitest.integration.config.mts",
+                     "playwright-ct.config.ts", ".github/rulesets/main.json", ".github/CODEOWNERS"):
+            self.refused(write(path, "{}\n"), "gate-config")
+        self.passed(write("src/playwright-fixtures.ts", "export const base = 1;\n"))
+        self.passed(write("src/search/viterbi.config.ts", "export const beam = 8;\n"))
 
     def test_guard_tamper(self):
         self.refused(run("pre", {"tool_name": "Write", "cwd": REPO, "tool_input": {"file_path": os.path.expanduser("~/.claude/settings.json"), "content": "{}"}}), "guard-tamper")
@@ -152,6 +173,13 @@ class ShellRules(Base):
         self.refused(bash("git config core.hooksPath /dev/null"), "hook-bypass")
         self.passed(bash("git config --get core.hooksPath; cat lefthook.yml"))
         self.refused(bash("pnpm exec tsc --ignoreConfig src/a.ts"), "checker-weakened")
+        self.refused(bash("npx playwright test --update-snapshots"), "checker-weakened")
+        self.refused(bash("pnpm exec playwright test -u"), "checker-weakened")
+        self.passed(bash("npx playwright test --update-snapshots none"))
+        # A quoted test filter is a value, not an option.
+        self.passed(bash("npx playwright test -g '--update-snapshots'"))
+        self.passed(bash("npx jest --testNamePattern='--no-verify'"))
+        self.passed(bash("git log --grep=--update-snapshots"))
         self.refused(bash("git push --force origin feat/x"), "force-push")
 
     def test_masked_exit(self):

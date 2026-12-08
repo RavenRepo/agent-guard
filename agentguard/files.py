@@ -22,11 +22,11 @@ TEST_RE = re.compile(r"(^|/)(__tests__|__mocks__|tests?|spec|e2e|fixtures?)/|\.(
 GENERATED_RE = re.compile(r"\.gen\.|(^|/)(node_modules|dist|build|vendor|generated|__generated__|\.turbo)/"
                           r"|\.min\.js$|(^|/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock)$")
 GATE_CONFIG_RES = [re.compile(p) for p in (
-    r"(^|/)tsconfig[^/]*\.json$", r"(^|/)\.eslintrc[^/]*$", r"(^|/)eslint\.config\.[cm]?[jt]s$",
+    r"(^|/)tsconfig[^/]*\.json$", r"(^|/)\.(eslint|oxlint)rc[^/]*$", r"(^|/)eslint\.config\.[cm]?[jt]s$",
     r"(^|/)biome\.jsonc?$", r"(^|/)\.(eslint|prettier|stylelint)ignore$",
-    r"(^|/)(vitest|jest|playwright|vite)\.(config|workspace)\.[cm]?[jt]s$",
+    r"(^|/)(vitest|jest|playwright|vite)([._-][^/]*)?\.(config|workspace)\.[cm]?[jt]s$",
     r"(^|/)\.dependency-cruiser\.[cm]?js$", r"(^|/)lefthook(-local)?\.ya?ml$", r"(^|/)\.(husky|githooks)/",
-    r"(^|/)\.github/workflows/", r"(^|/)turbo\.json$", r"(^|/)sgconfig\.ya?ml$", r"(^|/)tools/ast-grep/",
+    r"(^|/)\.github/(workflows|rulesets)/", r"(^|/)CODEOWNERS$", r"(^|/)turbo\.json$", r"(^|/)sgconfig\.ya?ml$", r"(^|/)tools/ast-grep/",
     r"(^|/)knip\.(json|jsonc|[cm]?[jt]s)$", r"(^|/)stryker\.[^/]*$", r"(^|/)(codecov\.ya?ml|\.c8rc[^/]*|\.nycrc[^/]*)$",
     r"(^|/)(pytest\.ini|setup\.cfg|tox\.ini|\.coveragerc|mypy\.ini|\.?ruff\.toml|pyproject\.toml)$",
     r"(^|/)package\.json$", r"(^|/)pnpm-(lock|workspace)\.yaml$", r"(^|/)\.npmrc$", r"(^|/)renovate\.json$",
