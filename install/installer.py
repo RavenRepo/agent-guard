@@ -200,9 +200,19 @@ def write_config(paths: Paths, agent_home: str, enforce_paths: list[str], mode: 
     return cfg
 
 
+def proof_command(agent_user: str, entry: Path) -> list[str]:
+    """Run the proof in the agent user's own login shell, so it sees the PATH their sessions get (zsh users often set it
+    only for zsh). `sudo -i` starts that shell as a login shell itself, which also suits csh and tcsh, where `-l` must be
+    the only option. An account whose shell can't run commands gets the Bash login used before."""
+    proof = ["/usr/bin/python3", "-I", "-B", str(entry), "prove", "--installed"]
+    shell = pwd.getpwnam(agent_user).pw_shell
+    if not shell or os.path.basename(shell) in ("nologin", "false") or not os.access(shell, os.X_OK):
+        return ["sudo", "-u", agent_user, "-H", "--", "bash", "-lc", " ".join(proof)]
+    return ["sudo", "-i", "-u", agent_user, "--", *proof]
+
+
 def prove(paths: Paths, agent_user: str, log: Log) -> bool:
-    entry = paths.lib / "bin" / "agent-guard"
-    cmd = ["sudo", "-u", agent_user, "-H", "--", "bash", "-lc", f"/usr/bin/python3 -I -B {entry} prove --installed"]
+    cmd = proof_command(agent_user, paths.lib / "bin" / "agent-guard")
     run = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
     for line in (run.stdout + run.stderr).splitlines():
         log("  ", line)

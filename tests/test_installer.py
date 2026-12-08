@@ -102,6 +102,31 @@ class Installer(unittest.TestCase):
             self.assertTrue((self.root / "usr/local/lib/agent-guard/bin/agent-guard").is_file())
             self.assertTrue(self.config.is_file())
 
+    def test_the_proof_runs_in_the_agent_users_login_shell(self):
+        # A zsh user whose PATH reaches claude and codex only through zsh's startup files must not be proved under bash.
+        # sudo -i starts the account's own shell as a login shell, which csh and tcsh need (they take -l only alone).
+        entry = Path("/usr/local/lib/agent-guard/bin/agent-guard")
+        proof = ["/usr/bin/python3", "-I", "-B", str(entry), "prove", "--installed"]
+        own_shell = ["sudo", "-i", "-u", "agent", "--", *proof]
+        bash_login = ["sudo", "-u", "agent", "-H", "--", "bash", "-lc", " ".join(proof)]
+        usable = ("/usr/bin/zsh", "/usr/bin/tcsh", "/bin/bash")
+        cases = {"/usr/bin/zsh": own_shell, "/usr/bin/tcsh": own_shell, "/bin/bash": own_shell,
+                 "/usr/sbin/nologin": bash_login, "/bin/false": bash_login, "": bash_login, "/nonexistent/shell": bash_login}
+        for shell, expected in cases.items():
+            with self.subTest(shell=shell), \
+                    mock.patch.object(installer.pwd, "getpwnam", return_value=types.SimpleNamespace(pw_shell=shell)), \
+                    mock.patch.object(installer.os, "access", side_effect=lambda p, m: p in usable):
+                self.assertEqual(installer.proof_command("agent", entry), expected)
+        paths = installer.Paths(str(self.root))
+        log = installer.Log(paths.logs)
+        self.addCleanup(log.fh.close)
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(installer, "proof_command", return_value=own_shell) as command, \
+                mock.patch.object(installer.subprocess, "run", return_value=done) as run:
+            self.assertTrue(installer.prove(paths, "agent", log))
+        command.assert_called_once_with("agent", paths.lib / "bin" / "agent-guard")
+        self.assertEqual(run.call_args.args[0], own_shell)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
