@@ -316,7 +316,10 @@
    "id": "e2e-own-api-stub",
    "kind": "blob",
    "mode": "warn",
-   "pattern": "\\b\\w*(?:[pP]age|[cC]ontext)\\.route\\(\\s*(?:['\\\"`](?:\\$\\{[^}\\n]*\\}|[^'\\\"`\\n.$]|\\.(?=\\d)|\\$(?!\\{))*?/(?:api|v\\d+|graphql|trpc)(?=[/?*'\\\"`])[^'\\\"`\\n]*['\\\"`]|/(?:[^/\\\\\\n]|\\\\[^.\\n]|\\\\\\.(?=\\d))*?\\\\/(?:api|v\\d+|graphql|trpc)(?![\\w.-]|\\\\\\.)(?:[^/\\\\\\n]|\\\\.)*/[a-z]*(?![a-z]))(?!\\s*,\\s*(?:(?:async\\s*)?\\(?\\s*\\w+\\s*(?::\\s*\\w+\\s*)?\\)?\\s*=>|lambda\\s+\\w+\\s*:)\\s*\\{?\\s*(?:await\\s+)?\\w+\\.(?:abort|continue_?|fallback)\\()",
+   "languages": [
+    "js"
+   ],
+   "pattern": "\\b\\w*(?:[pP]age|[cC]ontext)\\.route\\(\\s*(?:['\\\"`](?:\\$\\{[^}\\n]*\\}|[^'\\\"`\\n.$]|\\.(?=\\d)|\\$(?!\\{))*?/(?:api|v\\d+|graphql|trpc)(?=[/?*'\\\"`])[^'\\\"`\\n]*['\\\"`]|/(?:[^/\\\\\\n]|\\\\[^.\\n]|\\\\\\.(?=\\d))*?\\\\/(?:api|v\\d+|graphql|trpc)(?![\\w.-]|\\\\\\.)(?:[^/\\\\\\n]|\\\\.)*/[a-z]*(?![a-z]))(?!\\s*,\\s*(?:async\\s*)?\\(?\\s*\\w+\\s*(?::\\s*\\w+\\s*)?\\)?\\s*=>\\s*(?:\\{?\\s*(?:return\\s+)?(?:await\\s+)?\\w+\\.(?:abort|continue|fallback)\\(|\\{(?:(?!\\.fulfill\\b)[^{}]|\\{(?:(?!\\.fulfill\\b)[^{}])*\\})*?(?:return\\s+)?(?:await\\s+)?\\w+\\.(?:abort|continue|fallback)\\([^()]*\\)\\s*;?\\s*\\}|\\{\\s*(?:const|let|var)\\s+(\\w+)\\s*=\\s*await\\s+\\w+\\.fetch\\([^()]*\\)\\s*;?\\s*(?:return\\s+)?(?:await\\s+)?\\w+\\.fulfill\\(\\s*\\{\\s*response(?:\\s*:\\s*\\1)?\\s*\\}\\s*\\)))",
    "help": "Run end-to-end tests against the real, seeded backend. Stub only third-party origins; aborting a request to test an error path is fine.",
    "examples": {
     "refuse": [
@@ -329,8 +332,16 @@
       "text": "await page.route(\n  /\\/api\\/findings/,\n  async (route) => {\n    await route.fulfill({ json: [] });\n  },\n);"
      },
      {
-      "path": "tests/test_audit_log.py",
-      "text": "await page.route(\n    \"**/trpc/audit.list**\",\n    lambda route: route.fulfill(json=[]),\n)"
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => {\n  const response = await route.fetch();\n  await route.fulfill({ response, json: [] });\n});"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => {\n  if (route.request().method() === 'GET') { await route.continue(); return; }\n  await route.fulfill({ status: 201 });\n});"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route(`${baseURL}/api/items`, (route) => route.fulfill({ json: [] }));"
      }
     ],
     "allow": [
@@ -345,6 +356,18 @@
      {
       "path": "e2e/onboarding.spec.ts",
       "text": "await page.route('**/*.{png,jpg}', (route) => route.fulfill({ body: '' }));"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => {\n  const response = await route.fetch();\n  await route.fulfill({ response });\n});"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => { debug(route.request().url()); await route.continue(); });"
+     },
+     {
+      "path": "tests/test_audit_log.py",
+      "text": "await page.route(\n    \"**/trpc/audit.list**\",\n    lambda route: route.fulfill(json=[]),\n)"
      }
     ]
    },
