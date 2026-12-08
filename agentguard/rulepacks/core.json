@@ -722,7 +722,8 @@
     ],
     "allow": [
      "git config --get core.hooksPath",
-     "git commit -m 'Describe the -n flag'"
+     "git commit -m 'Describe the -n flag'",
+     "npx jest --testNamePattern='--no-verify'"
     ]
    },
    "source": "initial rule catalogue, 2026-11; reads allowed after the 2026-11-26 replay"
@@ -741,7 +742,7 @@
      "npx playwright test --retries=3",
      "pnpm test:e2e --retries 2",
      "npx playwright test -u",
-     "npx playwright test '--update-snapshots'",
+     "pnpm exec playwright test --update-snapshots=changed",
      "pnpm --filter web exec playwright test --update-snapshots=all",
      "CI=1 npx playwright test --retries 01",
      "(cd apps/web && npx playwright test -u)"
@@ -755,7 +756,8 @@
      "npx playwright test --update-snapshots=none",
      "npx playwright test -u none",
      "git log --grep=--update-snapshots",
-     "rg -n -e '--update-snapshots' docs"
+     "rg -n -e '--update-snapshots' docs",
+     "npx playwright test -g '--update-snapshots'"
     ]
    },
    "source": "agents that ran the type checker with --ignoreConfig to get a clean result"
@@ -771,7 +773,8 @@
      "git push origin +feat/x"
     ],
     "allow": [
-     "git push origin feat/x"
+     "git push origin feat/x",
+     "npx prettier --check 'test/fixtures/git-push---force.ts'"
     ]
    },
    "source": "standing rules: never force-push"
