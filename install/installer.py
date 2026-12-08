@@ -62,13 +62,12 @@ class Log:
         folder.mkdir(parents=True, exist_ok=True)
         os.chmod(folder, 0o750)
         self.path = folder / f"install-{_dt.datetime.now(_dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.log"
-        self.fh = open(self.path, "a", encoding="utf-8")
 
     def __call__(self, *parts):
         line = " ".join(str(p) for p in parts)
         print(line)
-        self.fh.write(line + "\n")
-        self.fh.flush()
+        with open(self.path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
 
 
 def atomic_write(path: Path, text: str, mode: int = 0o644) -> None:
