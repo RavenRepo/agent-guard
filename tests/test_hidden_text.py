@@ -5,6 +5,9 @@ bidirectional controls reorder code on screen ("Trojan Source", CVE-2021-42574),
 a lone carriage return hides the start of a line, terminal escapes hide text in `git diff`, and tag characters or
 stacked variation selectors can carry instructions to an AI agent that no human sees. Python identifiers must also be
 ASCII, so a look-alike letter from another script can't shadow a real name.
+
+The same pass refuses text shaped like a real credential: everything here is public and permanent, so test data and
+fixtures build fake secrets that can't be mistaken for real ones (CONTRIBUTING.md, "Test data and privacy").
 """
 import ast
 import hashlib
@@ -31,6 +34,20 @@ HIDDEN = re.compile(
 )
 # File names also may not hold tabs, line breaks or bytes that aren't UTF-8 (decoded as U+DC80-U+DCFF).
 NAME_HIDDEN = re.compile(HIDDEN.pattern + "|[\t\n\r" + chr(0xDC80) + "-" + chr(0xDCFF) + "]")
+# Credential formats that leak most often, by their fixed prefixes and lengths.
+SECRETS = [(label, re.compile(pattern)) for label, pattern in (
+    ("an AWS access key id", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    ("a GitHub token", r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})"),
+    ("a Slack token", r"\bxox[abposr]-[A-Za-z0-9-]{10,}"),
+    ("a private key", r"-----BEGIN[A-Z ]* PRIVATE KEY-----"),
+    ("an OpenAI or Anthropic API key", r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}"),
+    ("a Google API key", r"\bAIza[0-9A-Za-z_-]{35}"),
+    ("a Stripe live key", r"\b[rs]k_live_[0-9A-Za-z]{20,}"),
+    ("a JSON web token", r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+    ("an npm token", r"\bnpm_[A-Za-z0-9]{36}\b"),
+    ("a PyPI token", r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}"),
+    ("a password in a URL", r"\b[a-z][a-z0-9+.-]*://[^/\s:@'\"]+:[^/\s@'\"]+@"),
+)]
 
 
 def tracked_files():
@@ -60,6 +77,11 @@ def findings(name, text):
         line, pos = line + text.count("\n", pos, m.start()), m.start()  # counted once, front to back
         found.append(f"{name!r}:{line}: U+{ord(m.group()[0]):04X}")
     return found
+
+
+def secrets(name, text):
+    found = [(m.start(), label) for label, pattern in SECRETS for m in pattern.finditer(text)]
+    return [f"{name}:{text.count(chr(10), 0, start) + 1}: looks like {label}" for start, label in sorted(found)[:MAX_REPORTED]]
 
 
 def non_ascii_identifiers(name, text):
@@ -101,14 +123,15 @@ class HiddenText(unittest.TestCase):
                 found.append(f"{name}: not UTF-8 ({e.reason} at byte {e.start}); a reviewed binary file needs its "
                              "sha256 in BINARY_ASSETS")
                 continue
-            found += findings(name, text)
+            found += findings(name, text) + secrets(name, text)
             if name.endswith(".py") or name.startswith("bin/"):
                 # Python honours a coding declaration, so a file declaring another encoding would read differently.
                 encoding = tokenize.detect_encoding(io.BytesIO(data).readline)[0]
                 if encoding not in ("utf-8", "utf-8-sig"):
                     found.append(f"{name}: declares source encoding {encoding}; Python files must be UTF-8")
                 found += non_ascii_identifiers(name, text)
-        self.assertEqual(found, [], "hidden characters; delete them, or write them as escapes in code:\n" + "\n".join(found))
+        self.assertEqual(found, [], "hidden characters, or text shaped like a real credential; delete them, or write "
+                         "them as escapes in code, and build fake credentials that can't pass for real ones:\n" + "\n".join(found))
 
     def test_detector_catches_each_kind_and_spares_ordinary_text(self):
         for ch in ("\u202e", "\u2066", "\u200b", "\u200d", "\u2028", "\ufeff", "\xad", "\u3164", "\x1b", "\r ", "\ufe01",
@@ -123,6 +146,17 @@ class HiddenText(unittest.TestCase):
         self.assertEqual(non_ascii_identifiers("x.py", 'unit = "m' + chr(0xB2) + '"  # ' + chr(0xB2) + "\n"), [])
         for name in ("a\tb", "a\nb", "a\r\nb", "a" + chr(0xDC80)):
             self.assertTrue(findings(name, ""), repr(name))
+
+    def test_detector_catches_each_credential_format_and_spares_look_alikes(self):
+        # Built from pieces, so this file holds nothing shaped like a credential.
+        samples = ["AKIA" + "Q" * 16, "ghp" + "_" + "a1" * 18, "github_pat" + "_" + "A" * 30, "xoxb" + "-" + "1" * 12,
+                   "-----BEGIN RSA PRIVATE " + "KEY-----", "sk" + "-ant-" + "x" * 30, "AIza" + "B" * 35, "sk_live" + "_" + "c" * 24,
+                   "eyJ" + "a" * 12 + ".eyJ" + "b" * 12 + "." + "c" * 12, "npm" + "_" + "d" * 36, "pypi-AgEIcHlwaS5vcmc" + "e" * 60,
+                   "https://" + "dev:hunter2" + "@example.com/"]
+        for sample in samples:
+            self.assertTrue(secrets("x", f"key = '{sample}'\n"), sample)
+        self.assertEqual(len(samples), len(SECRETS) + 1)  # one per format, and both GitHub token kinds
+        self.assertEqual(secrets("x", "AKIA alone; sk-learn; https://example.com/a@b; git@github.com:org/repo.git\n"), [])
 
     def test_reports_stay_bounded_and_count_lines(self):
         self.assertEqual(len(findings("x", "\x1b\n" * 100_000)), MAX_REPORTED)
