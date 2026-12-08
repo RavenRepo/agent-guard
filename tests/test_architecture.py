@@ -213,6 +213,15 @@ class HookStartup(unittest.TestCase):
         for module in ("agentguard.cli", "agentguard.prove", "agentguard.mcp", "agentguard.broker", "http.server"):
             self.assertNotIn(module, loaded)
 
+    def test_the_hook_s_help_and_usage_errors_read_as_the_command_line_s(self):
+        cli = f"import sys; sys.path.insert(0, {str(ROOT)!r}); from agentguard.cli import main; sys.exit(main(sys.argv[1:]))"
+        for args in (["--help"], ["pre", "-h"], [], ["bad"], ["pre", "extra"], ["--config"], ["pre", "--bogus"]):
+            with self.subTest(args=args):
+                runs = [subprocess.run([sys.executable, *start, "hook", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                        for start in ([str(ROOT / "bin" / "agent-guard")], ["-c", cli])]
+                self.assertEqual(*[(r.returncode, r.stdout, r.stderr) for r in runs])
+                self.assertIn("usage: agent-guard", runs[0].stdout + runs[0].stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
