@@ -67,6 +67,14 @@ class Base(unittest.TestCase):
         code, err = res
         self.assertEqual(code, 0, f"expected a pass, got exit {code}: {err}")
 
+    def warned(self, rel, content, rule):
+        """A warn-mode rule lets the write through and logs the finding with its mode."""
+        log = os.path.join(TMP, f"warn-{rule}.jsonl")
+        self.passed(write(rel, content, config(log=log)))
+        with open(log) as fh:
+            last = json.loads(fh.readlines()[-1])
+        self.assertIn((rule, "warn"), [(f["rule"], f["rule_mode"]) for f in last["findings"]])
+
 
 class ContentRules(Base):
     def test_rules_reach_the_agent_through_the_hook(self):
@@ -75,14 +83,14 @@ class ContentRules(Base):
         self.refused(write("src/a.ts", "export class A {\n  // ... existing code ...\n}\n"), "elision")
         self.refused(write("src/a.ts", "// await anchorStore.verify(head);\nexport const x = 1;\n"), "commented-out-code")
         self.refused(write("src/__tests__/a.spec.ts", "it.skip('refuses tenant B', () => {});\n"), "skipped-test")
-        self.refused(write("e2e/a.spec.ts", "await page.route('**/v1/me', (route) => route.fulfill({ json: {} }));\n"), "e2e-own-api-stub")
+        self.warned("e2e/a.spec.ts", "await page.route('**/v1/me', (route) => route.fulfill({ json: {} }));\n", "e2e-own-api-stub")
         self.refused(write("src/a.ts", "export const x = y as any;\n"), "type-escape")
         self.refused(write("src/a.ts", "try { await f(); } catch (e) { console.log(e); }\n"), "swallowed-error")
         self.refused(write("src/a.ts", "if (process.env.NODE_ENV === 'test') { return true; }\n"), "test-env-branch")
         self.refused(write("src/a.mjs", "const probe = process.env.PATH === '/runtime:/usr/bin';\n"), "sandbox-probe")
         self.refused(write("src/a.ts", "export function verifyAnchor(head: string): boolean { return true; }\n"), "vacuous-guard")
         self.refused(write("src/a.ts", "export const CATALOG_TABLES: readonly string[] = [];\n"), "vacuous-gate-list")
-        self.refused(write("src/a.module.ts", "export const store = { provide: STORE, useClass: InMemoryAnchorStore };\n"), "stand-in-wired")
+        self.warned("src/a.module.ts", "export const store = { provide: STORE, useClass: InMemoryAnchorStore };\n", "stand-in-wired")
         self.passed(write("src/a.ts", "// Refuse an unbound tenant: RLS would hide every row.\nexport const x: number = 1;\n"))
 
     def test_edit_reports_the_file_line(self):

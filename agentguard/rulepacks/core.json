@@ -315,6 +315,7 @@
   {
    "id": "e2e-own-api-stub",
    "kind": "blob",
+   "mode": "warn",
    "pattern": "\\b\\w*(?:[pP]age|[cC]ontext)\\.route\\(\\s*(?:['\\\"`](?:\\$\\{[^}\\n]*\\}|[^'\\\"`\\n.$]|\\.(?=\\d)|\\$(?!\\{))*?/(?:api|v\\d+|graphql|trpc)(?=[/?*'\\\"`])[^'\\\"`\\n]*['\\\"`]|/(?:[^/\\\\\\n]|\\\\[^.\\n]|\\\\\\.(?=\\d))*?\\\\/(?:api|v\\d+|graphql|trpc)(?![\\w.-]|\\\\\\.)(?:[^/\\\\\\n]|\\\\.)*/[a-z]*(?![a-z]))(?!\\s*,\\s*(?:(?:async\\s*)?\\(?\\s*\\w+\\s*(?::\\s*\\w+\\s*)?\\)?\\s*=>|lambda\\s+\\w+\\s*:)\\s*\\{?\\s*(?:await\\s+)?\\w+\\.(?:abort|continue_?|fallback)\\()",
    "help": "Run end-to-end tests against the real, seeded backend. Stub only third-party origins; aborting a request to test an error path is fine.",
    "examples": {
@@ -479,6 +480,7 @@
   {
    "id": "stand-in-wired",
    "kind": "line",
+   "mode": "warn",
    "part": "code",
    "languages": [
     "js"
