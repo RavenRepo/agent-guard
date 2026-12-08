@@ -1,0 +1,32 @@
+name: Changelog
+
+# A pull request that changes code adds a CHANGELOG.md entry, or carries the skip-changelog label. A workflow of its
+# own, so adding or removing the label reruns this check and not the test matrix.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: changelog-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changelog:
+    name: Changelog
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the check diffs the pull request against its base
+          persist-credentials: false
+      - name: scripts/changelog-check.sh
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          SKIP_CHANGELOG: ${{ contains(github.event.pull_request.labels.*.name, 'skip-changelog') }}
+        run: scripts/changelog-check.sh "$BASE" "$HEAD"
