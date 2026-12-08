@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- **The installer's activation proof uses the agent user's login shell.** It always ran under `bash -l`, so for a zsh user whose `PATH` reaches `claude` and `codex` only through zsh's startup files, it reported both clients missing and rolled the install back. It now runs in the shell `/etc/passwd` names, and in `bash` when that is `nologin`, `false` or missing.
+- **The tests no longer depend on what the host has installed.** With agent-guard installed, the system policy overrides `AGENT_GUARD_CONFIG`, so `tests/run.sh` failed dozens of tests on the very hosts that use it. It now runs the suite with `/etc/agent-guard`, and the client registrations in `/etc/claude-code` and `/etc/codex`, hidden by `bwrap` when they exist.
+
 ## [0.3.2] - 2026-12-05
 
 ### Added
