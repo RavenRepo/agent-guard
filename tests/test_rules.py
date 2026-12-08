@@ -54,6 +54,9 @@ class Engine(unittest.TestCase):
         bad = [None, 7, "rule", [good], dict(good, id=["shaped"]), dict(good, kind=["line"]), dict(good, unless=5),
                dict(good, flags=1), dict(good, languages=[5]), dict(good, languages="py"), dict(good, examples=[]),
                dict(good, examples={"refuse": "zzz", "allow": ["yyy"]}), dict(good, examples={"refuse": [5], "allow": ["yyy"]})]
+        # Every field with every JSON type it can't have, null included: none may reach the rule builder.
+        bad += [dict(good, **{field: value}) for field, kind in R.FIELDS.items() for value in (None, True, 1, "x", [], {})
+                if not isinstance(value, kind)]
         self.assertEqual(R.validate(good), [])
         for raw in bad:
             with self.subTest(rule=raw):
@@ -87,6 +90,35 @@ class Engine(unittest.TestCase):
             # The system folder for extra packs is optional: an install without packs has none.
             with patch.dict(R.C.DEFAULTS, rule_packs=[missing]):
                 self.assertEqual(R.load({"rule_packs": [missing]})[1], [])
+
+    def test_rules_check_reports_the_errors_of_each_configured_pack_it_does_not_replace(self):
+        rule = {"id": "team-rule", "kind": "line", "pattern": "zzz", "help": "h", "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            installed, staged = Path(tmp, "rules.d", "team.json"), Path(tmp, "staged", "team.json")
+            for pack, content in ((installed, '{"rules": [null]}'), (staged, json.dumps({"rules": [rule]}))):
+                pack.parent.mkdir()
+                pack.write_text(content)
+            cfg = Path(tmp, "agent-guard.json")
+            cfg.write_text(json.dumps({"rule_packs": [str(installed.parent)]}))
+            # Checking the core pack, the installed pack's error still counts: scan would refuse this setup.
+            p = cli("rules", "check", cfg=str(cfg))
+            self.assertEqual(p.returncode, 1, p.stdout)
+            self.assertIn("ERROR team.json: a rule is an object, not null", p.stdout)
+            # A staged repair is judged on its own content, so it can replace the broken pack.
+            p = cli("rules", "check", str(staged), cfg=str(cfg))
+            self.assertEqual(p.returncode, 0, p.stdout)
+            p = cli("rules", "check", str(installed), cfg=str(cfg))
+            self.assertEqual(p.returncode, 1, p.stdout)
+
+    def test_rules_and_selftest_report_policy_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = os.path.join(tmp, "policy.json")
+            Path(cfg).write_text(json.dumps({"mode": "loose", "rule_packs": []}))
+            for args in (("rules", "check"), ("rules", "list"), ("selftest",)):
+                with self.subTest(command=args):
+                    p = cli(*args, cfg=cfg)
+                    self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                    self.assertIn("mode 'loose'", p.stdout + p.stderr)
 
     def test_packs_cannot_replace_core_rules(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -288,8 +320,13 @@ class Engine(unittest.TestCase):
             missing = os.path.join(tmp, "missing-pack.json")
             no_object = os.path.join(tmp, "null-rule.json")
             Path(no_object).write_text('{"rules": [null]}')
+            null_flags = os.path.join(tmp, "null-flags.json")
+            Path(null_flags).write_text(json.dumps({"rules": [{"id": "null-flags", "kind": "line", "pattern": "zzz", "help": "h",
+                                                               "flags": None, "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}]}))
             for policy, error in (({"rule_packs": [pack]}, "broken-pack.json: "), ({"rule_packs": [missing]}, "missing-pack.json: "),
-                                  ({"rule_packs": [no_object]}, "null-rule.json: "), ({"mode": "loose", "rule_packs": []}, "mode 'loose'")):
+                                  ({"rule_packs": [no_object]}, "null-rule.json: "), ({"rule_packs": [null_flags]}, "null-flags.json: "),
+                                  ({"rule_packs": [tmp + "/nul\0pack.json"]}, "a path can't hold a NUL character"),
+                                  ({"mode": "loose", "rule_packs": []}, "mode 'loose'")):
                 cfg = os.path.join(tmp, "policy.json")
                 Path(cfg).write_text(json.dumps(policy))
                 for args in (("scan", "HEAD", "--repo", ROOT), ("files", os.path.join(ROOT, "agentguard")),

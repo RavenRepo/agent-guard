@@ -618,16 +618,24 @@ class ModesAndPacks(Base):
         # The hook fails open (docs/DEPLOY.md): a missing or malformed pack costs its own rules, not the others.
         log = os.path.join(TMP, "pack-error.jsonl")
         missing = os.path.join(TMP, "missing-pack.json")
-        no_object = os.path.join(TMP, "null-rule.json")
-        with open(no_object, "w") as fh:
-            fh.write('{"rules": [null]}')
-        env = config(log=log, rule_packs=[missing, no_object])
+        rule = {"id": "no-sample-marker", "kind": "line", "pattern": "sample_marker", "help": "h",
+                "examples": {"refuse": ["sample_marker"], "allow": ["other_marker"]}}
+        packs = {name: os.path.join(TMP, name) for name in ("null-rule.json", "null-flags.json", "good.json")}
+        for name, rules in (("null-rule.json", [None]), ("null-flags.json", [dict(rule, id="null-flags", flags=None)]),
+                            ("good.json", [rule])):
+            with open(packs[name], "w") as fh:
+                json.dump({"rules": rules}, fh)
+        nul = os.path.join(TMP, "nul\0pack.json")
+        env = config(log=log, rule_packs=[missing, nul, *packs.values()])
         self.refused(write("src/a.ts", "export const x = y as any;\n", env), "type-escape")
+        self.refused(write("src/a.ts", "export const sample_marker = 1;\n", env), "no-sample-marker")
         with open(log) as fh:
             errors = next(r["errors"] for r in map(json.loads, fh) if r["kind"] == "config-error")
-        self.assertEqual(len(errors), 2, errors)
+        self.assertEqual(len(errors), 4, errors)
         self.assertTrue(errors[0].startswith(f"{missing}: "), errors)
-        self.assertTrue(errors[1].startswith("null-rule.json: "), errors)
+        self.assertIn("a path can't hold a NUL character", errors[1])
+        self.assertTrue(errors[2].startswith("null-rule.json: "), errors)
+        self.assertTrue(errors[3].startswith("null-flags.json: "), errors)
 
     def test_a_rejected_allow_entry_is_logged_without_its_free_text(self):
         log = os.path.join(TMP, "config-error.jsonl")

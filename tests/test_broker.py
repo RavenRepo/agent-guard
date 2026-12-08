@@ -153,9 +153,13 @@ class ContractPolicy(unittest.TestCase):
             pack = Path(tmp, "broken-pack.json")
             pack.write_text("not json")
             Path(tmp, "null-rule.json").write_text('{"rules": [null]}')
+            Path(tmp, "null-flags.json").write_text(json.dumps({"rules": [{"id": "null-flags", "kind": "line", "pattern": "zzz",
+                                                    "help": "h", "flags": None, "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}]}))
             for cfg, error in (({"rule_packs": [str(pack)]}, "broken-pack.json: "),
                                ({"rule_packs": [str(Path(tmp, "missing-pack.json"))]}, "missing-pack.json: "),
                                ({"rule_packs": [str(Path(tmp, "null-rule.json"))]}, "null-rule.json: "),
+                               ({"rule_packs": [str(Path(tmp, "null-flags.json"))]}, "null-flags.json: "),
+                               ({"rule_packs": [tmp + "/nul\0pack.json"]}, "a path can't hold a NUL character"),
                                ({"rule_packs": [], "_errors": ["mode 'loose' is not enforce or warn; using enforce"]}, "mode 'loose'")):
                 with self.subTest(error=error), self.assertRaisesRegex(Denied, "policy or rule pack errors: .*" + error):
                     Contract(tmp, manifest, None, cfg)

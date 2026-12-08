@@ -75,7 +75,7 @@ def _exts(langs) -> set:
     return out
 
 
-# Each field a rule may have, and its JSON type; null leaves an optional field at its default.
+# Each field a rule may have, and its JSON type. Leave an optional field out for its default: null is the wrong type.
 FIELDS = {"id": str, "kind": str, "pattern": str, "flags": str, "help": str, "mode": str, "part": str, "languages": list,
           "files": str, "skip_block_comments": bool, "unless": str, "unless_before": str, "needs_evidence": bool,
           "examples": dict, "source": str}
@@ -84,7 +84,7 @@ FIELDS = {"id": str, "kind": str, "pattern": str, "flags": str, "help": str, "mo
 def validate(raw) -> list[str]:
     if not isinstance(raw, dict):
         return [f"a rule is an object, not {json.dumps(raw)[:60]}"]
-    wrong = sorted(k for k, t in FIELDS.items() if raw.get(k) is not None and not isinstance(raw[k], t))
+    wrong = sorted(k for k, t in FIELDS.items() if k in raw and not isinstance(raw[k], t))
     if wrong:
         return [f"{raw.get('id')!r}: wrong type for {', '.join(wrong)}"]
     errs = []
@@ -155,6 +155,9 @@ def pack_files(cfg: dict) -> tuple[list[str], list[str]]:
     out, errors = [], []
     for p in cfg.get("rule_packs") or []:
         p = os.path.expanduser(p)
+        if "\0" in p:  # the probes below would raise
+            errors.append(f"{p!r}: a path can't hold a NUL character")
+            continue
         if os.path.isfile(p):
             out.append(p)
             continue
@@ -169,30 +172,34 @@ def pack_files(cfg: dict) -> tuple[list[str], list[str]]:
 _CACHE: dict = {}
 
 
-def load(cfg: dict) -> tuple[list[Rule], list[str]]:
-    """Core rules plus extra packs, and the errors: a pack that can't be read, an invalid rule. Extra packs can only
-    add rules; an invalid rule is skipped."""
-    files, missing = pack_files(cfg)
-    key = tuple(files)
-    if key not in _CACHE:
+def load_packs(files: tuple[str, ...]) -> tuple[list[Rule], list[tuple[str, str]]]:
+    """Core rules plus the given packs, and each error with the pack it came from: a pack that can't be read, an
+    invalid rule. Extra packs can only add rules; an invalid rule is skipped."""
+    if files not in _CACHE:
         rules: list[Rule] = []
-        errors: list[str] = []
+        errors: list[tuple[str, str]] = []
         seen = set(BUILTIN)
-        for path in [CORE_PACK, *key]:
+        for path in [CORE_PACK, *files]:
             raws, errs = read_pack(path)
-            errors += errs
+            errors += [(path, e) for e in errs]
             for raw in raws:
                 e = validate(raw)
                 if not e and raw["id"] in seen:
                     e.append(f"{raw['id']}: duplicate id (packs can add rules, not replace them)")
                 if e:
-                    errors += [f"{os.path.basename(path)}: {x}" for x in e]
+                    errors += [(path, f"{os.path.basename(path)}: {x}") for x in e]
                     continue
                 seen.add(raw["id"])
                 rules.append(build(raw, path))
-        _CACHE[key] = (rules, errors)
-    rules, errors = _CACHE[key]
-    return rules, missing + errors
+        _CACHE[files] = (rules, errors)
+    return _CACHE[files]
+
+
+def load(cfg: dict) -> tuple[list[Rule], list[str]]:
+    """The rules `cfg` names, and the errors: a configured pack that can't be found or read, an invalid rule."""
+    files, missing = pack_files(cfg)
+    rules, errors = load_packs(tuple(files))
+    return rules, missing + [e for _, e in errors]
 
 
 def help_for(rule_id: str, rules: list[Rule]) -> str:

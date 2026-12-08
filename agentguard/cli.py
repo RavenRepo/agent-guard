@@ -52,10 +52,13 @@ def cmd_rules(args) -> int:
                 ambiguous[path] = named
         seen = dict.fromkeys(R.BUILTIN, "the built-in rules")
         seen.update((r.id, r.pack) for r in rules if os.path.realpath(r.pack) not in replaced)
-        # Without a configured pack's ids, a duplicate of one would pass.
-        for e in missing:
+        # The configured setup's errors count, as scan would refuse it, except those of the packs being checked: each is
+        # judged on its own content below, so a repair can replace a broken pack.
+        setup = cfg["_errors"] + missing + [e for path, e in R.load_packs(tuple(files))[1]
+                                            if os.path.realpath(path) not in replaced]
+        for e in setup:
             print("ERROR", e)
-        failed = len(missing)
+        failed = len(setup)
         for path in packs:
             if path in ambiguous:
                 print("ERROR", f"{path}: {len(ambiguous[path])} loaded packs are named {os.path.basename(path)} "
@@ -82,15 +85,17 @@ def cmd_rules(args) -> int:
                 failed += 1
             print(f"{path}: {len(built)} rule(s), {'OK' if not failed else f'{failed} problem(s)'}")
         return 1 if failed else 0
+    for e in cfg["_errors"]:
+        print("policy error:", e, file=sys.stderr)
     for e in errors:
         print("pack error:", e, file=sys.stderr)
-    return 1 if errors else 0
+    return 1 if errors or cfg["_errors"] else 0
 
 
 def cmd_selftest(args) -> int:
     cfg = C.load()
     rules, errors = R.load(cfg)
-    failures = errors + R.selftest(rules, cfg)
+    failures = cfg["_errors"] + errors + R.selftest(rules, cfg)
     for f in failures:
         print("FAIL", f)
     print(f"{len(rules)} pattern rules, {sum(len(r.examples.get('refuse', [])) + len(r.examples.get('allow', [])) for r in rules)} examples: "

@@ -56,6 +56,8 @@ A rule pack is a JSON file with a `rules` list.
 | `source` | Where the pattern was found. The test suite requires one on every rule in the core pack. |
 | `examples` | At least one `refuse` and one `allow` case. Line and blob cases are text or `{path, text}`; claim cases are the text of a final message; shell cases are commands. |
 
+Leave an optional field out to get its default: `null`, or a value of another JSON type, makes the rule invalid.
+
 ## 3. Prove it can fail
 
 ```sh
@@ -64,7 +66,7 @@ bin/agent-guard rules check /etc/agent-guard/rules.d/no-sleep.json
 
 This validates the fields and runs the examples. A rule that doesn't refuse its own fault example, or that refuses its clean twin, is rejected.
 
-A pack you check stands in for the installed pack at the same path or, failing that, for the one installed pack with the same file name, so you can check a staged copy, such as `/tmp/no-sleep.json`, before you install it. When several installed packs have that file name, `rules check` can't tell which one the copy replaces: it reports an error, and you check the pack at its installed path instead. Every pack file that `rule_packs` names counts as installed here, even one whose rules were all skipped.
+A pack you check stands in for the installed pack at the same path or, failing that, for the one installed pack with the same file name, so you can check a staged copy, such as `/tmp/no-sleep.json`, before you install it. When several installed packs have that file name, `rules check` can't tell which one the copy replaces: it reports an error, and you check the pack at its installed path instead. Every pack file that `rule_packs` names counts as installed here, even one whose rules were all skipped. `rules check` also reports the errors of the policy and of every installed pack it isn't replacing, as `scan` would refuse to check with them, and a configured pack it can't find.
 
 ## 4. Measure it on real work
 
