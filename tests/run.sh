@@ -14,5 +14,7 @@ if [ ${#hide[@]} -gt 0 ]; then
   exec /usr/bin/bwrap --dev-bind / / "${hide[@]}" -- bash "$PWD/run.sh" "$@"
 fi
 export AGENT_GUARD_CONFIG=/nonexistent/agent-guard.json
+# An unclosed file is an error in every Python process the tests start, not only in the suite's own.
+export PYTHONWARNINGS=error::ResourceWarning
 python3 -B ../bin/agent-guard selftest
-python3 -B -W error::ResourceWarning -m unittest -v test_rules test_policy test_hooks test_installer test_broker test_launcher test_prove test_hidden_text
+python3 -B -m unittest -v test_rules test_policy test_hooks test_installer test_broker test_launcher test_prove test_hidden_text
