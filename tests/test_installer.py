@@ -13,11 +13,14 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 INSTALLER = ROOT / "install" / "installer.py"
 USER = getpass.getuser()
 SPEC = importlib.util.spec_from_file_location("installer", INSTALLER)
 installer = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(installer)
+
+from agentguard import VERSION
 
 
 class Installer(unittest.TestCase):
@@ -49,6 +52,7 @@ class Installer(unittest.TestCase):
         self.assertTrue(list((self.root / "var/log/agent-guard").glob("install-*.log")))
         state = json.loads((self.root / "var/lib/agent-guard/state.json").read_text())
         self.assertEqual(state["originals"]["codex"], {"existed": False, "content": None})
+        self.assertEqual(state["installs"][-1]["version"], VERSION)
         # A reinstall replaces the registrations, never duplicates them, and keeps the first record of the originals.
         self.assertEqual(self.run_installer("install").returncode, 0)
         self.assertEqual(self.ours(self.claude), {"PreToolUse": 1, "Stop": 1, "SubagentStop": 1})

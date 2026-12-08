@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 - **`scan`, `files` and `replay` stop when the policy or a rule pack has errors.** They ran with whatever loaded and said nothing about the rest: a rule pack that couldn't be read lost all its rules, and an invalid setting fell back to its default, so a scan could pass on a partial check. Each error is now printed on stderr and the command exits 2, as `agent-guard verdicts` does when it can't use the policy. A guarded build's contract refuses to load in the same case, so `serve`, `run` and `verify` stop and print the errors.
+- **The installer records the version it installed.** Each install in `/var/lib/agent-guard/state.json` had an empty `version`: the installer took the first quoted string in `agentguard/__init__.py`, which is the docstring's opening quotes. It now reads `VERSION`, and stops before it changes anything if the file doesn't set one.
 
 ## [0.3.3] - 2026-12-08
 
