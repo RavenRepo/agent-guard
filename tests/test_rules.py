@@ -15,9 +15,10 @@ from agentguard import claims
 from agentguard import rules as R
 
 
-def cli(*args, cfg=None, cwd=None):
+def cli(*args, cfg=None, cwd=None, **extra_env):
     env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
     env["AGENT_GUARD_CONFIG"] = cfg or "/nonexistent/agent-guard.json"
+    env.update(extra_env)
     return subprocess.run([sys.executable, BIN, *args], capture_output=True, text=True, env=env, cwd=cwd)
 
 
@@ -174,6 +175,15 @@ class Engine(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             out = json.loads(p.stdout)
             self.assertEqual((out["transcripts"], out["tool_calls_total"], out["rule_hits_by_rule"]), (1, 1, {"masked-exit": 1}))
+
+    def test_replay_closes_each_transcript_it_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "proj").mkdir()
+            Path(tmp, "proj", "t.jsonl").write_text(json.dumps({"timestamp": "2026-01-02T00:00:00Z", "cwd": "/", "message": {
+                "role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}}) + "\n")
+            p = cli("replay", "--projects", tmp, "--since", "2026-01-01", PYTHONWARNINGS="error::ResourceWarning")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertNotIn("ResourceWarning", p.stderr)
 
     def test_the_stop_hook_s_transcript_reader_skips_non_object_lines(self):
         with tempfile.TemporaryDirectory() as tmp:

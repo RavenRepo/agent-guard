@@ -206,7 +206,9 @@ def cmd_replay(args) -> int:
     files = [f for f in {os.path.realpath(f): f for f in found}.values()
              if os.path.getmtime(f) >= _dt.datetime.fromisoformat(since).timestamp()]
     for f in files:
-        for line in open(f, errors="replace"):
+        with open(f, errors="replace") as fh:
+            lines = list(fh)
+        for line in lines:
             try:
                 o = json.loads(line)
             except ValueError:
