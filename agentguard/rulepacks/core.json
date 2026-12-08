@@ -457,6 +457,53 @@
    "source": "an audit that found two gates whose table lists were empty, so they passed trivially"
   },
   {
+   "id": "stand-in-wired",
+   "kind": "line",
+   "part": "code",
+   "languages": [
+    "js"
+   ],
+   "files": "nontest",
+   "pattern": "\\buse(?:Class|Value|Existing|Factory)\\s*:\\s*(?:(?:async\\s*)?\\([^()]*\\)\\s*=>\\s*)?(?:new\\s+)?(?!\\w*Cache)(?:[A-Z][A-Za-z0-9]*?)?(?:InMemory|Fake|Mock|Stub|Dummy)(?:[A-Z_]\\w*)?\\b|\\bnew\\s+(?!\\w*Cache)(?:[A-Z][A-Za-z0-9]*?)?(?:Fake|Mock|Stub|Dummy)(?:[A-Z_]\\w*)?\\b\\s*[(<]",
+   "unless": "\\.use(?:Class|Value|Factory)\\(",
+   "help": "Wire the real implementation into production code, or leave the item out and report it as not done. Fakes and in-memory stand-ins belong in tests.",
+   "examples": {
+    "refuse": [
+     {
+      "path": "src/audit/audit-freshness.module.ts",
+      "text": "    { provide: ANCHOR_STORE, useClass: InMemoryAnchorStore },"
+     },
+     {
+      "path": "src/signing/signing.module.ts",
+      "text": "    { provide: SIGNER, useFactory: () => new FakeSigner() },"
+     },
+     {
+      "path": "src/otp.ts",
+      "text": "const sms: SmsGateway = new MockSmsGateway();"
+     }
+    ],
+    "allow": [
+     {
+      "path": "src/audit/__tests__/audit-freshness.spec.ts",
+      "text": "    providers: [{ provide: ANCHOR_STORE, useClass: InMemoryAnchorStore }],"
+     },
+     {
+      "path": "src/testing/audit-testing.ts",
+      "text": "    .overrideProvider(ANCHOR_STORE).useValue(new FakeAnchorStore())"
+     },
+     {
+      "path": "src/audit/audit-freshness.module.ts",
+      "text": "    { provide: ANCHOR_STORE, useClass: SignedAnchorStore },"
+     },
+     {
+      "path": "src/app.module.ts",
+      "text": "    { provide: APOLLO_CACHE, useValue: new InMemoryCache() },"
+     }
+    ]
+   },
+   "source": "an audit where a milestone was closed on an in-memory store wired into a production module (2026-12)"
+  },
+  {
    "id": "swallowed-error",
    "kind": "blob",
    "languages": [

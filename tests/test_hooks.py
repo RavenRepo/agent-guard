@@ -82,6 +82,7 @@ class ContentRules(Base):
         self.refused(write("src/a.mjs", "const probe = process.env.PATH === '/runtime:/usr/bin';\n"), "sandbox-probe")
         self.refused(write("src/a.ts", "export function verifyAnchor(head: string): boolean { return true; }\n"), "vacuous-guard")
         self.refused(write("src/a.ts", "export const CATALOG_TABLES: readonly string[] = [];\n"), "vacuous-gate-list")
+        self.refused(write("src/a.module.ts", "export const store = { provide: STORE, useClass: InMemoryAnchorStore };\n"), "stand-in-wired")
         self.passed(write("src/a.ts", "// Refuse an unbound tenant: RLS would hide every row.\nexport const x: number = 1;\n"))
 
     def test_edit_reports_the_file_line(self):
