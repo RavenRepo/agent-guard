@@ -225,7 +225,6 @@ class Engine(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertNotIn("ResourceWarning", p.stderr)
 
-    @unittest.skipUnless(sys.platform == "linux", "reads the peak memory in kilobytes, the unit Linux reports")
     def test_replay_reads_a_transcript_a_line_at_a_time(self):
         # A transcript can run to hundreds of megabytes; replay must not hold its lines. A child's peak memory includes
         # its parent's when it starts, so a fresh interpreter starts replay and reports the peak.
@@ -241,8 +240,8 @@ class Engine(unittest.TestCase):
                 p = subprocess.run([sys.executable, "-c", peak, sys.executable, BIN, "replay", "--projects", tmp,
                                     "--since", "2020-01-01"], capture_output=True, text=True, env=env)
                 self.assertEqual(p.returncode, 0, p.stderr)
-                peaks.append(int(p.stdout))
-        self.assertLess(peaks[1] - peaks[0], 10 * 1024, f"peak memory in kB: {peaks}")
+                peaks.append(int(p.stdout) * (1 if sys.platform == "darwin" else 1024))  # macOS reports bytes, others kB
+        self.assertLess(peaks[1] - peaks[0], 10 << 20, f"peak memory in bytes: {peaks}")
 
     def test_the_stop_hook_s_transcript_reader_skips_non_object_lines(self):
         with tempfile.TemporaryDirectory() as tmp:
