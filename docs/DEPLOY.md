@@ -56,7 +56,7 @@ The policy is one JSON file. The hooks use the first of these that applies:
 3. the file named by `AGENT_GUARD_CONFIG`, honoured only when there is no system policy (for development);
 4. `~/.config/agent-guard/config.json`.
 
-Other commands, such as `scan` and `verdicts`, start at step 2. An invalid setting falls back to the strict default, and the hook logs a `config-error` line.
+Other commands, such as `scan` and `verdicts`, start at step 2. An invalid setting falls back to the strict default, and the hook logs a `config-error` line. `scan`, `files` and `replay` don't check with a policy or rule pack that has errors: they print the errors and exit 2.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -67,7 +67,7 @@ Other commands, such as `scan` and `verdicts`, start at step 2. An invalid setti
 | `disabled_rules` | `[]` | Rule ids that never refuse, on any path. `guard-tamper` can't be disabled. |
 | `allow` | `[]` | Exceptions: `{"rule", "path", "until", "reason", "approved_by"}`, all required. `path` is a glob, and `until` is a date written `YYYY-MM-DD`; the entry stops applying after that day. `"rule": "*"` covers every rule except `guard-tamper`. |
 | `guard_paths` | `[]` | More files and directories agents may not change, on top of the built-in guard files. The hooks check them; `scan` doesn't. |
-| `rule_packs` | `["/etc/agent-guard/rules.d"]` | Extra rule packs: files, or directories of `*.json` files. They can only add rules. |
+| `rule_packs` | `["/etc/agent-guard/rules.d"]` | Extra rule packs: files, or directories of `*.json` files. They can only add rules. A listed pack that is missing or can't be read is an error; the default folder may be absent. |
 | `log` | `~/.local/state/agent-guard/events.jsonl` | The event log: an absolute path, or one that starts with `~` and expands to an absolute path. The hooks refuse agent edits and commands that change it. |
 | `state_dir` | `~/.local/state/agent-guard` | Where the Stop hook keeps verdicts and refusal counters: an absolute path, or one that starts with `~` and expands to an absolute path. Give it a folder of its own: the hooks refuse agent edits and commands that change anything in it. If the policy's value is rejected, `agent-guard verdicts` prints the error and exits 2. Upgrading from 0.3.1, which accepted a relative `state_dir` or `log`: first replace it with the absolute path of the folder or file the hooks have been using, and keep the files there. |
 | `stop_blocks` | `2` | How many times the Stop hook refuses unbacked claims in one session, or one subagent, before it records an unresolved verdict. A stop that passes cleanly starts the count again. |

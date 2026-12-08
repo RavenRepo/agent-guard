@@ -4,6 +4,7 @@ import getpass
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,11 +14,14 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 INSTALLER = ROOT / "install" / "installer.py"
 USER = getpass.getuser()
 SPEC = importlib.util.spec_from_file_location("installer", INSTALLER)
 installer = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(installer)
+
+from agentguard import VERSION
 
 
 class Installer(unittest.TestCase):
@@ -30,8 +34,9 @@ class Installer(unittest.TestCase):
         self.config = self.root / "etc/agent-guard/config.json"
 
     def run_installer(self, *args):
+        # An unclosed file is an error here, as in the suite's own process.
         return subprocess.run([sys.executable, str(INSTALLER), *args, "--root", str(self.root), "--agent-user", USER, "--skip-prove"],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, env={**os.environ, "PYTHONWARNINGS": "error::ResourceWarning"})
 
     def ours(self, path):
         data = json.loads(path.read_text())
@@ -40,6 +45,7 @@ class Installer(unittest.TestCase):
     def test_clean_install_reinstall_and_undo(self):
         p = self.run_installer("install")
         self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("ResourceWarning", p.stderr)
         self.assertIn("effective mode: warn", p.stdout)
         self.assertEqual(self.ours(self.claude), {"PreToolUse": 1, "Stop": 1, "SubagentStop": 1})
         self.assertEqual(self.ours(self.codex), {"PreToolUse": 1, "Stop": 1})
@@ -49,6 +55,7 @@ class Installer(unittest.TestCase):
         self.assertTrue(list((self.root / "var/log/agent-guard").glob("install-*.log")))
         state = json.loads((self.root / "var/lib/agent-guard/state.json").read_text())
         self.assertEqual(state["originals"]["codex"], {"existed": False, "content": None})
+        self.assertEqual(state["installs"][-1]["version"], VERSION)
         # A reinstall replaces the registrations, never duplicates them, and keeps the first record of the originals.
         self.assertEqual(self.run_installer("install").returncode, 0)
         self.assertEqual(self.ours(self.claude), {"PreToolUse": 1, "Stop": 1, "SubagentStop": 1})
@@ -91,7 +98,6 @@ class Installer(unittest.TestCase):
         args = types.SimpleNamespace(agent_user=USER, enforce_paths="", mode=None, skip_prove=False)
         for error in (subprocess.TimeoutExpired("prove", 900), OSError("sudo: not found")):
             log = installer.Log(paths.logs)
-            self.addCleanup(log.fh.close)
             out = io.StringIO()
             with mock.patch.object(installer, "prove", side_effect=error), contextlib.redirect_stdout(out):
                 self.assertEqual(installer.cmd_install(args, paths, log), 1)
@@ -119,7 +125,6 @@ class Installer(unittest.TestCase):
                 self.assertEqual(installer.proof_command("agent", entry), expected)
         paths = installer.Paths(str(self.root))
         log = installer.Log(paths.logs)
-        self.addCleanup(log.fh.close)
         done = subprocess.CompletedProcess([], 0, "", "")
         with mock.patch.object(installer, "proof_command", return_value=own_shell) as command, \
                 mock.patch.object(installer.subprocess, "run", return_value=done) as run:

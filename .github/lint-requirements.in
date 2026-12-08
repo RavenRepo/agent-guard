@@ -1,0 +1,5 @@
+# Inputs for lint-requirements.txt: the hash-pinned dev tools scripts/check.sh runs (installed in CI, through uvx locally).
+# actionlint has no wheel on PyPI: CI installs its release archive, checked against a digest in ci.yml.
+ruff
+shellcheck-py
+zizmor

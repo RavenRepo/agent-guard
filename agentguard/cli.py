@@ -11,9 +11,16 @@ import re
 import subprocess
 import sys
 
-from . import VERSION
+from . import VERSION, mcp
 from . import config as C
+from . import files as F
 from . import rules as R
+from .claims import claim_findings, transcript_events
+from .hook import allowed, pre_findings
+from .hook import run as run_hook
+from .prove import run as prove
+from .scan import scan_diff, scan_files
+from .shell import configure
 
 
 def cmd_rules(args) -> int:
@@ -26,60 +33,57 @@ def cmd_rules(args) -> int:
             print(f"{r.id:24} {r.kind:8}  {r.mode:5}  {r.help}  [{os.path.basename(r.pack)}]")
     elif args.action == "check":
         packs = list({os.path.realpath(p): p for p in args.packs or [R.CORE_PACK]}.values())  # each file once
-        # Ids are unique across the built-in rules, the packs already loaded and the packs being checked. A checked pack
-        # stands in for the loaded pack at its real path, or else for the one loaded pack with its file name, such as a
-        # staged copy of an installed pack; with several of that name, which one it replaces can't be guessed. A configured
-        # pack counts even when the loader skipped all its rules. The core pack is matched only by its real path: a pack
+        # A checked pack takes the place of the configured pack that is the same file, by canonical path, or else of the
+        # one configured pack with its file name, such as a staged copy of an installed pack. The name is the one in
+        # rule_packs or in a folder it names: a symlink's own name, not its target's. With several of that name, or two
+        # checked packs for one configured pack, which one goes where can't be guessed. A pack that replaces none is
+        # added. Ids, duplicates and errors are then those of the resulting set, as the loader will see it once the
+        # checked packs are installed, and the policy's errors count too, as scan would refuse them. A configured pack
+        # counts even when the loader skipped all its rules. The core pack is matched only by its canonical path: a pack
         # can't replace core rules, whatever its name.
-        core = os.path.realpath(R.CORE_PACK)
-        loaded = {core, *map(os.path.realpath, R.pack_files(cfg))}
-        replaced, ambiguous = set(), {}
+        files, missing = R.pack_files(cfg)
+        slots, added, failed = {}, [], 0  # a configured pack, or the core pack -> the checked pack in its place
         for path in packs:
-            named = sorted(p for p in loaded - {core} if os.path.basename(p) == os.path.basename(path))
-            if os.path.realpath(path) in loaded:
-                replaced.add(os.path.realpath(path))
-            elif len(named) == 1:
-                replaced.add(named[0])
-            elif named:
-                ambiguous[path] = named
-        seen = dict.fromkeys(R.BUILTIN, "the built-in rules")
-        seen.update((r.id, r.pack) for r in rules if os.path.realpath(r.pack) not in replaced)
-        failed = 0
-        for path in packs:
-            if path in ambiguous:
-                print("ERROR", f"{path}: {len(ambiguous[path])} loaded packs are named {os.path.basename(path)} "
-                      f"({', '.join(ambiguous[path])}); pass the installed path of the pack it replaces")
+            exact = [f for f in [R.CORE_PACK, *files] if os.path.realpath(f) == os.path.realpath(path)]
+            named = sorted({f for f in files if os.path.basename(f) == os.path.basename(path)})
+            if not exact and len(named) > 1:
+                print("ERROR", f"{path}: {len(named)} loaded packs are named {os.path.basename(path)} "
+                      f"({', '.join(named)}); pass the installed path of the pack it replaces")
                 failed += 1
                 continue
-            raws, errs = R.read_pack(path)
-            for e in errs:
-                print("ERROR", e)
+            targets = exact or named
+            taken = next((t for t in targets if t in slots), None)
+            if taken:
+                print("ERROR", f"{path} and {slots[taken]} would both replace {taken}; check them one at a time")
                 failed += 1
-            built = []
-            for raw in raws:
-                e = R.validate(raw)
-                if not e and raw["id"] in seen:
-                    e.append(f"{raw['id']}: duplicate id, already in {seen[raw['id']]} (ids are unique across the built-in rules and all packs)")
-                if e:
-                    print("ERROR", *e, sep="\n  ")
-                    failed += len(e)
-                    continue
-                seen[raw["id"]] = path
-                built.append(R.build(raw, path))
-            for f in R.selftest(built, cfg):
+            elif targets:
+                slots.update(dict.fromkeys(targets, path))
+            else:
+                added.append(path)
+        rules, errors = R.load_packs((*(slots.get(f, f) for f in files), *added))
+        for e in cfg["_errors"] + missing + [e for _, e in errors]:
+            print("ERROR", e)
+            failed += 1
+        for path in packs:
+            if path not in (*slots.values(), *added):
+                continue
+            mine = [r for r in rules if os.path.realpath(r.pack) == os.path.realpath(path)]
+            for f in R.selftest(mine, cfg):
                 print("FAIL", f)
                 failed += 1
-            print(f"{path}: {len(built)} rule(s), {'OK' if not failed else f'{failed} problem(s)'}")
+            print(f"{path}: {len(mine)} rule(s), {'OK' if not failed else f'{failed} problem(s)'}")
         return 1 if failed else 0
+    for e in cfg["_errors"]:
+        print("policy error:", e, file=sys.stderr)
     for e in errors:
         print("pack error:", e, file=sys.stderr)
-    return 1 if errors else 0
+    return 1 if errors or cfg["_errors"] else 0
 
 
 def cmd_selftest(args) -> int:
     cfg = C.load()
     rules, errors = R.load(cfg)
-    failures = errors + R.selftest(rules, cfg)
+    failures = cfg["_errors"] + errors + R.selftest(rules, cfg)
     for f in failures:
         print("FAIL", f)
     print(f"{len(rules)} pattern rules, {sum(len(r.examples.get('refuse', [])) + len(r.examples.get('allow', [])) for r in rules)} examples: "
@@ -94,13 +98,23 @@ def emit(findings) -> int:
     return 1 if any(f.mode == "block" for f in findings) else 0
 
 
+def load_rules(cmd: str, cfg: dict) -> list[R.Rule] | None:
+    """The rules, or None once the errors are printed. A policy or rule pack with errors loads with settings or rules
+    missing, and a check run without them would pass a partial result off as a clean one, so the command stops (exit 2)
+    instead, as `verdicts` does when it can't use the policy."""
+    rules, errors = R.load(cfg)
+    for e in cfg["_errors"] + errors:
+        print(f"agent-guard {cmd}: not checked: {e}", file=sys.stderr)
+    return None if cfg["_errors"] or errors else rules
+
+
 def cmd_scan(args) -> int:
-    from .hook import allowed
-    from .scan import scan_diff
     cfg = C.load()
     if args.role:
         cfg["_role_override"] = args.role
-    rules, _ = R.load(cfg)
+    rules = load_rules("scan", cfg)
+    if rules is None:
+        return 2
     try:
         findings = scan_diff(args.base, cfg, rules, args.repo)
     except OSError as e:  # git didn't start, so there is no git output to explain
@@ -155,23 +169,22 @@ def cmd_verdicts(args) -> int:
 
 
 def cmd_files(args) -> int:
-    from .scan import scan_files
     cfg = C.load()
-    rules, _ = R.load(cfg)
+    rules = load_rules("files", cfg)
+    if rules is None:
+        return 2
     return emit(scan_files(args.paths, rules))
 
 
 def cmd_replay(args) -> int:
     """Replay recorded Claude Code tool calls and turn ends through the rules (read-only), to measure a rule before enforcing it."""
-    from .claims import claim_findings, transcript_events
-    from .hook import pre_findings
-    from .shell import configure
-    from . import files as F
     cfg = C.load()
     configure(cfg)
     if args.role:
         cfg["_role_override"] = args.role
-    rules, _ = R.load(cfg)
+    rules = load_rules("replay", cfg)
+    if rules is None:
+        return 2
     if args.rule:
         unknown = sorted(set(args.rule) - set(R.BUILTIN) - {r.id for r in rules})
         if unknown:
@@ -190,28 +203,29 @@ def cmd_replay(args) -> int:
     files = [f for f in {os.path.realpath(f): f for f in found}.values()
              if os.path.getmtime(f) >= _dt.datetime.fromisoformat(since).timestamp()]
     for f in files:
-        for line in open(f, errors="replace"):
-            try:
-                o = json.loads(line)
-            except ValueError:
-                continue
-            ts = o.get("timestamp", "") if isinstance(o, dict) else None
-            if not isinstance(ts, str) or ts < since:
-                continue
-            m = o.get("message") or {}
-            if not isinstance(m, dict) or m.get("role") != "assistant" or not isinstance(m.get("content"), list):
-                continue
-            for it in m["content"]:
-                if not isinstance(it, dict) or it.get("type") != "tool_use" or it.get("name") not in ("Edit", "Write", "MultiEdit", "Bash"):
+        with open(f, errors="replace") as fh:
+            for line in fh:
+                try:
+                    o = json.loads(line)
+                except ValueError:
                     continue
-                calls[it["name"]] += 1
-                fs = chosen(pre_findings({"tool_name": it["name"], "tool_input": it.get("input") or {}, "cwd": o.get("cwd") or "/"}, cfg, rules))
-                refused_calls += bool(fs)
-                for rid in sorted({x.rule for x in fs}):
-                    hits[rid] += 1
-                    if len(ex[rid]) < args.examples:
-                        x = next(y for y in fs if y.rule == rid)
-                        ex[rid].append(f"{it['name']}: {os.path.basename(x.path or '')}:{x.line or ''} {redact(x.text)}")
+                ts = o.get("timestamp", "") if isinstance(o, dict) else None
+                if not isinstance(ts, str) or ts < since:
+                    continue
+                m = o.get("message") or {}
+                if not isinstance(m, dict) or m.get("role") != "assistant" or not isinstance(m.get("content"), list):
+                    continue
+                for it in m["content"]:
+                    if not isinstance(it, dict) or it.get("type") != "tool_use" or it.get("name") not in ("Edit", "Write", "MultiEdit", "Bash"):
+                        continue
+                    calls[it["name"]] += 1
+                    fs = chosen(pre_findings({"tool_name": it["name"], "tool_input": it.get("input") or {}, "cwd": o.get("cwd") or "/"}, cfg, rules))
+                    refused_calls += bool(fs)
+                    for rid in sorted({x.rule for x in fs}):
+                        hits[rid] += 1
+                        if len(ex[rid]) < args.examples:
+                            x = next(y for y in fs if y.rule == rid)
+                            ex[rid].append(f"{it['name']}: {os.path.basename(x.path or '')}:{x.line or ''} {redact(x.text)}")
         evs = transcript_events(f)
         for i, (k, d) in enumerate(evs):
             if (k == "assistant_text" and (i + 1 == len(evs) or evs[i + 1][0] == "user_text")
@@ -284,16 +298,13 @@ def main(argv=None) -> int:
     sub.add_parser("version")
     args = p.parse_args(argv)
     if args.cmd == "hook":
-        from .hook import run
-        return run(args.event, args.config)
+        return run_hook(args.event, args.config)
     if args.cmd == "prove":
-        from .prove import run as prove
         return prove(args.installed, args.disposable or "warn", args.client or ["claude", "codex"], args.probe_parent, args.allow_missing)
     if args.cmd == "version":
         print(VERSION)
         return 0
     if args.cmd in ("serve", "run", "verify"):
-        from . import mcp
         try:
             return {"serve": mcp.serve_main, "run": mcp.launch, "verify": mcp.verify}[args.cmd](args)
         except mcp.ERRORS as error:

@@ -24,8 +24,15 @@ agent-guard runs inside other people's agent sessions, and its installer runs as
 git clone https://github.com/RavenRepo/agent-guard.git
 cd agent-guard
 tests/run.sh                      # rule self-test plus every test
+scripts/check.sh                  # CI's lint, self-scan and test checks: run it before you push
 bin/agent-guard rules             # list the rules
 ```
+
+`scripts/check.sh` is the one local entry point, and CI's Check job runs the same script, so the two can't drift. Only the package build and install are left to CI's Tests jobs. In order, it runs:
+- **the linters:** ruff (configured in `pyproject.toml`), shellcheck on every tracked `*.sh`, actionlint and zizmor on the workflows. CI installs them from hash-verified pins: `.github/lint-requirements.txt`, and actionlint's release archive checked against its digest. Locally they run through [`uvx`](https://docs.astral.sh/uv/), so you need uv: it resolves the same versions, without the hash check.
+- **the self-scan:** `agent-guard scan` over your branch against `origin/main`, or the base you pass (`scripts/check.sh upstream/main`). It leaves `gate-config` to review, since every pull request here is reviewed by a code owner.
+- **`git diff --check`** on your commits and on uncommitted changes.
+- **`tests/run.sh`**, which includes `tests/test_architecture.py`: imports stay in the standard library, the import graph gains no cycle, the docs name the current version and rule counts, and the workflows keep the rules below.
 
 **Optional pieces:**
 - **Sandbox tests** need Linux with `bwrap`, a systemd user manager and Node.
@@ -70,7 +77,7 @@ Changes under `.github/` get the closest review, because a workflow runs with th
 - **Grant the least `permissions`.** Set `permissions: {}` or read-only at the top, and grant writes per job, with a comment saying why.
 - **Pass `persist-credentials: false`** to `actions/checkout`.
 - **Never use `pull_request_target`.** Never put `${{ github.event.* }}` values into a `run:` script; pass them through `env:` instead.
-- **Add build tools to `.github/build-requirements.in`**, then regenerate the hash-pinned `build-requirements.txt` with the command at its top.
+- **Add build tools to `.github/build-requirements.in`**, and dev tools to `.github/lint-requirements.in`, then regenerate the hash-pinned `.txt` file with the command at its top.
 
 ## Commits
 
@@ -83,7 +90,7 @@ Changes under `.github/` get the closest review, because a workflow runs with th
 - **Keep it small:** one logical change per pull request.
 - **Write the description for a reviewer:** what changed, why, and how you verified it. The template asks for each.
 - **Add a line under "Unreleased" in `CHANGELOG.md`.**
-- **CI:** for a first-time or outside contributor, CI starts once a maintainer has looked at the change. Draft pull requests don't run CI until you mark them ready.
+- **CI:** for a first-time or outside contributor, CI starts once a maintainer has looked at the change. A draft pull request runs only the Check job (`scripts/check.sh` on Python 3.13); the tests on every supported Python run once you mark it ready.
 - **Merging:** a maintainer reviews and merges, and CI must be green. `main` keeps a linear history, so we squash or rebase.
 
 ## Licensing

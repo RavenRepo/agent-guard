@@ -157,7 +157,7 @@ class TestProtection(Base):
     def test_an_expired_entry_is_refused_however_its_date_is_written(self):
         # Compared as text with today's YYYY-MM-DD, a compact or week date from the same year sorts after it and never expires.
         yesterday = datetime.date.today() - datetime.timedelta(days=1)
-        for until in (yesterday.isoformat(), yesterday.strftime("%Y%m%d"), "%04d-W%02d-%d" % yesterday.isocalendar()[:3]):
+        for until in (yesterday.isoformat(), yesterday.strftime("%Y%m%d"), "{:04d}-W{:02d}-{:d}".format(*yesterday.isocalendar()[:3])):
             env = config(allow=[{"rule": "gate-config", "path": "*/tsconfig.json", "until": until, "reason": "r", "approved_by": "owner"}])
             self.refused(edit("tsconfig.json", "a", "b", env), "gate-config")
 
@@ -286,16 +286,16 @@ class StopClaims(Base):
 
     def test_the_check_must_match_the_claim(self):
         lint = [self.call("1", "Edit"), self.result("1"), self.call("2", "Bash", "pnpm lint"), self.result("2")]
-        self.refused(self.stop(lint + [self.say("All tests pass.")]), "unbacked-claim")
-        self.passed(self.stop(lint + [self.say("Lint passes.")]))
+        self.refused(self.stop([*lint, self.say("All tests pass.")]), "unbacked-claim")
+        self.passed(self.stop([*lint, self.say("Lint passes.")]))
         wrapped = config(check_wrappers=["run-check"])
         typecheck = [self.call("1", "Edit"), self.result("1"), self.call("2", "Bash", "~/.local/bin/run-check pnpm -F @acme/core typecheck"), self.result("2")]
-        self.passed(self.stop(typecheck + [self.say("Typecheck passes.")], env=wrapped))
-        self.refused(self.stop(typecheck + [self.say("The full check passes.")], env=wrapped), "unbacked-claim")
+        self.passed(self.stop([*typecheck, self.say("Typecheck passes.")], env=wrapped))
+        self.refused(self.stop([*typecheck, self.say("The full check passes.")], env=wrapped), "unbacked-claim")
         full = [self.call("1", "Edit"), self.result("1"), self.call("2", "Bash", "TURBO_FORCE=1 pnpm check"), self.result("2")]
-        self.passed(self.stop(full + [self.say("The full check passes and all tests pass.")]))
+        self.passed(self.stop([*full, self.say("The full check passes and all tests pass.")]))
         masked = [self.call("1", "Edit"), self.result("1"), self.call("2", "Bash", "pnpm test 2>&1 | tail -5"), self.result("2")]
-        self.refused(self.stop(masked + [self.say("All tests pass.")]), "unbacked-claim")
+        self.refused(self.stop([*masked, self.say("All tests pass.")]), "unbacked-claim")
 
     def test_refusals_are_bounded_and_the_verdict_is_durable(self):
         env = config(state_dir=os.path.join(TMP, "state"), stop_blocks=2)
@@ -443,7 +443,7 @@ class StopClaims(Base):
     def test_a_subagent_is_judged_on_its_own_transcript(self):
         env = config(state_dir=os.path.join(TMP, "state-sub1"))
         edited = [self.call("1", "Edit"), self.result("1")]
-        tested = edited + [self.call("2", "Bash", "pnpm test"), self.result("2")]
+        tested = [*edited, self.call("2", "Bash", "pnpm test"), self.result("2")]
         self.passed(self.substop(edited, tested, env))
         self.refused(self.substop(tested, edited, env, agent="ag-2"), "unbacked-claim")
 
@@ -451,10 +451,10 @@ class StopClaims(Base):
         log = os.path.join(TMP, "sub-verdict.jsonl")
         env = config(state_dir=os.path.join(TMP, "state-sub2"), stop_blocks=1, log=log)
         edited = [self.call("1", "Edit"), self.result("1")]
-        self.refused(self.stop(edited + [self.say("All tests pass.")], session="s-sub", env=env), "unbacked-claim")
+        self.refused(self.stop([*edited, self.say("All tests pass.")], session="s-sub", env=env), "unbacked-claim")
         self.refused(self.substop(edited, edited, env), "unbacked-claim")  # the main session's refusal isn't the subagent's
         self.assertEqual(self.substop(edited, edited, env, active=True)[0], 0)  # its limit: recorded as unresolved
-        backed = edited + [self.call("2", "Bash", "pnpm test"), self.result("2"), self.say("All tests pass.")]
+        backed = [*edited, self.call("2", "Bash", "pnpm test"), self.result("2"), self.say("All tests pass.")]
         self.passed(self.stop(backed, session="s-sub", env=env))  # a clean main stop doesn't resolve the subagent's verdict
         v = subprocess.run([sys.executable, BIN, "verdicts", "--session", "s-sub"], capture_output=True, text=True,
                            env={**{k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}, **env})
@@ -547,7 +547,7 @@ class StopClaims(Base):
         log, verdict = os.path.join(TMP, "scope-logs", "events.jsonl"), os.path.join(state, "verdicts", "s.json")
         for env in (config(enforce_paths=[work], state_dir=state, log=log),
                     config(exclude_paths=[state, REPO], state_dir=state, log=log)):
-            outside = lambda tool, ti: run("pre", {"tool_name": tool, "cwd": SCRATCH, "tool_input": ti}, env)
+            outside = lambda tool, ti, env=env: run("pre", {"tool_name": tool, "cwd": SCRATCH, "tool_input": ti}, env)
             self.refused(outside("Write", {"file_path": verdict, "content": "{}"}), "guard-tamper")
             self.refused(outside("Edit", {"file_path": verdict, "old_string": "unresolved", "new_string": "resolved"}), "guard-tamper")
             self.refused(outside("Bash", {"command": f"rm -f {verdict}"}), "guard-tamper")
@@ -613,6 +613,79 @@ class ModesAndPacks(Base):
                                env={**e, **config(**extra)})
             self.assertEqual((p.returncode, p.stdout.strip(), p.stderr), (0, "{}", ""), extra)
             self.assertEqual(json.loads(Path(path).read_text().splitlines()[-1])["kind"], kind, extra)
+
+    def test_a_rule_pack_error_is_logged_and_the_rules_that_loaded_still_apply(self):
+        # The hook fails open (docs/DEPLOY.md): a missing or malformed pack costs its own rules, not the others.
+        log = os.path.join(TMP, "pack-error.jsonl")
+        missing = os.path.join(TMP, "missing-pack.json")
+        rule = {"id": "no-sample-marker", "kind": "line", "pattern": "sample_marker", "help": "h",
+                "examples": {"refuse": ["sample_marker"], "allow": ["other_marker"]}}
+        packs = {name: os.path.join(TMP, name) for name in ("null-rule.json", "null-pattern.json", "overflow.json", "good.json")}
+        for name, rules in (("null-rule.json", [None]), ("null-pattern.json", [dict(rule, id="null-pattern", pattern=None)]),
+                            ("overflow.json", [dict(rule, id="overflow", pattern="x{4294967296}")]), ("good.json", [rule])):
+            with open(packs[name], "w") as fh:
+                json.dump({"rules": rules}, fh)
+        nul = os.path.join(TMP, "nul\0pack.json")
+        env = config(log=log, rule_packs=[missing, nul, os.path.join(TMP, "bad\ud800.json"), *packs.values()])
+        self.refused(write("src/a.ts", "export const x = y as any;\n", env), "type-escape")
+        self.refused(write("src/a.ts", "export const sample_marker = 1;\n", env), "no-sample-marker")
+        with open(log) as fh:
+            errors = next(r["errors"] for r in map(json.loads, fh) if r["kind"] == "config-error")
+        self.assertEqual(len(errors), 6, errors)
+        self.assertTrue(errors[0].startswith(f"{missing}: "), errors)
+        self.assertIn("a path can't hold a NUL character", errors[1])
+        self.assertIn("UnicodeEncodeError", errors[2])
+        for error, pack in zip(errors[3:], ("null-rule.json", "null-pattern.json", "overflow.json"), strict=True):
+            self.assertTrue(error.startswith(f"{pack}: "), errors)
+
+    def test_a_pack_error_names_where_it_is_never_what_the_pack_holds(self):
+        # The event log holds no content (SECURITY.md), and a pack can hold anything by mistake.
+        log = os.path.join(TMP, "pack-content.jsonl")
+        marker = "synthetic marker in pack text"
+        rule = {"id": "fine", "kind": "line", "pattern": "zzz", "help": "h", "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}
+        entries = [marker, dict(rule, id=marker), dict(rule, id="lang", languages=[marker]), dict(rule, id="kind", kind=marker),
+                   dict(rule, id="mode", mode=marker), dict(rule, id="part", part=marker), dict(rule, id="files", files=marker),
+                   dict(rule, id="flags", flags=[marker]), dict(rule, id="regex", unless=marker + "("),
+                   dict(rule, id="group", pattern="(?P=synthetic_marker_ref)")]  # re's error quotes the group name
+        pack = os.path.join(TMP, "content.json")
+        with open(pack, "w") as fh:
+            json.dump({"rules": entries}, fh)
+        env = config(log=log, rule_packs=[pack])
+        self.passed(bash("ls", env))
+        with open(log) as fh:
+            records = fh.read()
+        errors = next(r["errors"] for r in map(json.loads, records.splitlines()) if r["kind"] == "config-error")
+        self.assertEqual(len(errors), len(entries), errors)
+        self.assertNotIn(marker.split()[1], records)
+        p = subprocess.run([sys.executable, BIN, "scan", "HEAD", "--repo", REPO], capture_output=True, text=True,
+                           env={**{k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}, **env})
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertNotIn(marker.split()[1], p.stderr)
+
+    def test_any_failure_building_one_pack_costs_only_that_pack(self):
+        # Whatever goes wrong with one pack, even an error no check foresaw, becomes that pack's error.
+        log = os.path.join(TMP, "injected.jsonl")
+        rule = {"id": "no-sample-marker", "kind": "line", "pattern": "sample_marker", "help": "h",
+                "examples": {"refuse": ["sample_marker"], "allow": ["other_marker"]}}
+        good, boom = os.path.join(TMP, "sibling.json"), os.path.join(TMP, "boom.json")
+        for pack, rid in ((good, "no-sample-marker"), (boom, "boom")):
+            with open(pack, "w") as fh:  # the exception's message quotes the pack: it must stay out of the errors
+                json.dump({"rules": [dict(rule, id=rid, help="synthetic marker in pack text")]}, fh)
+        inject = ("import sys; sys.path.insert(0, sys.argv.pop(1)); from agentguard import rules as R; build = R.build\n"
+                  "def failing(raw, path):\n    if raw['id'] == 'boom': raise RuntimeError(raw['help'])\n    return build(raw, path)\n"
+                  "R.build = failing; from agentguard.entry import main; sys.exit(main(sys.argv[1:]))")
+        e = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
+        e.update(config(log=log, rule_packs=[boom, good]))
+        event = {"tool_name": "Write", "cwd": REPO, "tool_input": {"file_path": os.path.join(REPO, "src/a.ts"), "content": "const sample_marker = 1;\n"}}
+        p = subprocess.run([sys.executable, "-c", inject, ROOT, "hook", "pre"], input=json.dumps(event), capture_output=True, text=True, env=e)
+        self.refused((p.returncode, p.stderr), "no-sample-marker")
+        with open(log) as fh:
+            errors = next(r["errors"] for r in map(json.loads, fh) if r["kind"] == "config-error")
+        self.assertEqual(errors, ["boom.json: RuntimeError"])
+        p = subprocess.run([sys.executable, "-c", inject, ROOT, "scan", "HEAD", "--repo", REPO], capture_output=True, text=True, env=e)
+        self.assertEqual((p.returncode, p.stdout), (2, ""), p.stderr)
+        self.assertIn("agent-guard scan: not checked: boom.json: RuntimeError\n", p.stderr)
+        self.assertNotIn("synthetic marker", p.stderr)
 
     def test_a_rejected_allow_entry_is_logged_without_its_free_text(self):
         log = os.path.join(TMP, "config-error.jsonl")

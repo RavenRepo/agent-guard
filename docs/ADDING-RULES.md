@@ -56,6 +56,8 @@ A rule pack is a JSON file with a `rules` list.
 | `source` | Where the pattern was found. The test suite requires one on every rule in the core pack. |
 | `examples` | At least one `refuse` and one `allow` case. Line and blob cases are text or `{path, text}`; claim cases are the text of a final message; shell cases are commands. |
 
+An optional field left out or set to `null` gets its default. A value of another JSON type makes the rule invalid, and so does `null` in a required field: `id`, `kind`, `pattern`, `help` or `examples`. Errors name the pack, the rule's id (or its place in the pack when the id is invalid), the field and the JSON type, or where a regular expression or the pack's JSON fails, never the value or an error message that could quote it, since the hook writes them to its log.
+
 ## 3. Prove it can fail
 
 ```sh
@@ -64,7 +66,7 @@ bin/agent-guard rules check /etc/agent-guard/rules.d/no-sleep.json
 
 This validates the fields and runs the examples. A rule that doesn't refuse its own fault example, or that refuses its clean twin, is rejected.
 
-A pack you check stands in for the installed pack at the same path or, failing that, for the one installed pack with the same file name, so you can check a staged copy, such as `/tmp/no-sleep.json`, before you install it. When several installed packs have that file name, `rules check` can't tell which one the copy replaces: it reports an error, and you check the pack at its installed path instead. Every pack file that `rule_packs` names counts as installed here, even one whose rules were all skipped.
+A pack you check stands in for the installed pack that is the same file, compared by canonical path, or, failing that, for the one installed pack with the same file name, so you can check a staged copy, such as `/tmp/no-sleep.json`, before you install it. The file name compared is the one `rule_packs` gives, or the one in a folder it names: for a symlink, the link's own name, not its target's. When several installed packs have that file name, `rules check` can't tell which one the copy replaces: it reports an error, and you check the pack at its installed path instead. Two packs you check can't stand in for the same installed pack: `rules check` names both and that pack and fails, and you check them one at a time. Every pack file that `rule_packs` names counts as installed here, even one whose rules were all skipped. `rules check` judges the installed set as it will be with the checked packs in place: it reports the policy's errors, the errors and duplicate ids of every pack in that set, as `scan` would refuse to check with them, and a configured pack it can't find.
 
 ## 4. Measure it on real work
 

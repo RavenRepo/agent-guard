@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import pwd
+import re
 import shutil
 import subprocess
 import sys
@@ -61,13 +62,12 @@ class Log:
         folder.mkdir(parents=True, exist_ok=True)
         os.chmod(folder, 0o750)
         self.path = folder / f"install-{_dt.datetime.now(_dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.log"
-        self.fh = open(self.path, "a", encoding="utf-8")
 
     def __call__(self, *parts):
         line = " ".join(str(p) for p in parts)
         print(line)
-        self.fh.write(line + "\n")
-        self.fh.flush()
+        with open(self.path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
 
 
 def atomic_write(path: Path, text: str, mode: int = 0o644) -> None:
@@ -220,6 +220,10 @@ def prove(paths: Paths, agent_user: str, log: Log) -> bool:
 
 
 def cmd_install(args, paths: Paths, log: Log) -> int:
+    # Read, not imported: the installer runs isolated (python3 -I). Checked before the package or the state changes.
+    version = re.search(r'^VERSION = "([^"]+)"$', (SOURCE / "agentguard" / "__init__.py").read_text(encoding="utf-8"), re.M)
+    if not version:
+        raise RuntimeError("agentguard/__init__.py sets no VERSION")
     stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     user = pwd.getpwnam(args.agent_user)
     enforce_paths = [p for p in (args.enforce_paths or "").split(":") if p]
@@ -243,7 +247,7 @@ def cmd_install(args, paths: Paths, log: Log) -> int:
         log("activation proof FAILED: rolling back the registrations")
         restore(paths, before, log)
         return 1
-    state["installs"].append({"at": stamp, "version": (SOURCE / "agentguard/__init__.py").read_text().split('"')[1],
+    state["installs"].append({"at": stamp, "version": version.group(1),
                               "files": len(staged), "mode": cfg.get("mode")})
     atomic_write(paths.state_file, json.dumps(state, indent=2) + "\n", 0o600)
     log(f"done. effective mode: {cfg.get('mode')}; enforce paths: {cfg.get('enforce_paths')}; proof: "

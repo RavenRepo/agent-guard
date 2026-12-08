@@ -14,6 +14,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  check:
+    name: Check (lint, self-scan and tests on Python 3.13)
+    # The fast job runs on draft pull requests too, so a draft gets feedback before the full matrix runs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the self-scan diffs the pull request against its base
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the hash-pinned dev tools
+        # In a virtual environment of their own, as wheels only, like the build tools. actionlint has no wheel: its
+        # release archive is checked against this digest, and scripts/check.sh pins the same version for local runs.
+        env:
+          ACTIONLINT: "1.7.12"
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          python -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r .github/lint-requirements.txt
+          curl -fsSLo "$RUNNER_TEMP/actionlint.tar.gz" "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT/actionlint_${ACTIONLINT}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --strict -c
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP/tools/bin" actionlint
+      - name: scripts/check.sh
+        # Against the pull request's base branch (GITHUB_BASE_REF). A push to main has none: its scan finds nothing new.
+        run: CHECK_TOOLS="$RUNNER_TEMP/tools/bin" scripts/check.sh "origin/${GITHUB_BASE_REF:-main}"
+
   test:
     name: Tests (Python ${{ matrix.python }})
     # Draft pull requests don't spend runner minutes; marking one ready runs it.

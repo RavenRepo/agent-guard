@@ -142,5 +142,54 @@ class BrokerTests(unittest.TestCase):
             Contract(self.repo, self.policy, NODE, CFG)
 
 
+class ContractPolicy(unittest.TestCase):
+    """What a contract checks before it needs a sandbox: these run everywhere."""
+
+    def test_a_policy_or_rule_pack_error_stops_the_contract(self):
+        # Screened without the broken pack's rules, a submission they refuse would be accepted.
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp, "contract.json")
+            manifest.write_text(json.dumps(dict.fromkeys(Contract.FIELDS, "")))
+            pack = Path(tmp, "broken-pack.json")
+            pack.write_text("not json")
+            Path(tmp, "null-rule.json").write_text('{"rules": [null]}')
+            Path(tmp, "overflow.json").write_text(json.dumps({"rules": [{"id": "overflow", "kind": "line", "pattern": "x{4294967296}",
+                                                  "help": "h", "examples": {"refuse": ["x"], "allow": ["y"]}}]}))
+            Path(tmp, "null-pattern.json").write_text(json.dumps({"rules": [{"id": "null-pattern", "kind": "line", "pattern": None,
+                                                      "help": "h", "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}]}))
+            for cfg, error in (({"rule_packs": [str(pack)]}, "broken-pack.json: "),
+                               ({"rule_packs": [str(Path(tmp, "missing-pack.json"))]}, "missing-pack.json: "),
+                               ({"rule_packs": [str(Path(tmp, "null-rule.json"))]}, "null-rule.json: "),
+                               ({"rule_packs": [str(Path(tmp, "null-pattern.json"))]}, "null-pattern.json: "),
+                               ({"rule_packs": [tmp + "/nul\0pack.json"]}, "a path can't hold a NUL character"),
+                               ({"rule_packs": [str(Path(tmp, "overflow.json"))]}, "overflow.json: "),
+                               ({"rule_packs": [tmp + "/bad\ud800.json"]}, "UnicodeEncodeError"),
+                               ({"rule_packs": [], "_errors": ["mode 'loose' is not enforce or warn; using enforce"]}, "mode 'loose'")):
+                with self.subTest(error=error), self.assertRaisesRegex(Denied, "policy or rule pack errors: .*" + error):
+                    Contract(tmp, manifest, None, cfg)
+
+    def test_run_checks_the_policy_before_it_starts_the_client(self):
+        # A pack error found by the guard server inside the client would surface only as a run without an accepted change.
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp, "contract.json")
+            manifest.write_text(json.dumps(dict.fromkeys(Contract.FIELDS, "")))
+            policy = Path(tmp, "policy.json")
+            policy.write_text(json.dumps({"rule_packs": [str(Path(tmp, "missing-pack.json"))]}))
+            client, started = Path(tmp, "bin", "claude"), Path(tmp, "client-started")
+            client.parent.mkdir()
+            client.write_text(f"#!/bin/sh\ntouch {started}\n")
+            client.chmod(0o755)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
+            env.update(AGENT_GUARD_CONFIG=str(policy), PATH=f"{client.parent}:/usr/bin:/bin")
+            runs = {cmd: subprocess.run([sys.executable, str(ROOT / "bin" / "agent-guard"), cmd, "--repo", tmp, "--contract",
+                                         str(manifest), "--out", str(Path(tmp, "out-" + cmd))],
+                                        capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
+                    for cmd in ("serve", "run")}
+            self.assertEqual(runs["run"].returncode, runs["serve"].returncode)
+            self.assertEqual(runs["run"].stderr, runs["serve"].stderr)
+            self.assertIn("agent-guard stopped: policy or rule pack errors: ", runs["run"].stderr)
+            self.assertFalse(started.exists(), "the client started")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
