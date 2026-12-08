@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+- **One command runs every check CI runs: `scripts/check.sh`.** CI's new Check job runs the same script on Python 3.13, for draft pull requests too, while the full Python 3.10 to 3.14 matrix still waits until a pull request is ready for review. It lints with ruff, shellcheck, actionlint and zizmor at hash-pinned versions, scans the pull request with agent-guard itself (`agent-guard scan` against its base, with `gate-config` left to the code owner's review), runs `git diff --check` and runs the test suite. `CONTRIBUTING.md` says how to run it locally.
+- **The tests check the repository's shape.** `tests/test_architecture.py` fails when agentguard or the installer imports anything outside the standard library, when the package gains an import cycle, when the README, the website, `SECURITY.md` or `CITATION.cff` names another version or another rule count, when `docs/DEPLOY.md` and the policy settings disagree, or when a workflow breaks one of the rules `CONTRIBUTING.md` sets for workflows.
+- **Unclosed files show up in every process the tests start.** `tests/run.sh` exports `PYTHONWARNINGS=error::ResourceWarning`, so a child process reports a file left open on its stderr, not only the suite's own process does. That found files left open by `replay`, the installer's log and `prove`'s Codex app server. All three are closed now, and tests check them.
+
 ### Fixed
 - **`scan`, `files` and `replay` stop when the policy or a rule pack has errors.** They ran with whatever loaded and said nothing about the rest: a rule pack that couldn't be read lost all its rules, and an invalid setting fell back to its default, so a scan could pass on a partial check. Each error is now printed on stderr and the command exits 2, as `agent-guard verdicts` does when it can't use the policy. A guarded build's contract refuses to load in the same case, so `serve`, `run` and `verify` stop and print the errors.
 - **The installer records the version it installed.** Each install in `/var/lib/agent-guard/state.json` had an empty `version`: the installer took the first quoted string in `agentguard/__init__.py`, which is the docstring's opening quotes. It now reads `VERSION`, and stops before it changes anything if the file doesn't set one.
