@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- **`scan`, `files` and `replay` stop when the policy or a rule pack has errors.** They ran with whatever loaded and said nothing about the rest: a rule pack that couldn't be read lost all its rules, and an invalid setting fell back to its default, so a scan could pass on a partial check. Each error is now printed on stderr and the command exits 2, as `agent-guard verdicts` does when it can't use the policy. A guarded build's contract refuses to load in the same case, so `serve`, `run` and `verify` stop and print the errors.
+
 ## [0.3.3] - 2026-12-08
 
 ### Added

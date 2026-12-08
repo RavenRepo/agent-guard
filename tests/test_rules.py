@@ -211,6 +211,23 @@ class Engine(unittest.TestCase):
             # The tool-call pass found the call, and the turn-end pass read on to the final reply.
             self.assertEqual((out["tool_calls_total"], out["rule_hits_by_rule"], out["turn_ends"]), (1, {"masked-exit": 1}, 1))
 
+    def test_scan_files_and_replay_stop_on_a_policy_or_rule_pack_error(self):
+        # Run without the broken pack's rules, or with a setting replaced by its default, a check would pass a partial
+        # result off as a clean one.
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = os.path.join(tmp, "broken-pack.json")
+            Path(pack).write_text("not json")
+            for policy, error in (({"rule_packs": [pack]}, "broken-pack.json: "), ({"mode": "loose", "rule_packs": []}, "mode 'loose'")):
+                cfg = os.path.join(tmp, "policy.json")
+                Path(cfg).write_text(json.dumps(policy))
+                for args in (("scan", "HEAD", "--repo", ROOT), ("files", os.path.join(ROOT, "agentguard")),
+                             ("replay", "--projects", tmp, "--since", "2026-01-01")):
+                    with self.subTest(error=error, command=args[0]):
+                        p = cli(*args, cfg=cfg)
+                        self.assertEqual((p.returncode, p.stdout), (2, ""), p.stderr)
+                        self.assertIn(f"agent-guard {args[0]}: not checked: ", p.stderr)
+                        self.assertIn(error, p.stderr)
+
     def test_calibration_on_this_repository_is_clean(self):
         # The product's own code must pass its own rules.
         p = cli("files", os.path.join(ROOT, "agentguard"), os.path.join(ROOT, "examples"), os.path.join(ROOT, "install"))

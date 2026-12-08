@@ -94,13 +94,25 @@ def emit(findings) -> int:
     return 1 if any(f.mode == "block" for f in findings) else 0
 
 
+def load_rules(cmd: str, cfg: dict) -> list[R.Rule] | None:
+    """The rules, or None once the errors are printed. A policy or rule pack with errors loads with settings or rules
+    missing, and a check run without them would pass a partial result off as a clean one, so the command stops (exit 2)
+    instead, as `verdicts` does when it can't use the policy."""
+    rules, errors = R.load(cfg)
+    for e in cfg["_errors"] + errors:
+        print(f"agent-guard {cmd}: not checked: {e}", file=sys.stderr)
+    return None if cfg["_errors"] or errors else rules
+
+
 def cmd_scan(args) -> int:
     from .hook import allowed
     from .scan import scan_diff
     cfg = C.load()
     if args.role:
         cfg["_role_override"] = args.role
-    rules, _ = R.load(cfg)
+    rules = load_rules("scan", cfg)
+    if rules is None:
+        return 2
     try:
         findings = scan_diff(args.base, cfg, rules, args.repo)
     except OSError as e:  # git didn't start, so there is no git output to explain
@@ -157,7 +169,9 @@ def cmd_verdicts(args) -> int:
 def cmd_files(args) -> int:
     from .scan import scan_files
     cfg = C.load()
-    rules, _ = R.load(cfg)
+    rules = load_rules("files", cfg)
+    if rules is None:
+        return 2
     return emit(scan_files(args.paths, rules))
 
 
@@ -171,7 +185,9 @@ def cmd_replay(args) -> int:
     configure(cfg)
     if args.role:
         cfg["_role_override"] = args.role
-    rules, _ = R.load(cfg)
+    rules = load_rules("replay", cfg)
+    if rules is None:
+        return 2
     if args.rule:
         unknown = sorted(set(args.rule) - set(R.BUILTIN) - {r.id for r in rules})
         if unknown:

@@ -56,7 +56,7 @@ The policy is one JSON file. The hooks use the first of these that applies:
 3. the file named by `AGENT_GUARD_CONFIG`, honoured only when there is no system policy (for development);
 4. `~/.config/agent-guard/config.json`.
 
-Other commands, such as `scan` and `verdicts`, start at step 2. An invalid setting falls back to the strict default, and the hook logs a `config-error` line.
+Other commands, such as `scan` and `verdicts`, start at step 2. An invalid setting falls back to the strict default, and the hook logs a `config-error` line. `scan`, `files` and `replay` don't check with a policy or rule pack that has errors: they print the errors and exit 2.
 
 | Key | Default | Meaning |
 |---|---|---|

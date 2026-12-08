@@ -142,5 +142,21 @@ class BrokerTests(unittest.TestCase):
             Contract(self.repo, self.policy, NODE, CFG)
 
 
+class ContractPolicy(unittest.TestCase):
+    """What a contract checks before it needs a sandbox: these run everywhere."""
+
+    def test_a_policy_or_rule_pack_error_stops_the_contract(self):
+        # Screened without the broken pack's rules, a submission they refuse would be accepted.
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp, "contract.json")
+            manifest.write_text(json.dumps(dict.fromkeys(Contract.FIELDS, "")))
+            pack = Path(tmp, "broken-pack.json")
+            pack.write_text("not json")
+            for cfg, error in (({"rule_packs": [str(pack)]}, "broken-pack.json: "),
+                               ({"rule_packs": [], "_errors": ["mode 'loose' is not enforce or warn; using enforce"]}, "mode 'loose'")):
+                with self.subTest(error=error), self.assertRaisesRegex(Denied, "policy or rule pack errors: .*" + error):
+                    Contract(tmp, manifest, None, cfg)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
