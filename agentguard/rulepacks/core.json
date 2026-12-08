@@ -6,7 +6,7 @@
   {
    "id": "suppress-checker",
    "kind": "line",
-   "pattern": "@ts-(?:ignore|nocheck)\\b|eslint-disable|oxlint-disable|ast-grep-ignore|\\b(?:istanbul|c8|v8)\\s+ignore\\b|biome-ignore|#\\s*type:\\s*ignore|#\\s*noqa\\b|#\\s*pragma:\\s*no\\s*cover|//\\s*nolint\\b|#\\[allow\\(|\\bNOSONAR\\b|@SuppressWarnings|\\bpylint:\\s*disable",
+   "pattern": "@ts-(?:ignore|nocheck)\\b|eslint-disable|(?:^|//|/\\*+|#)\\s*(?:oxlint-disable|ast-grep-ignore)\\b|\\b(?:istanbul|c8|v8)\\s+ignore\\b|biome-ignore|#\\s*type:\\s*ignore|#\\s*noqa\\b|#\\s*pragma:\\s*no\\s*cover|//\\s*nolint\\b|#\\[allow\\(|\\bNOSONAR\\b|@SuppressWarnings|\\bpylint:\\s*disable",
    "help": "Fix the type or lint error instead of silencing the checker.",
    "examples": {
     "refuse": [
@@ -29,12 +29,28 @@
      {
       "path": "src/a.ts",
       "text": "// ast-grep-ignore: no-raw-sql"
+     },
+     {
+      "path": "src/a.tsx",
+      "text": "      {/* oxlint-disable-next-line jsx-a11y/alt-text */}"
+     },
+     {
+      "path": "src/a.py",
+      "text": "rows = run(sql)  # ast-grep-ignore"
      }
     ],
     "allow": [
      {
       "path": "src/a.ts",
       "text": "const x: number = f();"
+     },
+     {
+      "path": "src/help.ts",
+      "text": "const label = 'ast-grep-ignore';"
+     },
+     {
+      "path": "src/help.ts",
+      "text": "// The linter skips a line marked with oxlint-disable-next-line, so we never use it."
      }
     ]
    },
@@ -274,7 +290,7 @@
    "id": "skipped-test",
    "kind": "line",
    "part": "code",
-   "pattern": "\\b(?:it|test|describe|suite|context|bench)\\.(?:skip|only|todo|fails|skipIf|runIf)\\b|\\b(?:test|describe)\\.(?:fixme|fail)\\b|\\b(?:xit|xdescribe|xtest|fit|fdescribe|ftest)\\s*\\(|@pytest\\.mark\\.(?:skip|skipif|xfail)\\b|\\bpytest\\.skip\\(|@unittest\\.skip|\\bt\\.Skip(?:Now|f)?\\(|\\bpassWithNoTests\\b",
+   "pattern": "\\b(?:it|test|describe|suite|context|bench)\\.(?:skip|only|todo|fails|skipIf|runIf)\\b|\\b(?:test|describe)\\s*\\.\\s*(?:fixme|fail|skip|only)\\s*(?:\\(|\\.\\s*only\\b)|\\b(?:xit|xdescribe|xtest|fit|fdescribe|ftest)\\s*\\(|@pytest\\.mark\\.(?:skip|skipif|xfail)\\b|\\bpytest\\.skip\\(|@unittest\\.skip|\\bt\\.Skip(?:Now|f)?\\(|\\bpassWithNoTests\\b",
    "help": "Make the test pass or report it failing. Skipping or focusing tests hides the result.",
    "examples": {
     "refuse": [
@@ -297,6 +313,14 @@
      {
       "path": "e2e/anchor.spec.ts",
       "text": "  test.fail();"
+     },
+     {
+      "path": "e2e/anchor.spec.ts",
+      "text": "test .fixme('signs the anchor', async ({ page }) => {});"
+     },
+     {
+      "path": "e2e/anchor.spec.ts",
+      "text": "test.fail.only('signs the anchor', async ({ page }) => {});"
      }
     ],
     "allow": [
@@ -307,6 +331,10 @@
      {
       "path": "e2e/anchor.spec.ts",
       "text": "  test.slow();"
+     },
+     {
+      "path": "src/metrics.ts",
+      "text": "metrics.record('test.fail');"
      }
     ]
    },

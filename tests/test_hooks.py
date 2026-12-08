@@ -92,6 +92,8 @@ class ContentRules(Base):
         self.refused(write("src/a.ts", "export const CATALOG_TABLES: readonly string[] = [];\n"), "vacuous-gate-list")
         self.warned("src/a.module.ts", "export const store = { provide: STORE, useClass: InMemoryAnchorStore };\n", "stand-in-wired")
         self.passed(write("src/a.ts", "// Refuse an unbound tenant: RLS would hide every row.\nexport const x: number = 1;\n"))
+        self.refused(write("e2e/b.spec.ts", "test .fixme('signs the anchor', async ({ page }) => {});\n"), "skipped-test")
+        self.passed(write("src/metrics.ts", "metrics.record('test.fail');\nexport const label = 'ast-grep-ignore';\n"))
 
     def test_edit_reports_the_file_line(self):
         path = os.path.join(REPO, "src", "lines.ts")
