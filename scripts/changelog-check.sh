@@ -4,12 +4,13 @@
 #   scripts/changelog-check.sh BASE [HEAD]    checks the changes in BASE...HEAD (HEAD defaults to HEAD)
 # The label, from the pull request event: EVENT_ACTION and EVENT_LABEL name a label just added or removed, and
 # SKIP_CHANGELOG=true says the pull request's label list holds skip-changelog. An unlabeled event's list can still hold
-# the label it removes, so an event for skip-changelog itself decides.
+# the label it removes, so an event for skip-changelog itself decides. Label names match in any case, as in Actions.
 # Exit 0: passes; 1: code changes without CHANGELOG.md; 2: the changes can't be computed.
 set -euo pipefail
 base=${1-}
 head=${2-HEAD}
-case "${EVENT_ACTION:-}:${EVENT_LABEL:-}" in
+label=${EVENT_LABEL:-}
+case "${EVENT_ACTION:-}:${label,,}" in
   labeled:skip-changelog) skip=true ;;
   unlabeled:skip-changelog) skip=false ;;
   *) skip=${SKIP_CHANGELOG:-false} ;;

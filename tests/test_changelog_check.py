@@ -60,6 +60,7 @@ class ChangelogCheck(unittest.TestCase):
         self.write({"agentguard/x.py": "x = 2\n"})
         for action, label, listed, code in (("unlabeled", "skip-changelog", "true", 1), ("labeled", "skip-changelog", "false", 0),
                                             ("labeled", "other", "true", 0), ("unlabeled", "other", "false", 1),
+                                            ("unlabeled", "Skip-Changelog", "true", 1), ("labeled", "SKIP-CHANGELOG", "false", 0),
                                             ("synchronize", "", "true", 0)):
             with self.subTest(action=action, label=label, listed=listed):
                 p = self.check(EVENT_ACTION=action, EVENT_LABEL=label, SKIP_CHANGELOG=listed)
@@ -91,6 +92,16 @@ class ChangelogCheck(unittest.TestCase):
                 p = self.check(*revs)
                 self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
                 self.assertIn("changelog-check: ", p.stderr)
+
+    def test_paths_with_spaces_tabs_newlines_and_unicode(self):
+        code, docs = "agentguard/-sp ace\ttab\n\u00e9.py", "docs/sp ace\ttab\n\u00e9.txt"
+        self.write({docs: "d\n"})
+        self.assertEqual(self.check().returncode, 0)
+        self.write({code: "x = 2\n"})
+        p = self.check()
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn(f"  {code}\n", p.stderr)
+        self.assertNotIn(docs, p.stderr)
 
     def test_code_moved_into_docs_still_counts_as_a_code_change(self):
         self.git("mv", "agentguard/x.py", "docs/x.py")
