@@ -5,7 +5,9 @@ import ast
 import itertools
 import json
 from pathlib import Path
+import os
 import re
+import subprocess
 import sys
 import unittest
 
@@ -195,6 +197,21 @@ jobs:
                     self.assertIn(old, self.GOOD)
                     problems = workflow_problems("bad.yml", self.GOOD.replace(old, new, 1))
                     self.assertTrue(any(expected in p for p in problems), problems)
+
+
+class HookStartup(unittest.TestCase):
+    def test_the_hook_loads_only_its_own_modules(self):
+        # Every tool call runs the hook, so the rest of the command line (prove's HTTP server, the guarded-build MCP
+        # server) must not load with it.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
+        env["AGENT_GUARD_CONFIG"] = "/nonexistent/agent-guard.json"
+        p = subprocess.run([sys.executable, "-X", "importtime", str(ROOT / "bin" / "agent-guard"), "hook", "pre"],
+                           input='{"tool_name": "Read", "tool_input": {}}', capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+        loaded = {line.rsplit("|", 1)[-1].strip() for line in p.stderr.splitlines() if line.startswith("import time:")}
+        self.assertIn("agentguard.hook", loaded)
+        for module in ("agentguard.cli", "agentguard.prove", "agentguard.mcp", "agentguard.broker", "http.server"):
+            self.assertNotIn(module, loaded)
 
 
 if __name__ == "__main__":

@@ -43,7 +43,7 @@ Security = "https://github.com/RavenRepo/agent-guard/security/policy"
 Funding = "https://github.com/sponsors/RavenRepo"
 
 [project.scripts]
-agent-guard = "agentguard.cli:main"
+agent-guard = "agentguard.entry:main"
 
 [tool.setuptools]
 packages = ["agentguard"]
