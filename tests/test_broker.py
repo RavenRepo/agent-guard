@@ -153,6 +153,8 @@ class ContractPolicy(unittest.TestCase):
             pack = Path(tmp, "broken-pack.json")
             pack.write_text("not json")
             Path(tmp, "null-rule.json").write_text('{"rules": [null]}')
+            Path(tmp, "overflow.json").write_text(json.dumps({"rules": [{"id": "overflow", "kind": "line", "pattern": "x{4294967296}",
+                                                  "help": "h", "examples": {"refuse": ["x"], "allow": ["y"]}}]}))
             Path(tmp, "null-flags.json").write_text(json.dumps({"rules": [{"id": "null-flags", "kind": "line", "pattern": "zzz",
                                                     "help": "h", "flags": None, "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}]}))
             for cfg, error in (({"rule_packs": [str(pack)]}, "broken-pack.json: "),
@@ -160,6 +162,8 @@ class ContractPolicy(unittest.TestCase):
                                ({"rule_packs": [str(Path(tmp, "null-rule.json"))]}, "null-rule.json: "),
                                ({"rule_packs": [str(Path(tmp, "null-flags.json"))]}, "null-flags.json: "),
                                ({"rule_packs": [tmp + "/nul\0pack.json"]}, "a path can't hold a NUL character"),
+                               ({"rule_packs": [str(Path(tmp, "overflow.json"))]}, "overflow.json: "),
+                               ({"rule_packs": [tmp + "/bad\ud800.json"]}, "UnicodeEncodeError"),
                                ({"rule_packs": [], "_errors": ["mode 'loose' is not enforce or warn; using enforce"]}, "mode 'loose'")):
                 with self.subTest(error=error), self.assertRaisesRegex(Denied, "policy or rule pack errors: .*" + error):
                     Contract(tmp, manifest, None, cfg)

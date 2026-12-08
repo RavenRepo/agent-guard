@@ -158,14 +158,16 @@ def pack_files(cfg: dict) -> tuple[list[str], list[str]]:
         if "\0" in p:  # the probes below would raise
             errors.append(f"{p!r}: a path can't hold a NUL character")
             continue
-        if os.path.isfile(p):
-            out.append(p)
-            continue
         try:
+            if os.path.isfile(p):
+                out.append(p)
+                continue
             out += sorted(os.path.join(p, n) for n in os.listdir(p) if n.endswith(".json") and not n.startswith("."))
         except OSError as e:
             if p not in C.DEFAULTS["rule_packs"] or os.path.lexists(p):
                 errors.append(f"{p}: {e.strerror or e}")
+        except Exception as e:  # anything else, such as a name the file system can't encode, costs only this entry
+            errors.append(f"{p!r}: {type(e).__name__}: {e}")
     return out, errors
 
 
@@ -178,19 +180,31 @@ def load_packs(files: tuple[str, ...]) -> tuple[list[Rule], list[tuple[str, str]
     if files not in _CACHE:
         rules: list[Rule] = []
         errors: list[tuple[str, str]] = []
-        seen = set(BUILTIN)
+        seen = dict.fromkeys(BUILTIN, "the built-in rules")
         for path in [CORE_PACK, *files]:
-            raws, errs = read_pack(path)
-            errors += [(path, e) for e in errs]
-            for raw in raws:
-                e = validate(raw)
-                if not e and raw["id"] in seen:
-                    e.append(f"{raw['id']}: duplicate id (packs can add rules, not replace them)")
-                if e:
-                    errors += [(path, f"{os.path.basename(path)}: {x}") for x in e]
-                    continue
-                seen.add(raw["id"])
-                rules.append(build(raw, path))
+            name = os.path.basename(path)
+            built: list[Rule] = []
+            ids: dict[str, str] = {}
+            try:
+                raws, errs = read_pack(path)
+                pack_errors = [(path, e) for e in errs]
+                for raw in raws:
+                    e = validate(raw)
+                    where = None if e else seen.get(raw["id"]) or ids.get(raw["id"])
+                    if where:
+                        e.append(f"{raw['id']}: duplicate id, already in {where} (ids are unique across the built-in "
+                                 "rules and all packs)")
+                    if e:
+                        pack_errors += [(path, f"{name}: {x}") for x in e]
+                        continue
+                    ids[raw["id"]] = path
+                    built.append(build(raw, path))
+            except Exception as e:  # anything else, even a failure no check foresaw, costs only this pack
+                errors.append((path, f"{name}: {type(e).__name__}: {e}"))
+                continue
+            rules += built
+            errors += pack_errors
+            seen.update(ids)
         _CACHE[files] = (rules, errors)
     return _CACHE[files]
 

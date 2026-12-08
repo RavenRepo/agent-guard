@@ -110,6 +110,22 @@ class Engine(unittest.TestCase):
             p = cli("rules", "check", str(installed), cfg=str(cfg))
             self.assertEqual(p.returncode, 1, p.stdout)
 
+    def test_rules_check_applies_a_staged_repair_before_it_counts_duplicates(self):
+        rule = lambda rid: {"id": rid, "kind": "line", "pattern": "zzz", "help": "h", "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second, staged = Path(tmp, "installed", "first.json"), Path(tmp, "installed", "second.json"), Path(tmp, "staged", "first.json")
+            for pack, rid in ((first, "shared-rule"), (second, "shared-rule"), (staged, "other-rule")):
+                pack.parent.mkdir(exist_ok=True)
+                pack.write_text(json.dumps({"rules": [rule(rid)]}))
+            cfg = Path(tmp, "agent-guard.json")
+            cfg.write_text(json.dumps({"rule_packs": [str(first), str(second)]}))
+            p = cli("rules", "check", cfg=str(cfg))
+            self.assertEqual(p.returncode, 1, p.stdout)
+            self.assertIn("second.json: shared-rule: duplicate id", p.stdout)
+            # Installed over first.json, the copy leaves second.json's rule the only one with that id.
+            p = cli("rules", "check", str(staged), cfg=str(cfg))
+            self.assertEqual(p.returncode, 0, p.stdout)
+
     def test_rules_and_selftest_report_policy_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = os.path.join(tmp, "policy.json")
@@ -320,12 +336,16 @@ class Engine(unittest.TestCase):
             missing = os.path.join(tmp, "missing-pack.json")
             no_object = os.path.join(tmp, "null-rule.json")
             Path(no_object).write_text('{"rules": [null]}')
+            overflow = os.path.join(tmp, "overflow.json")  # a repeat count re can't hold: OverflowError, not re.error
+            Path(overflow).write_text(json.dumps({"rules": [{"id": "overflow", "kind": "line", "pattern": "x{4294967296}", "help": "h",
+                                                             "examples": {"refuse": ["x"], "allow": ["y"]}}]}))
             null_flags = os.path.join(tmp, "null-flags.json")
             Path(null_flags).write_text(json.dumps({"rules": [{"id": "null-flags", "kind": "line", "pattern": "zzz", "help": "h",
                                                                "flags": None, "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}]}))
             for policy, error in (({"rule_packs": [pack]}, "broken-pack.json: "), ({"rule_packs": [missing]}, "missing-pack.json: "),
                                   ({"rule_packs": [no_object]}, "null-rule.json: "), ({"rule_packs": [null_flags]}, "null-flags.json: "),
                                   ({"rule_packs": [tmp + "/nul\0pack.json"]}, "a path can't hold a NUL character"),
+                                  ({"rule_packs": [overflow]}, "overflow.json: "), ({"rule_packs": [tmp + "/bad\ud800.json"]}, "UnicodeEncodeError"),
                                   ({"mode": "loose", "rule_packs": []}, "mode 'loose'")):
                 cfg = os.path.join(tmp, "policy.json")
                 Path(cfg).write_text(json.dumps(policy))

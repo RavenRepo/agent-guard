@@ -620,22 +620,47 @@ class ModesAndPacks(Base):
         missing = os.path.join(TMP, "missing-pack.json")
         rule = {"id": "no-sample-marker", "kind": "line", "pattern": "sample_marker", "help": "h",
                 "examples": {"refuse": ["sample_marker"], "allow": ["other_marker"]}}
-        packs = {name: os.path.join(TMP, name) for name in ("null-rule.json", "null-flags.json", "good.json")}
+        packs = {name: os.path.join(TMP, name) for name in ("null-rule.json", "null-flags.json", "overflow.json", "good.json")}
         for name, rules in (("null-rule.json", [None]), ("null-flags.json", [dict(rule, id="null-flags", flags=None)]),
-                            ("good.json", [rule])):
+                            ("overflow.json", [dict(rule, id="overflow", pattern="x{4294967296}")]), ("good.json", [rule])):
             with open(packs[name], "w") as fh:
                 json.dump({"rules": rules}, fh)
         nul = os.path.join(TMP, "nul\0pack.json")
-        env = config(log=log, rule_packs=[missing, nul, *packs.values()])
+        env = config(log=log, rule_packs=[missing, nul, os.path.join(TMP, "bad\ud800.json"), *packs.values()])
         self.refused(write("src/a.ts", "export const x = y as any;\n", env), "type-escape")
         self.refused(write("src/a.ts", "export const sample_marker = 1;\n", env), "no-sample-marker")
         with open(log) as fh:
             errors = next(r["errors"] for r in map(json.loads, fh) if r["kind"] == "config-error")
-        self.assertEqual(len(errors), 4, errors)
+        self.assertEqual(len(errors), 6, errors)
         self.assertTrue(errors[0].startswith(f"{missing}: "), errors)
         self.assertIn("a path can't hold a NUL character", errors[1])
-        self.assertTrue(errors[2].startswith("null-rule.json: "), errors)
-        self.assertTrue(errors[3].startswith("null-flags.json: "), errors)
+        self.assertIn("UnicodeEncodeError", errors[2])
+        for error, pack in zip(errors[3:], ("null-rule.json", "null-flags.json", "overflow.json"), strict=True):
+            self.assertTrue(error.startswith(f"{pack}: "), errors)
+
+    def test_any_failure_building_one_pack_costs_only_that_pack(self):
+        # Whatever goes wrong with one pack, even an error no check foresaw, becomes that pack's error.
+        log = os.path.join(TMP, "injected.jsonl")
+        rule = {"id": "no-sample-marker", "kind": "line", "pattern": "sample_marker", "help": "h",
+                "examples": {"refuse": ["sample_marker"], "allow": ["other_marker"]}}
+        good, boom = os.path.join(TMP, "sibling.json"), os.path.join(TMP, "boom.json")
+        for pack, rid in ((good, "no-sample-marker"), (boom, "boom")):
+            with open(pack, "w") as fh:
+                json.dump({"rules": [dict(rule, id=rid)]}, fh)
+        inject = ("import sys; sys.path.insert(0, sys.argv.pop(1)); from agentguard import rules as R; build = R.build\n"
+                  "def failing(raw, path):\n    if raw['id'] == 'boom': raise RuntimeError('injected')\n    return build(raw, path)\n"
+                  "R.build = failing; from agentguard.entry import main; sys.exit(main(sys.argv[1:]))")
+        e = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
+        e.update(config(log=log, rule_packs=[boom, good]))
+        event = {"tool_name": "Write", "cwd": REPO, "tool_input": {"file_path": os.path.join(REPO, "src/a.ts"), "content": "const sample_marker = 1;\n"}}
+        p = subprocess.run([sys.executable, "-c", inject, ROOT, "hook", "pre"], input=json.dumps(event), capture_output=True, text=True, env=e)
+        self.refused((p.returncode, p.stderr), "no-sample-marker")
+        with open(log) as fh:
+            errors = next(r["errors"] for r in map(json.loads, fh) if r["kind"] == "config-error")
+        self.assertEqual(errors, ["boom.json: RuntimeError: injected"])
+        p = subprocess.run([sys.executable, "-c", inject, ROOT, "scan", "HEAD", "--repo", REPO], capture_output=True, text=True, env=e)
+        self.assertEqual((p.returncode, p.stdout), (2, ""), p.stderr)
+        self.assertIn("agent-guard scan: not checked: boom.json: RuntimeError: injected", p.stderr)
 
     def test_a_rejected_allow_entry_is_logged_without_its_free_text(self):
         log = os.path.join(TMP, "config-error.jsonl")

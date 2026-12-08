@@ -33,57 +33,40 @@ def cmd_rules(args) -> int:
             print(f"{r.id:24} {r.kind:8}  {r.mode:5}  {r.help}  [{os.path.basename(r.pack)}]")
     elif args.action == "check":
         packs = list({os.path.realpath(p): p for p in args.packs or [R.CORE_PACK]}.values())  # each file once
-        # Ids are unique across the built-in rules, the packs already loaded and the packs being checked. A checked pack
-        # stands in for the loaded pack at its real path, or else for the one loaded pack with its file name, such as a
-        # staged copy of an installed pack; with several of that name, which one it replaces can't be guessed. A configured
-        # pack counts even when the loader skipped all its rules. The core pack is matched only by its real path: a pack
-        # can't replace core rules, whatever its name.
+        # A checked pack takes the place of the loaded pack at its real path, or else of the one loaded pack with its
+        # file name, such as a staged copy of an installed pack; with several of that name, which one it replaces can't
+        # be guessed. A pack that replaces none is added. Ids, duplicates and errors are then those of the resulting set,
+        # as the loader will see it once the checked packs are installed, and the policy's errors count too, as scan
+        # would refuse them. A configured pack counts even when the loader skipped all its rules. The core pack is
+        # matched only by its real path: a pack can't replace core rules, whatever its name.
         core = os.path.realpath(R.CORE_PACK)
         files, missing = R.pack_files(cfg)
         loaded = {core, *map(os.path.realpath, files)}
-        replaced, ambiguous = set(), {}
+        stand_in, added, failed = {}, [], 0
         for path in packs:
             named = sorted(p for p in loaded - {core} if os.path.basename(p) == os.path.basename(path))
             if os.path.realpath(path) in loaded:
-                replaced.add(os.path.realpath(path))
+                stand_in[os.path.realpath(path)] = path
             elif len(named) == 1:
-                replaced.add(named[0])
+                stand_in[named[0]] = path
             elif named:
-                ambiguous[path] = named
-        seen = dict.fromkeys(R.BUILTIN, "the built-in rules")
-        seen.update((r.id, r.pack) for r in rules if os.path.realpath(r.pack) not in replaced)
-        # The configured setup's errors count, as scan would refuse it, except those of the packs being checked: each is
-        # judged on its own content below, so a repair can replace a broken pack.
-        setup = cfg["_errors"] + missing + [e for path, e in R.load_packs(tuple(files))[1]
-                                            if os.path.realpath(path) not in replaced]
-        for e in setup:
+                print("ERROR", f"{path}: {len(named)} loaded packs are named {os.path.basename(path)} "
+                      f"({', '.join(named)}); pass the installed path of the pack it replaces")
+                failed += 1
+            else:
+                added.append(path)
+        rules, errors = R.load_packs((*(stand_in.get(os.path.realpath(f), f) for f in files), *added))
+        for e in cfg["_errors"] + missing + [e for _, e in errors]:
             print("ERROR", e)
-        failed = len(setup)
+            failed += 1
         for path in packs:
-            if path in ambiguous:
-                print("ERROR", f"{path}: {len(ambiguous[path])} loaded packs are named {os.path.basename(path)} "
-                      f"({', '.join(ambiguous[path])}); pass the installed path of the pack it replaces")
-                failed += 1
+            if path not in (*stand_in.values(), *added):
                 continue
-            raws, errs = R.read_pack(path)
-            for e in errs:
-                print("ERROR", e)
-                failed += 1
-            built = []
-            for raw in raws:
-                e = R.validate(raw)
-                if not e and raw["id"] in seen:
-                    e.append(f"{raw['id']}: duplicate id, already in {seen[raw['id']]} (ids are unique across the built-in rules and all packs)")
-                if e:
-                    print("ERROR", *e, sep="\n  ")
-                    failed += len(e)
-                    continue
-                seen[raw["id"]] = path
-                built.append(R.build(raw, path))
-            for f in R.selftest(built, cfg):
+            mine = [r for r in rules if os.path.realpath(r.pack) == os.path.realpath(path)]
+            for f in R.selftest(mine, cfg):
                 print("FAIL", f)
                 failed += 1
-            print(f"{path}: {len(built)} rule(s), {'OK' if not failed else f'{failed} problem(s)'}")
+            print(f"{path}: {len(mine)} rule(s), {'OK' if not failed else f'{failed} problem(s)'}")
         return 1 if failed else 0
     for e in cfg["_errors"]:
         print("policy error:", e, file=sys.stderr)
