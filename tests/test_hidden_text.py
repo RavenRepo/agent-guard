@@ -16,7 +16,10 @@ import itertools
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import sys
+import tempfile
 import tokenize
 import unicodedata
 import unittest
@@ -52,12 +55,13 @@ SECRETS = [(label, re.compile(pattern)) for label, pattern in (
 
 def tracked_files():
     """Tracked paths, each with whether it is a symlink. A check that can't list them must not pass, except in an
-    sdist, which has no git."""
+    sdist, which isn't a git checkout of its own (it may sit inside another one)."""
+    top = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if (top.returncode != 0 or Path(top.stdout.strip()).resolve() != ROOT) and (ROOT / "PKG-INFO").exists():
+        raise unittest.SkipTest("an sdist: no git checkout of its own to list")
     # Bytes, not text mode: universal newlines would turn a carriage return in a file name into a newline unseen.
     p = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--stage"], capture_output=True)
     if p.returncode != 0:
-        if (ROOT / "PKG-INFO").exists():
-            raise unittest.SkipTest("an sdist: no git metadata to list")
         raise AssertionError("git ls-files failed, so nothing was scanned: " + p.stderr.decode(errors="replace").strip())
     entries = [e.split(b"\t", 1) for e in p.stdout.split(b"\0") if e]
     if not entries:  # an untracked copy inside another checkout lists nothing
@@ -108,7 +112,8 @@ class HiddenText(unittest.TestCase):
         found = []
         for name, symlink in tracked_files():
             if symlink:  # never follow it; its name and stored target are both text a reviewer reads
-                found += findings(f"{name} -> {link_target(ROOT / name)}", "")
+                target = link_target(ROOT / name)
+                found += findings(f"{name} -> {target}", "") + secrets(name, target)
                 continue
             if (ROOT / name).is_symlink():  # Git holds a file here; never follow what replaced it
                 found.append(f"{name!r}: a symlink in the working tree but a regular file in Git")
@@ -162,6 +167,36 @@ class HiddenText(unittest.TestCase):
         self.assertEqual(len(findings("x", "\x1b\n" * 100_000)), MAX_REPORTED)
         self.assertEqual(findings("x", "a\nb\n\x1b"), ["'x':3: U+001B"])
 
+
+class WhereItRuns(unittest.TestCase):
+    """The scan, run from a copy of this file in a tree built for the case."""
+
+    def scan(self, root, track=False):
+        tests = Path(root, "tests")
+        tests.mkdir()
+        shutil.copy(__file__, tests)
+        if track:
+            subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+        return subprocess.run([sys.executable, "-m", "unittest", "test_hidden_text.HiddenText.test_tracked_files_hold_no_hidden_characters"],
+                              cwd=tests, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def test_a_symlink_target_shaped_like_a_credential_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            os.symlink("AKIA" + "X" * 16, os.path.join(tmp, "link"))
+            p = self.scan(tmp, track=True)
+            self.assertNotEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(re.findall(r"^[\w./-]+:\d+: looks like .+$", p.stderr, re.M), ["link:1: looks like an AWS access key id"])
+
+    def test_an_sdist_inside_another_checkout_skips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            sdist = Path(tmp, "unpacked")
+            sdist.mkdir()
+            Path(sdist, "PKG-INFO").write_text("Metadata-Version: 2.4\n")
+            p = self.scan(sdist)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("skipped=1", p.stderr)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
