@@ -1,6 +1,6 @@
 """agent-guard: stop coding agents from avoiding the work they were asked to do."""
 
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 
 
 def self_command() -> list[str]:

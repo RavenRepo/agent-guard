@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-08
+
 ### Added
 - **`stand-in-wired` flags a fake or in-memory stand-in wired into production code.** It ships in `warn` mode: it logs and refuses nothing, until replay evidence shows it can block without false positives. In JavaScript and TypeScript outside tests, it flags a `useClass`, `useValue`, `useExisting` or `useFactory` provider bound to a class named `InMemory…`, `Fake…`, `Mock…`, `Stub…` or `Dummy…` (or ending in one of those words), and `new` of a `Fake`, `Mock`, `Stub` or `Dummy` class. Test files are exempt, and so are a NestJS testing module's override (`.overrideProvider(X).useValue(…)`) and a provider on the same line as `Test.createTestingModule(`. A class whose name holds `Cache`, such as `InMemoryCache`, or an `InMemory…Buffer`, such as `InMemoryMetricsBuffer`, is a real in-process component, and so is `new InMemory…()` outside a provider. Known false positive: a testing module outside a test folder, such as `src/testing/setup.ts`, whose providers sit on their own lines below `Test.createTestingModule({`. A real dev-profile adapter, or such a testing module, gets an `allow` entry.
 - **`e2e-own-api-stub` flags an end-to-end test that stubs the app's own API.** It ships in `warn` mode, like `stand-in-wired`. A Playwright `page.route` or `context.route` call whose URL is one of the app's own API paths (`/api/`, `/v1/` or another version, `/graphql`, `/trpc/`) lets the test pass against a fake. It reads JavaScript and TypeScript files only. The URL is a string, template or regex literal, and the call may span lines. A URL whose literal host name has a dot, such as `https://js.stripe.com/v3/…`, counts as a third-party origin and stays allowed. A templated origin such as `${baseURL}/api/…`, a single-label host such as `localhost` or `wiremock`, and an IP address count as the app's own; the rule can't tell the app's own dotted preview host from a third party, and misses it. A handler stays allowed when it calls, on its own route parameter, `abort(…)`, or `continue()` or `fallback()` with no arguments, as its first statement; and when it calls `route.fetch()` with no arguments and fulfills the request with that same response unchanged (`route.fulfill({ response })`, or `{ response: r }` after `const r = await route.fetch()`). An override object on `continue`, `fallback` or `fetch` can send the request elsewhere, so it is flagged. A handler that runs any other code first, even logging, is flagged too: the rule can't follow a helper that might fulfill the request, and in `warn` the flag only adds a log line. A test that has to stub its own API, for example to reach an error state the backend can't produce on demand, gets an `allow` entry.
@@ -177,7 +179,8 @@ The first internal version. It combines two prototypes built on 2026-11-26: one 
 - **`agent-guard replay`** measures a rule against recorded sessions before enforcing it.
 - **A system install** with root-owned files, managed Claude settings, warn mode by default, a planted-fault proof and undo.
 
-[Unreleased]: https://github.com/RavenRepo/agent-guard/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/RavenRepo/agent-guard/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/RavenRepo/agent-guard/releases/tag/v0.3.3
 [0.3.2]: https://github.com/RavenRepo/agent-guard/releases/tag/v0.3.2
 [0.3.1]: https://github.com/RavenRepo/agent-guard/releases/tag/v0.3.1
 [0.3.0]: https://github.com/RavenRepo/agent-guard/releases/tag/v0.3.0

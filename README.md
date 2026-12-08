@@ -40,7 +40,7 @@ Code review catches some of it, late. agent-guard catches it **before the edit o
 
 ## What it catches
 
-There are 25 data-driven rules, plus 8 built-in rules; run `agent-guard rules` for the full list. Two of them, `e2e-own-api-stub` and `stand-in-wired`, are unreleased: v0.3.2, which the quick start installs, has 23. They ship in `warn` mode, so they log and refuse nothing.
+There are 25 data-driven rules, plus 8 built-in rules; run `agent-guard rules` for the full list. Two of them, `e2e-own-api-stub` and `stand-in-wired`, ship in `warn` mode, so they log and refuse nothing.
 
 | Family | Rules |
 |---|---|
@@ -60,7 +60,7 @@ There are 25 data-driven rules, plus 8 built-in rules; run `agent-guard rules` f
 ## Quick start
 
 ```sh
-git clone --branch v0.3.2 https://github.com/RavenRepo/agent-guard.git && cd agent-guard
+git clone --branch v0.3.3 https://github.com/RavenRepo/agent-guard.git && cd agent-guard
 tests/run.sh                                  # rule self-test plus the test suite
 bin/agent-guard rules                         # what it refuses
 echo '{"tool_name":"Bash","cwd":".","tool_input":{"command":"pnpm test || true"}}' | bin/agent-guard hook pre; echo "exit $?"
@@ -79,7 +79,7 @@ pipx install ravenrepo-agent-guard
 agent-guard selftest
 ```
 
-The `agent-guard` package on PyPI is a different project. To install from this repository instead, use a release tag: `pipx install git+https://github.com/RavenRepo/agent-guard.git@v0.3.2`.
+The `agent-guard` package on PyPI is a different project. To install from this repository instead, use a release tag: `pipx install git+https://github.com/RavenRepo/agent-guard.git@v0.3.3`.
 
 **Upgrading from 0.3.1 or earlier,** whose package was named `agent-guard`: remove it first, because both packages install the `agent-guard` command. With pipx, run `pipx uninstall agent-guard` before `pipx install ravenrepo-agent-guard`; otherwise pipx leaves the command pointing at the old version. In a shared virtual environment, run `pip uninstall agent-guard` before installing the new package; uninstalling it afterwards removes the command the two share. Then check that `agent-guard version` prints the new version.
 
@@ -123,7 +123,7 @@ Add the runner scan to your full check, so a shortcut that slipped past the hook
   with:
     fetch-depth: 0
     persist-credentials: false
-- run: pipx run --spec ravenrepo-agent-guard==0.3.2 agent-guard scan origin/main
+- run: pipx run --spec ravenrepo-agent-guard==0.3.3 agent-guard scan origin/main
 ```
 
 ## Grow the rules
