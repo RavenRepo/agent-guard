@@ -274,6 +274,8 @@ def file_change_findings(path: str, old: str, new: str, added: list[tuple[int | 
 
 def selftest(rules: list[Rule], cfg: dict | None = None) -> list[str]:
     """Every pattern rule must refuse each 'refuse' example and pass each 'allow' example."""
+    # Imported here because claims and shell import this module: a real import cycle, which ends when selftest moves
+    # out of the rule engine.
     from .claims import claim_findings
     from .shell import shell_findings
     cfg = dict(cfg or {}, roles=[], _role_override=None)

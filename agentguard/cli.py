@@ -11,9 +11,16 @@ import re
 import subprocess
 import sys
 
-from . import VERSION
+from . import VERSION, mcp
 from . import config as C
+from . import files as F
 from . import rules as R
+from .claims import claim_findings, transcript_events
+from .hook import allowed, pre_findings
+from .hook import run as run_hook
+from .prove import run as prove
+from .scan import scan_diff, scan_files
+from .shell import configure
 
 
 def cmd_rules(args) -> int:
@@ -105,8 +112,6 @@ def load_rules(cmd: str, cfg: dict) -> list[R.Rule] | None:
 
 
 def cmd_scan(args) -> int:
-    from .hook import allowed
-    from .scan import scan_diff
     cfg = C.load()
     if args.role:
         cfg["_role_override"] = args.role
@@ -167,7 +172,6 @@ def cmd_verdicts(args) -> int:
 
 
 def cmd_files(args) -> int:
-    from .scan import scan_files
     cfg = C.load()
     rules = load_rules("files", cfg)
     if rules is None:
@@ -177,10 +181,6 @@ def cmd_files(args) -> int:
 
 def cmd_replay(args) -> int:
     """Replay recorded Claude Code tool calls and turn ends through the rules (read-only), to measure a rule before enforcing it."""
-    from .claims import claim_findings, transcript_events
-    from .hook import pre_findings
-    from .shell import configure
-    from . import files as F
     cfg = C.load()
     configure(cfg)
     if args.role:
@@ -302,16 +302,13 @@ def main(argv=None) -> int:
     sub.add_parser("version")
     args = p.parse_args(argv)
     if args.cmd == "hook":
-        from .hook import run
-        return run(args.event, args.config)
+        return run_hook(args.event, args.config)
     if args.cmd == "prove":
-        from .prove import run as prove
         return prove(args.installed, args.disposable or "warn", args.client or ["claude", "codex"], args.probe_parent, args.allow_missing)
     if args.cmd == "version":
         print(VERSION)
         return 0
     if args.cmd in ("serve", "run", "verify"):
-        from . import mcp
         try:
             return {"serve": mcp.serve_main, "run": mcp.launch, "verify": mcp.verify}[args.cmd](args)
         except mcp.ERRORS as error:
