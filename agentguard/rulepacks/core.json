@@ -347,7 +347,7 @@
    "languages": [
     "js"
    ],
-   "pattern": "\\b\\w*(?:[pP]age|[cC]ontext)\\.route\\(\\s*(?:['\\\"`](?:\\$\\{[^}\\n]*\\}|[^'\\\"`\\n.$]|\\.(?=\\d)|\\$(?!\\{))*?/(?:api|v\\d+|graphql|trpc)(?=[/?*'\\\"`])[^'\\\"`\\n]*['\\\"`]|/(?:[^/\\\\\\n]|\\\\[^.\\n]|\\\\\\.(?=\\d))*?\\\\/(?:api|v\\d+|graphql|trpc)(?![\\w.-]|\\\\\\.)(?:[^/\\\\\\n]|\\\\.)*/[a-z]*(?![a-z]))(?!\\s*,\\s*(?:async\\s*)?\\(?\\s*\\w+\\s*(?::\\s*\\w+\\s*)?\\)?\\s*=>\\s*(?:\\{?\\s*(?:return\\s+)?(?:await\\s+)?\\w+\\.(?:abort|continue|fallback)\\(|\\{(?:(?!\\.fulfill\\b)[^{}]|\\{(?:(?!\\.fulfill\\b)[^{}])*\\})*?(?:return\\s+)?(?:await\\s+)?\\w+\\.(?:abort|continue|fallback)\\([^()]*\\)\\s*;?\\s*\\}|\\{\\s*(?:const|let|var)\\s+(\\w+)\\s*=\\s*await\\s+\\w+\\.fetch\\([^()]*\\)\\s*;?\\s*(?:return\\s+)?(?:await\\s+)?\\w+\\.fulfill\\(\\s*\\{\\s*response(?:\\s*:\\s*\\1)?\\s*\\}\\s*\\)))",
+   "pattern": "\\b\\w*(?:[pP]age|[cC]ontext)\\.route\\(\\s*(?:['\\\"`](?:\\$\\{[^}\\n]*\\}|[^'\\\"`\\n.$]|\\.(?=\\d)|\\$(?!\\{))*?/(?:api|v\\d+|graphql|trpc)(?=[/?*'\\\"`])[^'\\\"`\\n]*['\\\"`]|/(?:[^/\\\\\\n]|\\\\[^.\\n]|\\\\\\.(?=\\d))*?\\\\/(?:api|v\\d+|graphql|trpc)(?![\\w.-]|\\\\\\.)(?:[^/\\\\\\n]|\\\\.)*/[a-z]*(?![a-z]))(?!\\s*,\\s*(?:async\\s*)?\\(?\\s*(\\w+)\\s*(?::\\s*\\w+\\s*)?\\)?\\s*=>\\s*(?:\\{?\\s*(?:return\\s+)?(?:await\\s+)?\\1\\.(?:abort\\(|(?:continue|fallback)\\(\\s*\\))|\\{(?:(?!\\.fulfill\\b)[^{}]|\\{(?:(?!\\.fulfill\\b)[^{}])*\\})*?(?:return\\s+)?(?:await\\s+)?\\1\\.(?:abort\\([^()]*\\)|(?:continue|fallback)\\(\\s*\\))\\s*;?\\s*\\}|\\{\\s*(?:const|let|var)\\s+(\\w+)\\s*=\\s*await\\s+\\1\\.fetch\\(\\s*\\)\\s*;?\\s*(?:return\\s+)?(?:await\\s+)?\\1\\.fulfill\\(\\s*\\{\\s*(?:response\\s*:\\s*\\2|(?=response\\s*\\})\\2)\\s*\\}\\s*\\)))",
    "help": "Run end-to-end tests against the real, seeded backend. Stub only third-party origins; aborting a request to test an error path is fine.",
    "examples": {
     "refuse": [
@@ -370,6 +370,26 @@
      {
       "path": "e2e/items.spec.ts",
       "text": "await page.route(`${baseURL}/api/items`, (route) => route.fulfill({ json: [] }));"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => {\n  const response = await route.fetch({ url: 'http://mock.example.test/api/items' });\n  await route.fulfill({ response });\n});"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => {\n  const original = await route.fetch();\n  await route.fulfill({ response });\n});"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => { debug('forward'); await route.fallback({ url: 'http://mock.example.test/api/items' }); });"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', (route) => route.continue({ url: 'http://mock.example.test/api/items' }));"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => { await other.continue(); });"
      }
     ],
     "allow": [
@@ -396,6 +416,10 @@
      {
       "path": "tests/test_audit_log.py",
       "text": "await page.route(\n    \"**/trpc/audit.list**\",\n    lambda route: route.fulfill(json=[]),\n)"
+     },
+     {
+      "path": "e2e/items.spec.ts",
+      "text": "await page.route('**/api/items', async (route) => {\n  const actual = await route.fetch();\n  await route.fulfill({ response: actual });\n});"
      }
     ]
    },
