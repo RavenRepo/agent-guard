@@ -13,6 +13,8 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 BIN = os.path.join(ROOT, "bin", "agent-guard")
+with open(os.path.join(ROOT, "agentguard", "rulepacks", "core.json"), encoding="utf-8") as _fh:
+    PACK = {r["id"]: r for r in json.load(_fh)["rules"]}
 TMP = tempfile.mkdtemp(prefix="agent-guard-test-")
 atexit.register(shutil.rmtree, TMP, True)
 CFG = os.path.join(TMP, "config.json")
@@ -92,7 +94,9 @@ class ContentRules(Base):
         self.refused(write("src/a.ts", "export const CATALOG_TABLES: readonly string[] = [];\n"), "vacuous-gate-list")
         self.warned("src/a.module.ts", "export const store = { provide: STORE, useClass: InMemoryAnchorStore };\n", "stand-in-wired")
         self.passed(write("src/a.ts", "// Refuse an unbound tenant: RLS would hide every row.\nexport const x: number = 1;\n"))
-        self.refused(write("e2e/b.spec.ts", "test .fixme('signs the anchor', async ({ page }) => {});\n"), "skipped-test")
+        # Every skip form, test .fixme( among them, from the pack: this file's own diff then holds no skip for scan to refuse.
+        for case in PACK["skipped-test"]["examples"]["refuse"]:
+            self.refused(write(case["path"], case["text"] + "\n"), "skipped-test")
         self.passed(write("src/metrics.ts", "metrics.record('test.fail');\nexport const label = 'ast-grep-ignore';\n"))
 
     def test_edit_reports_the_file_line(self):
