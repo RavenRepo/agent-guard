@@ -89,7 +89,7 @@ Changes under `.github/` get the closest review, because a workflow runs with th
 
 - **Keep it small:** one logical change per pull request.
 - **Write the description for a reviewer:** what changed, why, and how you verified it. The template asks for each.
-- **Add a line under "Unreleased" in `CHANGELOG.md`.**
+- **Add a line under "Unreleased" in `CHANGELOG.md`.** CI's Changelog check fails a pull request that changes code without changing `CHANGELOG.md` (deleting it doesn't count), and reviewers check the entry itself; changes only to docs, the website, tests, Markdown files or the templates need none, and a maintainer can add the `skip-changelog` label to a change no user notices.
 - **CI:** for a first-time or outside contributor, CI starts once a maintainer has looked at the change. A draft pull request runs only the Check job (`scripts/check.sh` on Python 3.13); the tests on every supported Python run once you mark it ready.
 - **Merging:** a maintainer reviews and merges, and CI must be green. `main` keeps a linear history, so we squash or rebase.
 

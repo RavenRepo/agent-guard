@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Every check this repository has: the rule self-test, the unit, broker and launcher tests, the hidden-text check and
-# the architecture check.
+# Every check this repository has: the rule self-test, the unit, broker and launcher tests, the hidden-text check, the
+# architecture check and the changelog check's own test.
 set -euo pipefail
 cd "$(dirname "$0")"
 # On a host with agent-guard installed, the system policy overrides AGENT_GUARD_CONFIG, its rule packs add rules, and the
@@ -18,4 +18,4 @@ export AGENT_GUARD_CONFIG=/nonexistent/agent-guard.json
 # An unclosed file is an error in every Python process the tests start, not only in the suite's own.
 export PYTHONWARNINGS=error::ResourceWarning
 python3 -B ../bin/agent-guard selftest
-python3 -B -m unittest -v test_rules test_policy test_hooks test_installer test_broker test_launcher test_prove test_hidden_text test_architecture
+python3 -B -m unittest -v test_rules test_policy test_hooks test_installer test_broker test_launcher test_prove test_hidden_text test_architecture test_changelog_check
