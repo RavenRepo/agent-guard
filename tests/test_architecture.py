@@ -1,6 +1,8 @@
 """The repository's shape, checked: what the code may import, and facts the docs must keep in step with the code.
 
-Everything here reads files with the standard library (ast and re), so it runs wherever the tests run."""
+Everything here reads files with the standard library (ast and re), so it runs wherever the tests run. The import checks
+see import statements, not importlib or __import__ calls, and the workflow checks read the .yml files in
+.github/workflows."""
 import ast
 import itertools
 import json
@@ -26,12 +28,17 @@ VERSION_RE = re.compile(r'(?:--branch v|\.git@v|ravenrepo-agent-guard==|^version
 COUNTS_RE = re.compile(r"(\d+) data-driven rules,? plus (\d+) built-in rules")
 
 
-def doc(name):
-    """A tracked file's text. An sdist leaves most docs out: skip there, fail anywhere else."""
+def in_checkout(name):
+    """A tracked file or folder. An sdist leaves out most docs, the workflows, the installer and the launcher: skip
+    there, fail anywhere else."""
     path = ROOT / name
     if not path.exists() and (ROOT / "PKG-INFO").exists():
         raise unittest.SkipTest(f"an sdist: it holds no {name}")
-    return path.read_text(encoding="utf-8")
+    return path
+
+
+def doc(name):
+    return in_checkout(name).read_text(encoding="utf-8")
 
 
 def module_name(path):
@@ -40,7 +47,7 @@ def module_name(path):
 
 
 def imported(path):
-    """Every module one file imports, at its top or inside a function, as absolute names."""
+    """Every module one file's import statements name, at its top or inside a function, as absolute names."""
     name = module_name(path)
     package = name if path.name == "__init__.py" else name.rpartition(".")[0]
     out = set()
@@ -112,10 +119,13 @@ def workflow_problems(name, text):
 
 class Imports(unittest.TestCase):
     def test_the_code_imports_only_the_standard_library_and_itself(self):
-        paths = [*sorted((ROOT / "agentguard").rglob("*.py")), ROOT / "install" / "installer.py"]
-        found = [f"{p.relative_to(ROOT)}: {name}" for p in paths for name in sorted(imported(p))
-                 if name.split(".")[0] not in (*sys.stdlib_module_names, "agentguard")]
-        self.assertEqual(found, [], "agent-guard takes no runtime dependencies (CONTRIBUTING.md)")
+        for part in ("agentguard", "install/installer.py"):
+            with self.subTest(part=part):
+                path = in_checkout(part)
+                paths = sorted(path.rglob("*.py")) if path.is_dir() else [path]
+                found = [f"{p.relative_to(ROOT)}: {name}" for p in paths for name in sorted(imported(p))
+                         if name.split(".")[0] not in (*sys.stdlib_module_names, "agentguard")]
+                self.assertEqual(found, [], "agent-guard takes no runtime dependencies (CONTRIBUTING.md)")
 
     def test_the_package_has_only_the_known_import_cycles(self):
         paths = sorted((ROOT / "agentguard").rglob("*.py"))
@@ -173,10 +183,7 @@ jobs:
 """.replace("SHA", SHA)
 
     def test_the_workflows_keep_the_contributing_rules(self):
-        folder = ROOT / ".github" / "workflows"
-        if not folder.exists() and (ROOT / "PKG-INFO").exists():
-            raise unittest.SkipTest("an sdist: it holds no workflows")
-        files = sorted(folder.glob("*.yml"))
+        files = sorted(in_checkout(".github/workflows").glob("*.yml"))
         self.assertTrue(files)
         self.assertEqual([p for f in files for p in workflow_problems(f.name, f.read_text(encoding="utf-8"))], [])
 
@@ -205,7 +212,7 @@ class HookStartup(unittest.TestCase):
         # server) must not load with it.
         env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
         env["AGENT_GUARD_CONFIG"] = "/nonexistent/agent-guard.json"
-        p = subprocess.run([sys.executable, "-X", "importtime", str(ROOT / "bin" / "agent-guard"), "hook", "pre"],
+        p = subprocess.run([sys.executable, "-X", "importtime", str(in_checkout("bin/agent-guard")), "hook", "pre"],
                            input='{"tool_name": "Read", "tool_input": {}}', capture_output=True, text=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr[-2000:])
         loaded = {line.rsplit("|", 1)[-1].strip() for line in p.stderr.splitlines() if line.startswith("import time:")}
@@ -214,11 +221,12 @@ class HookStartup(unittest.TestCase):
             self.assertNotIn(module, loaded)
 
     def test_the_hook_s_help_and_usage_errors_read_as_the_command_line_s(self):
+        launcher = str(in_checkout("bin/agent-guard"))
         cli = f"import sys; sys.path.insert(0, {str(ROOT)!r}); from agentguard.cli import main; sys.exit(main(sys.argv[1:]))"
         for args in (["--help"], ["pre", "-h"], [], ["bad"], ["pre", "extra"], ["--config"], ["pre", "--bogus"]):
             with self.subTest(args=args):
                 runs = [subprocess.run([sys.executable, *start, "hook", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
-                        for start in ([str(ROOT / "bin" / "agent-guard")], ["-c", cli])]
+                        for start in ([launcher], ["-c", cli])]
                 self.assertEqual(*[(r.returncode, r.stdout, r.stderr) for r in runs])
                 self.assertIn("usage: agent-guard", runs[0].stdout + runs[0].stderr)
 
