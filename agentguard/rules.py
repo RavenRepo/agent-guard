@@ -108,8 +108,8 @@ def validate(raw, label: str = "the rule") -> list[str]:
         if raw.get(key):
             try:
                 re.compile(raw[key])
-            except re.error as e:
-                errs.append(f"{rid}: {key} does not compile: {e}")
+            except re.error as e:  # its message can quote the pattern, so only the position
+                errs.append(f"{rid}: {key} does not compile" + (f" at position {e.pos}" if e.pos is not None else ""))
     ex = raw.get("examples") or {}
     cases = [ex.get("refuse"), ex.get("allow")]
     if not all(isinstance(c, list) and c for c in cases):
@@ -126,8 +126,8 @@ def validate(raw, label: str = "the rule") -> list[str]:
         errs.append(f"{rid}: part must be all, code or comment")
     try:
         _exts(raw.get("languages"))
-    except ValueError as e:
-        errs.append(f"{rid}: {e}")
+    except ValueError:
+        errs.append(f"{rid}: languages holds an unknown language or extension")
     unknown = set(raw) - set(FIELDS)
     if unknown:
         errs.append(f"{rid}: unknown fields {sorted(unknown)}")
@@ -149,8 +149,14 @@ def read_pack(path: str) -> tuple[list[dict], list[str]]:
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
-    except (OSError, ValueError) as e:
-        return [], [f"{path}: {e}"]
+    except OSError as e:
+        return [], [f"{path}: {e.strerror or type(e).__name__}"]
+    except json.JSONDecodeError as e:  # where, not what: the messages of these errors can quote the file
+        return [], [f"{path}: not JSON at line {e.lineno} column {e.colno}"]
+    except UnicodeDecodeError as e:
+        return [], [f"{path}: not UTF-8 at byte {e.start}"]
+    except ValueError as e:
+        return [], [f"{path}: {type(e).__name__}"]
     rules = data.get("rules") if isinstance(data, dict) else None
     if not isinstance(rules, list):
         return [], [f"{path}: a pack is an object with a 'rules' list"]
@@ -173,9 +179,9 @@ def pack_files(cfg: dict) -> tuple[list[str], list[str]]:
             out += sorted(os.path.join(p, n) for n in os.listdir(p) if n.endswith(".json") and not n.startswith("."))
         except OSError as e:
             if p not in C.DEFAULTS["rule_packs"] or os.path.lexists(p):
-                errors.append(f"{p}: {e.strerror or e}")
+                errors.append(f"{p}: {e.strerror or type(e).__name__}")
         except Exception as e:  # anything else, such as a name the file system can't encode, costs only this entry
-            errors.append(f"{p!r}: {type(e).__name__}: {e}")
+            errors.append(f"{p!r}: {type(e).__name__}")
     return out, errors
 
 
@@ -207,8 +213,8 @@ def load_packs(files: tuple[str, ...]) -> tuple[list[Rule], list[tuple[str, str]
                         continue
                     ids[raw["id"]] = path
                     built.append(build(raw, path))
-            except Exception as e:  # anything else, even a failure no check foresaw, costs only this pack
-                errors.append((path, f"{name}: {type(e).__name__}: {e}"))
+            except Exception as e:  # anything else, even a failure no check foresaw, costs only this pack; its message
+                errors.append((path, f"{name}: {type(e).__name__}"))  # can quote the pack, so only its class
                 continue
             rules += built
             errors += pack_errors

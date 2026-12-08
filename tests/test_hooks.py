@@ -645,7 +645,8 @@ class ModesAndPacks(Base):
         rule = {"id": "fine", "kind": "line", "pattern": "zzz", "help": "h", "examples": {"refuse": ["zzz"], "allow": ["yyy"]}}
         entries = [marker, dict(rule, id=marker), dict(rule, id="lang", languages=[marker]), dict(rule, id="kind", kind=marker),
                    dict(rule, id="mode", mode=marker), dict(rule, id="part", part=marker), dict(rule, id="files", files=marker),
-                   dict(rule, id="flags", flags=[marker]), dict(rule, id="regex", unless=marker + "(")]
+                   dict(rule, id="flags", flags=[marker]), dict(rule, id="regex", unless=marker + "("),
+                   dict(rule, id="group", pattern="(?P=synthetic_marker_ref)")]  # re's error quotes the group name
         pack = os.path.join(TMP, "content.json")
         with open(pack, "w") as fh:
             json.dump({"rules": entries}, fh)
@@ -668,10 +669,10 @@ class ModesAndPacks(Base):
                 "examples": {"refuse": ["sample_marker"], "allow": ["other_marker"]}}
         good, boom = os.path.join(TMP, "sibling.json"), os.path.join(TMP, "boom.json")
         for pack, rid in ((good, "no-sample-marker"), (boom, "boom")):
-            with open(pack, "w") as fh:
-                json.dump({"rules": [dict(rule, id=rid)]}, fh)
+            with open(pack, "w") as fh:  # the exception's message quotes the pack: it must stay out of the errors
+                json.dump({"rules": [dict(rule, id=rid, help="synthetic marker in pack text")]}, fh)
         inject = ("import sys; sys.path.insert(0, sys.argv.pop(1)); from agentguard import rules as R; build = R.build\n"
-                  "def failing(raw, path):\n    if raw['id'] == 'boom': raise RuntimeError('injected')\n    return build(raw, path)\n"
+                  "def failing(raw, path):\n    if raw['id'] == 'boom': raise RuntimeError(raw['help'])\n    return build(raw, path)\n"
                   "R.build = failing; from agentguard.entry import main; sys.exit(main(sys.argv[1:]))")
         e = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
         e.update(config(log=log, rule_packs=[boom, good]))
@@ -680,10 +681,11 @@ class ModesAndPacks(Base):
         self.refused((p.returncode, p.stderr), "no-sample-marker")
         with open(log) as fh:
             errors = next(r["errors"] for r in map(json.loads, fh) if r["kind"] == "config-error")
-        self.assertEqual(errors, ["boom.json: RuntimeError: injected"])
+        self.assertEqual(errors, ["boom.json: RuntimeError"])
         p = subprocess.run([sys.executable, "-c", inject, ROOT, "scan", "HEAD", "--repo", REPO], capture_output=True, text=True, env=e)
         self.assertEqual((p.returncode, p.stdout), (2, ""), p.stderr)
-        self.assertIn("agent-guard scan: not checked: boom.json: RuntimeError: injected", p.stderr)
+        self.assertIn("agent-guard scan: not checked: boom.json: RuntimeError\n", p.stderr)
+        self.assertNotIn("synthetic marker", p.stderr)
 
     def test_a_rejected_allow_entry_is_logged_without_its_free_text(self):
         log = os.path.join(TMP, "config-error.jsonl")
