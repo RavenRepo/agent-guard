@@ -168,6 +168,28 @@ class ContractPolicy(unittest.TestCase):
                 with self.subTest(error=error), self.assertRaisesRegex(Denied, "policy or rule pack errors: .*" + error):
                     Contract(tmp, manifest, None, cfg)
 
+    def test_run_checks_the_policy_before_it_starts_the_client(self):
+        # A pack error found by the guard server inside the client would surface only as a run without an accepted change.
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp, "contract.json")
+            manifest.write_text(json.dumps(dict.fromkeys(Contract.FIELDS, "")))
+            policy = Path(tmp, "policy.json")
+            policy.write_text(json.dumps({"rule_packs": [str(Path(tmp, "missing-pack.json"))]}))
+            client, started = Path(tmp, "bin", "claude"), Path(tmp, "client-started")
+            client.parent.mkdir()
+            client.write_text(f"#!/bin/sh\ntouch {started}\n")
+            client.chmod(0o755)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
+            env.update(AGENT_GUARD_CONFIG=str(policy), PATH=f"{client.parent}:/usr/bin:/bin")
+            runs = {cmd: subprocess.run([sys.executable, str(ROOT / "bin" / "agent-guard"), cmd, "--repo", tmp, "--contract",
+                                         str(manifest), "--out", str(Path(tmp, "out-" + cmd))],
+                                        capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
+                    for cmd in ("serve", "run")}
+            self.assertEqual(runs["run"].returncode, runs["serve"].returncode)
+            self.assertEqual(runs["run"].stderr, runs["serve"].stderr)
+            self.assertIn("agent-guard stopped: policy or rule pack errors: ", runs["run"].stderr)
+            self.assertFalse(started.exists(), "the client started")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

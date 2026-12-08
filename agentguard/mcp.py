@@ -10,7 +10,7 @@ import tempfile
 import uuid
 
 from . import self_command
-from .broker import Broker, Contract, Denied, canonical, digest, git, require, strict_json
+from .broker import Broker, Contract, Denied, canonical, digest, git, policy_rules, require, strict_json
 
 ERRORS = (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, RecursionError)
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -91,6 +91,7 @@ def launch(args):
     policy = Path(args.contract).resolve(strict=True)
     out = Path(args.out).resolve()
     require(not out.exists(), "choose a new run directory")
+    policy_rules()  # the guard server checks it too, but its error would reach no one from inside the client
     cli = shutil.which("claude")
     require(cli, "Claude Code is required for the run command")
     run_id = uuid.uuid4().hex

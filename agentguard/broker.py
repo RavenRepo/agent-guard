@@ -24,6 +24,15 @@ class Denied(ValueError):
     pass
 
 
+def policy_rules(cfg=None):
+    # A policy or rule pack with errors loads with rules missing, and the screen would pass what they refuse.
+    cfg = cfg or C.load()
+    rules, errors = R.load(cfg)
+    errors = cfg.get("_errors", []) + errors
+    require(not errors, "policy or rule pack errors: " + "; ".join(errors))
+    return rules
+
+
 def require(condition, reason):
     if not condition:
         raise Denied(reason)
@@ -117,11 +126,7 @@ class Contract:
         spec = strict_json(raw)
         require(set(spec) - {"drivers", "format"} == self.FIELDS, "invalid contract fields")
         require(spec.get("format", 2) == 2, "contract format 2 is required (argv uses {node}, {src}, {checks})")
-        cfg = cfg or C.load()
-        self.rules, errors = R.load(cfg)
-        # A policy or rule pack with errors loads with rules missing, and the screen would pass what they refuse.
-        errors = cfg.get("_errors", []) + errors
-        require(not errors, "policy or rule pack errors: " + "; ".join(errors))
+        self.rules = policy_rules(cfg)
         self.drivers = pinned_drivers(manifest, spec)
         self.task, self.base = spec["task"], spec["base"]
         require(isinstance(self.task, str) and self.task.strip(), "empty task")
