@@ -1,10 +1,11 @@
 name: Changelog
 
-# A pull request that changes code adds a CHANGELOG.md entry, or carries the skip-changelog label. A workflow of its
-# own, so adding or removing the label reruns this check and not the test matrix.
+# A pull request that changes code changes CHANGELOG.md too, or carries the skip-changelog label. A workflow of its
+# own, so adding or removing the label reruns this check and not the test matrix; "edited" reruns it when the pull
+# request's base branch changes.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled, edited]
 
 permissions: {}
 
@@ -25,8 +26,11 @@ jobs:
           fetch-depth: 0 # the check diffs the pull request against its base
           persist-credentials: false
       - name: scripts/changelog-check.sh
+        # The script stops on a blank or unknown commit. For a label event, the label added or removed decides.
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_LABEL: ${{ github.event.label.name }}
           SKIP_CHANGELOG: ${{ contains(github.event.pull_request.labels.*.name, 'skip-changelog') }}
         run: scripts/changelog-check.sh "$BASE" "$HEAD"

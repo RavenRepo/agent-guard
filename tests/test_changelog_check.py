@@ -29,9 +29,10 @@ class ChangelogCheck(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "change")
 
-    def check(self, **env):
-        return subprocess.run(["bash", str(SCRIPT), self.base], cwd=self.repo, capture_output=True, text=True,
-                              env={**os.environ, **env}, stdin=subprocess.DEVNULL)
+    def check(self, *revs, **env):
+        env = {k: v for k, v in os.environ.items() if k not in ("EVENT_ACTION", "EVENT_LABEL", "SKIP_CHANGELOG")} | env
+        return subprocess.run(["bash", str(SCRIPT), *(revs or [self.base])], cwd=self.repo, capture_output=True, text=True,
+                              env=env, stdin=subprocess.DEVNULL)
 
     def test_a_code_change_with_an_entry_passes(self):
         self.write({"agentguard/x.py": "x = 2\n", "CHANGELOG.md": "# Changelog\n- x is 2\n"})
@@ -53,6 +54,43 @@ class ChangelogCheck(unittest.TestCase):
         self.write({"agentguard/x.py": "x = 2\n"})
         self.assertEqual(self.check(SKIP_CHANGELOG="true").returncode, 0)
         self.assertEqual(self.check(SKIP_CHANGELOG="false").returncode, 1)
+
+    def test_a_label_event_for_skip_changelog_decides_over_the_label_list(self):
+        # An unlabeled event's label list can still hold the label it removes.
+        self.write({"agentguard/x.py": "x = 2\n"})
+        for action, label, listed, code in (("unlabeled", "skip-changelog", "true", 1), ("labeled", "skip-changelog", "false", 0),
+                                            ("labeled", "other", "true", 0), ("unlabeled", "other", "false", 1),
+                                            ("synchronize", "", "true", 0)):
+            with self.subTest(action=action, label=label, listed=listed):
+                p = self.check(EVENT_ACTION=action, EVENT_LABEL=label, SKIP_CHANGELOG=listed)
+                self.assertEqual(p.returncode, code, p.stdout + p.stderr)
+
+    def test_a_deleted_changelog_is_no_entry(self):
+        Path(self.repo, "CHANGELOG.md").unlink()
+        self.write({"agentguard/x.py": "x = 2\n"})
+        self.assertEqual(self.check().returncode, 1)
+
+    def test_no_change_needs_no_entry(self):
+        self.assertEqual(self.check(self.base, self.base).returncode, 0)
+
+    def test_an_entry_merged_in_from_the_base_is_not_the_branch_s(self):
+        self.write({"agentguard/x.py": "x = 2\n"})
+        self.git("checkout", "-q", "-b", "upstream", self.base)
+        self.write({"CHANGELOG.md": "# Changelog\n- upstream\n"})
+        upstream = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "-")
+        self.git("merge", "-q", "--no-edit", "upstream")
+        p = self.check(upstream)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("  agentguard/x.py\n", p.stderr)
+
+    def test_a_diff_git_cannot_compute_is_an_error(self):
+        unrelated = self.git("commit-tree", "HEAD^{tree}", "-m", "unrelated")
+        for revs in (["0" * 40], ["", "HEAD"], [self.base, ""], ["no-such-ref"], [unrelated, "HEAD"]):
+            with self.subTest(revs=revs):
+                p = self.check(*revs)
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn("changelog-check: ", p.stderr)
 
     def test_code_moved_into_docs_still_counts_as_a_code_change(self):
         self.git("mv", "agentguard/x.py", "docs/x.py")
