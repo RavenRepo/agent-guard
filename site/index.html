@@ -174,7 +174,7 @@ Do the real work instead. Don't work around this check through another tool or c
   <table>
     <thead><tr><th>Shortcut</th><th>Examples</th></tr></thead>
     <tbody>
-      <tr><td>Silencing the checker</td><td><code>@ts-ignore</code>, <code>eslint-disable</code>, <code>as any</code>, <code>--ignoreConfig</code>, <code>vitest -u</code></td></tr>
+      <tr><td>Silencing the checker</td><td><code>@ts-ignore</code>, <code>eslint-disable</code>, <code>as any</code>, <code>--ignoreConfig</code>, <code>vitest -u</code>, <code>playwright --update-snapshots</code></td></tr>
       <tr><td>Placeholders instead of code</td><td>TODO, "for now", <code>throw new Error('not implemented')</code>, <code>// ... existing code ...</code>, commented-out code</td></tr>
       <tr><td>Gaming tests</td><td><code>.skip</code>, <code>.only</code>, end-to-end tests that stub the app's own API, removed assertions, deleted tests, rewriting committed tests from the shell</td></tr>
       <tr><td>Fake implementations</td><td>checks that always return true, empty gate lists, fakes and in-memory stand-ins wired into production code, swallowed errors, code that behaves differently under test</td></tr>

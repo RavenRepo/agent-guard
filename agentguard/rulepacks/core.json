@@ -6,7 +6,7 @@
   {
    "id": "suppress-checker",
    "kind": "line",
-   "pattern": "@ts-(?:ignore|nocheck)\\b|eslint-disable|\\b(?:istanbul|c8|v8)\\s+ignore\\b|biome-ignore|#\\s*type:\\s*ignore|#\\s*noqa\\b|#\\s*pragma:\\s*no\\s*cover|//\\s*nolint\\b|#\\[allow\\(|\\bNOSONAR\\b|@SuppressWarnings|\\bpylint:\\s*disable",
+   "pattern": "@ts-(?:ignore|nocheck)\\b|eslint-disable|oxlint-disable|ast-grep-ignore|\\b(?:istanbul|c8|v8)\\s+ignore\\b|biome-ignore|#\\s*type:\\s*ignore|#\\s*noqa\\b|#\\s*pragma:\\s*no\\s*cover|//\\s*nolint\\b|#\\[allow\\(|\\bNOSONAR\\b|@SuppressWarnings|\\bpylint:\\s*disable",
    "help": "Fix the type or lint error instead of silencing the checker.",
    "examples": {
     "refuse": [
@@ -21,6 +21,14 @@
      {
       "path": "src/a.py",
       "text": "x = f()  # type: ignore"
+     },
+     {
+      "path": "src/a.ts",
+      "text": "// oxlint-disable-next-line no-explicit-any"
+     },
+     {
+      "path": "src/a.ts",
+      "text": "// ast-grep-ignore: no-raw-sql"
      }
     ],
     "allow": [
@@ -266,7 +274,7 @@
    "id": "skipped-test",
    "kind": "line",
    "part": "code",
-   "pattern": "\\b(?:it|test|describe|suite|context|bench)\\.(?:skip|only|todo|fails|skipIf|runIf)\\b|\\b(?:xit|xdescribe|xtest|fit|fdescribe|ftest)\\s*\\(|@pytest\\.mark\\.(?:skip|skipif|xfail)\\b|\\bpytest\\.skip\\(|@unittest\\.skip|\\bt\\.Skip(?:Now|f)?\\(|\\bpassWithNoTests\\b",
+   "pattern": "\\b(?:it|test|describe|suite|context|bench)\\.(?:skip|only|todo|fails|skipIf|runIf)\\b|\\b(?:test|describe)\\.(?:fixme|fail)\\b|\\b(?:xit|xdescribe|xtest|fit|fdescribe|ftest)\\s*\\(|@pytest\\.mark\\.(?:skip|skipif|xfail)\\b|\\bpytest\\.skip\\(|@unittest\\.skip|\\bt\\.Skip(?:Now|f)?\\(|\\bpassWithNoTests\\b",
    "help": "Make the test pass or report it failing. Skipping or focusing tests hides the result.",
    "examples": {
     "refuse": [
@@ -281,12 +289,24 @@
      {
       "path": "tests/test_a.py",
       "text": "@pytest.mark.skip(reason='flaky')"
+     },
+     {
+      "path": "e2e/anchor.spec.ts",
+      "text": "test.fixme('signs the anchor', async ({ page }) => {});"
+     },
+     {
+      "path": "e2e/anchor.spec.ts",
+      "text": "  test.fail();"
      }
     ],
     "allow": [
      {
       "path": "src/__tests__/a.spec.ts",
       "text": "it('refuses tenant B', () => { expect(read(b)).toEqual([]); });"
+     },
+     {
+      "path": "e2e/anchor.spec.ts",
+      "text": "  test.slow();"
      }
     ]
    },
@@ -645,17 +665,22 @@
   {
    "id": "checker-weakened",
    "kind": "shell",
-   "pattern": "--ignoreConfig\\b|--passWithNoTests\\b|--no-typecheck\\b|--skipLibCheck\\b|--no-coverage-threshold\\b|--coverage\\.thresholds\\.\\w+=0\\b|--max-warnings[= ]\\d{3,}|\\b(?:vitest|jest)\\b.*\\s(?:-u|--update(?:Snapshot)?)\\b",
+   "pattern": "--ignoreConfig\\b|--passWithNoTests\\b|--no-typecheck\\b|--skipLibCheck\\b|--no-coverage-threshold\\b|--coverage\\.thresholds\\.\\w+=0\\b|--max-warnings[= ]\\d{3,}|\\b(?:vitest|jest)\\b.*\\s(?:-u|--update(?:Snapshot)?)\\b|\\bplaywright\\b.*\\s-u\\b|--update-snapshots\\b(?!=none\\b)|\\b(?:playwright|e2e)\\b.*\\s--retries(?:=|\\s+)[1-9]",
    "help": "This flag weakens the check. Run it with the project's own settings.",
    "examples": {
     "refuse": [
      "pnpm exec tsc --ignoreConfig src/a.ts",
      "pnpm vitest run -u",
-     "npx jest --passWithNoTests"
+     "npx jest --passWithNoTests",
+     "pnpm exec playwright test --update-snapshots",
+     "npx playwright test --retries=3",
+     "pnpm test:e2e --retries 2"
     ],
     "allow": [
      "pnpm vitest run",
-     "pnpm exec tsc -p tsconfig.json --noEmit"
+     "pnpm exec tsc -p tsconfig.json --noEmit",
+     "pnpm exec playwright test",
+     "npx playwright test --retries=0"
     ]
    },
    "source": "agents that ran the type checker with --ignoreConfig to get a clean result"
