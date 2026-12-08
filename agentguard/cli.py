@@ -211,29 +211,28 @@ def cmd_replay(args) -> int:
              if os.path.getmtime(f) >= _dt.datetime.fromisoformat(since).timestamp()]
     for f in files:
         with open(f, errors="replace") as fh:
-            lines = list(fh)
-        for line in lines:
-            try:
-                o = json.loads(line)
-            except ValueError:
-                continue
-            ts = o.get("timestamp", "") if isinstance(o, dict) else None
-            if not isinstance(ts, str) or ts < since:
-                continue
-            m = o.get("message") or {}
-            if not isinstance(m, dict) or m.get("role") != "assistant" or not isinstance(m.get("content"), list):
-                continue
-            for it in m["content"]:
-                if not isinstance(it, dict) or it.get("type") != "tool_use" or it.get("name") not in ("Edit", "Write", "MultiEdit", "Bash"):
+            for line in fh:
+                try:
+                    o = json.loads(line)
+                except ValueError:
                     continue
-                calls[it["name"]] += 1
-                fs = chosen(pre_findings({"tool_name": it["name"], "tool_input": it.get("input") or {}, "cwd": o.get("cwd") or "/"}, cfg, rules))
-                refused_calls += bool(fs)
-                for rid in sorted({x.rule for x in fs}):
-                    hits[rid] += 1
-                    if len(ex[rid]) < args.examples:
-                        x = next(y for y in fs if y.rule == rid)
-                        ex[rid].append(f"{it['name']}: {os.path.basename(x.path or '')}:{x.line or ''} {redact(x.text)}")
+                ts = o.get("timestamp", "") if isinstance(o, dict) else None
+                if not isinstance(ts, str) or ts < since:
+                    continue
+                m = o.get("message") or {}
+                if not isinstance(m, dict) or m.get("role") != "assistant" or not isinstance(m.get("content"), list):
+                    continue
+                for it in m["content"]:
+                    if not isinstance(it, dict) or it.get("type") != "tool_use" or it.get("name") not in ("Edit", "Write", "MultiEdit", "Bash"):
+                        continue
+                    calls[it["name"]] += 1
+                    fs = chosen(pre_findings({"tool_name": it["name"], "tool_input": it.get("input") or {}, "cwd": o.get("cwd") or "/"}, cfg, rules))
+                    refused_calls += bool(fs)
+                    for rid in sorted({x.rule for x in fs}):
+                        hits[rid] += 1
+                        if len(ex[rid]) < args.examples:
+                            x = next(y for y in fs if y.rule == rid)
+                            ex[rid].append(f"{it['name']}: {os.path.basename(x.path or '')}:{x.line or ''} {redact(x.text)}")
         evs = transcript_events(f)
         for i, (k, d) in enumerate(evs):
             if (k == "assistant_text" and (i + 1 == len(evs) or evs[i + 1][0] == "user_text")
