@@ -108,7 +108,7 @@ def sandbox_layout():
 
 
 class Contract:
-    FIELDS = {"task", "base", "editable", "context", "cases", "base_witness", "plant"}
+    FIELDS = frozenset({"task", "base", "editable", "context", "cases", "base_witness", "plant"})
 
     def __init__(self, repo, manifest, node=None, cfg=None):
         self.repo = Path(repo).resolve(strict=True)
@@ -177,7 +177,7 @@ class Contract:
         return sources, modes
 
     def edits(self, changes):
-        require(isinstance(changes, list) and 0 < len(changes) <= 100, "supply 1–100 edits")
+        require(isinstance(changes, list) and 0 < len(changes) <= 100, "supply 1-100 edits")
         sources = dict(self.sources)
         for edit in changes:
             require(isinstance(edit, dict) and set(edit) == {"path", "before", "after"}, "invalid edit fields")

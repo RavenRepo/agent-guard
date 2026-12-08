@@ -23,7 +23,7 @@ def prove(*args, config=None):
     if config:
         env["AGENT_GUARD_CONFIG"] = config
     with tempfile.TemporaryDirectory() as parent:
-        p = subprocess.run([sys.executable, str(BIN), "prove", *args, "--probe-parent", parent] + sum((["--client", c] for c in CLIENTS), []),
+        p = subprocess.run([sys.executable, str(BIN), "prove", *args, "--probe-parent", parent, *(a for c in CLIENTS for a in ("--client", c))],
                            capture_output=True, text=True, env=env, timeout=900)
     return p.returncode, json.loads(p.stdout)
 

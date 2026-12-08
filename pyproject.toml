@@ -53,3 +53,34 @@ agentguard = ["rulepacks/*.json"]
 
 [tool.setuptools.dynamic]
 version = { attr = "agentguard.VERSION" }
+
+[tool.ruff]
+target-version = "py310"
+extend-include = ["bin/agent-guard"]  # the launcher: Python without a .py suffix
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "SIM", "PTH", "PLC0415", "TID251", "S", "RUF"]
+ignore = [
+  "E501",  # long regexes and messages stay on one line; nothing wraps them, so a limit would only churn the code
+  "E731",  # a named one-line lambda, such as a test helper, reads as well as a def
+  "PTH",   # os.path and open() are the house style; converting to pathlib churns code for no safety gain
+  "S108",  # the /tmp strings are paths the guard recognises and a sandbox mount point, never a file made by name
+  "S603",  # every subprocess gets an argument list, never a shell string
+  "S607",  # git, sudo, systemd-run and the coding clients are found on PATH on purpose
+]
+
+[tool.ruff.lint.per-file-ignores]
+"agentguard/rules.py" = ["PLC0415"]     # selftest imports claims and shell, which import rules: a real cycle
+"agentguard/claims.py" = ["SIM115"]     # transcript_events opens in a try, to catch only open()'s error, then closes with a with
+"agentguard/shell.py" = ["SIM102"]      # merging the repo-copy check's nested ifs makes its long conditions harder to read
+"install/installer.py" = ["S103"]       # the installer sets the modes its log folder and installed files need
+"bin/agent-guard" = ["E402"]            # puts the checkout on sys.path before importing the package
+"tests/*" = ["E402", "S103"]            # tests put the checkout on sys.path before importing it, and make fake executables
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"pytest".msg = "The tests run under unittest (tests/run.sh); pytest is not installed."
+"requests".msg = "agent-guard uses the standard library only."
+"yaml".msg = "agent-guard uses the standard library only."
+"typing_extensions".msg = "agent-guard uses the standard library only, on Python 3.10 and later."
+"urllib.request".msg = "agent-guard's own code makes no network calls (CONTRIBUTING.md)."
+"http.client".msg = "agent-guard's own code makes no network calls (CONTRIBUTING.md)."

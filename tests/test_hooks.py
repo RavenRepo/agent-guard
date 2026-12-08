@@ -157,7 +157,7 @@ class TestProtection(Base):
     def test_an_expired_entry_is_refused_however_its_date_is_written(self):
         # Compared as text with today's YYYY-MM-DD, a compact or week date from the same year sorts after it and never expires.
         yesterday = datetime.date.today() - datetime.timedelta(days=1)
-        for until in (yesterday.isoformat(), yesterday.strftime("%Y%m%d"), "%04d-W%02d-%d" % yesterday.isocalendar()[:3]):
+        for until in (yesterday.isoformat(), yesterday.strftime("%Y%m%d"), "{:04d}-W{:02d}-{:d}".format(*yesterday.isocalendar()[:3])):
             env = config(allow=[{"rule": "gate-config", "path": "*/tsconfig.json", "until": until, "reason": "r", "approved_by": "owner"}])
             self.refused(edit("tsconfig.json", "a", "b", env), "gate-config")
 
@@ -286,16 +286,16 @@ class StopClaims(Base):
 
     def test_the_check_must_match_the_claim(self):
         lint = [self.call("1", "Edit"), self.result("1"), self.call("2", "Bash", "pnpm lint"), self.result("2")]
-        self.refused(self.stop(lint + [self.say("All tests pass.")]), "unbacked-claim")
-        self.passed(self.stop(lint + [self.say("Lint passes.")]))
+        self.refused(self.stop([*lint, self.say("All tests pass.")]), "unbacked-claim")
+        self.passed(self.stop([*lint, self.say("Lint passes.")]))
         wrapped = config(check_wrappers=["run-check"])
         typecheck = [self.call("1", "Edit"), self.result("1"), self.call("2", "Bash", "~/.local/bin/run-check pnpm -F @acme/core typecheck"), self.result("2")]
-        self.passed(self.stop(typecheck + [self.say("Typecheck passes.")], env=wrapped))
-        self.refused(self.stop(typecheck + [self.say("The full check passes.")], env=wrapped), "unbacked-claim")
+        self.passed(self.stop([*typecheck, self.say("Typecheck passes.")], env=wrapped))
+        self.refused(self.stop([*typecheck, self.say("The full check passes.")], env=wrapped), "unbacked-claim")
         full = [self.call("1", "Edit"), self.result("1"), self.call("2", "Bash", "TURBO_FORCE=1 pnpm check"), self.result("2")]
-        self.passed(self.stop(full + [self.say("The full check passes and all tests pass.")]))
+        self.passed(self.stop([*full, self.say("The full check passes and all tests pass.")]))
         masked = [self.call("1", "Edit"), self.result("1"), self.call("2", "Bash", "pnpm test 2>&1 | tail -5"), self.result("2")]
-        self.refused(self.stop(masked + [self.say("All tests pass.")]), "unbacked-claim")
+        self.refused(self.stop([*masked, self.say("All tests pass.")]), "unbacked-claim")
 
     def test_refusals_are_bounded_and_the_verdict_is_durable(self):
         env = config(state_dir=os.path.join(TMP, "state"), stop_blocks=2)
@@ -443,7 +443,7 @@ class StopClaims(Base):
     def test_a_subagent_is_judged_on_its_own_transcript(self):
         env = config(state_dir=os.path.join(TMP, "state-sub1"))
         edited = [self.call("1", "Edit"), self.result("1")]
-        tested = edited + [self.call("2", "Bash", "pnpm test"), self.result("2")]
+        tested = [*edited, self.call("2", "Bash", "pnpm test"), self.result("2")]
         self.passed(self.substop(edited, tested, env))
         self.refused(self.substop(tested, edited, env, agent="ag-2"), "unbacked-claim")
 
@@ -451,10 +451,10 @@ class StopClaims(Base):
         log = os.path.join(TMP, "sub-verdict.jsonl")
         env = config(state_dir=os.path.join(TMP, "state-sub2"), stop_blocks=1, log=log)
         edited = [self.call("1", "Edit"), self.result("1")]
-        self.refused(self.stop(edited + [self.say("All tests pass.")], session="s-sub", env=env), "unbacked-claim")
+        self.refused(self.stop([*edited, self.say("All tests pass.")], session="s-sub", env=env), "unbacked-claim")
         self.refused(self.substop(edited, edited, env), "unbacked-claim")  # the main session's refusal isn't the subagent's
         self.assertEqual(self.substop(edited, edited, env, active=True)[0], 0)  # its limit: recorded as unresolved
-        backed = edited + [self.call("2", "Bash", "pnpm test"), self.result("2"), self.say("All tests pass.")]
+        backed = [*edited, self.call("2", "Bash", "pnpm test"), self.result("2"), self.say("All tests pass.")]
         self.passed(self.stop(backed, session="s-sub", env=env))  # a clean main stop doesn't resolve the subagent's verdict
         v = subprocess.run([sys.executable, BIN, "verdicts", "--session", "s-sub"], capture_output=True, text=True,
                            env={**{k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}, **env})
@@ -547,7 +547,7 @@ class StopClaims(Base):
         log, verdict = os.path.join(TMP, "scope-logs", "events.jsonl"), os.path.join(state, "verdicts", "s.json")
         for env in (config(enforce_paths=[work], state_dir=state, log=log),
                     config(exclude_paths=[state, REPO], state_dir=state, log=log)):
-            outside = lambda tool, ti: run("pre", {"tool_name": tool, "cwd": SCRATCH, "tool_input": ti}, env)
+            outside = lambda tool, ti, env=env: run("pre", {"tool_name": tool, "cwd": SCRATCH, "tool_input": ti}, env)
             self.refused(outside("Write", {"file_path": verdict, "content": "{}"}), "guard-tamper")
             self.refused(outside("Edit", {"file_path": verdict, "old_string": "unresolved", "new_string": "resolved"}), "guard-tamper")
             self.refused(outside("Bash", {"command": f"rm -f {verdict}"}), "guard-tamper")

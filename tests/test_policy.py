@@ -345,7 +345,7 @@ class Packaging(unittest.TestCase):
             script = "\n".join(line[10:] for line in block[:end])
         pair = ["ravenrepo_agent_guard-1.2.3-py3-none-any.whl", "ravenrepo_agent_guard-1.2.3.tar.gz"]
         # The pair, the pair beside a file that would be uploaded unchecked, and a manifest that sums only the wheel.
-        for files, summed in ((pair, pair), (pair + ["unexpected.whl"], pair), (pair, pair[:1])):
+        for files, summed in ((pair, pair), ([*pair, "unexpected.whl"], pair), (pair, pair[:1])):
             with tempfile.TemporaryDirectory() as tmp:
                 dist = Path(tmp, "dist")
                 dist.mkdir()
