@@ -5,8 +5,8 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Fixed
-- **The installer's activation proof uses the agent user's login shell.** It always ran under `bash -l`, so for a zsh user whose `PATH` reaches `claude` and `codex` only through zsh's startup files, it reported both clients missing and rolled the install back. It now runs in the shell `/etc/passwd` names, and in `bash` when that is `nologin`, `false` or missing.
-- **The tests no longer depend on what the host has installed.** With agent-guard installed, the system policy overrides `AGENT_GUARD_CONFIG`, so `tests/run.sh` failed dozens of tests on the very hosts that use it. It now runs the suite with `/etc/agent-guard`, and the client registrations in `/etc/claude-code` and `/etc/codex`, hidden by `bwrap` when they exist.
+- **The installer's activation proof uses the agent user's login shell.** It always ran under `bash -l`, so for a zsh user whose `PATH` reaches `claude` and `codex` only through zsh's startup files, it reported both clients missing and rolled the install back. It now runs through `sudo -i`, in the agent user's own shell from the password database as a login shell (csh and tcsh included), and in a Bash login shell when that shell is `nologin`, `false`, missing or not executable.
+- **The tests no longer depend on what the host has installed.** With agent-guard installed, the system policy overrides `AGENT_GUARD_CONFIG`, so `tests/run.sh` failed dozens of tests on the very hosts that use it; system rule packs and the clients' system settings could change results too. When `/etc/agent-guard`, `/etc/claude-code` or `/etc/codex` holds anything, the suite now runs with those folders hidden by `bwrap`, and stops with a message if `bwrap` is missing.
 
 ## [0.3.2] - 2026-12-05
 
