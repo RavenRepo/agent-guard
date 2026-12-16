@@ -26,10 +26,22 @@ sys.path.insert(0, str(ROOT))
 
 from agentguard import VERSION
 from agentguard import config as C
-from agentguard import hook, hookcli, telemetry, usage
+from agentguard import cli, hook, hookcli, telemetry, usage
 
 BIN = ROOT / "bin" / "agent-guard"
 DEAD_ENDPOINT = "http://127.0.0.1:1/v1/report"  # nothing listens on port 1: a send there fails at once
+REAL_ENDPOINT = telemetry.ENDPOINT
+# Every test here runs with the report address pointed at a dead loopback port unless it names its own server, so
+# nothing a test starts in this process can reach the real report server.
+_NO_REAL_SENDS = mock.patch.object(telemetry, "ENDPOINT", DEAD_ENDPOINT)
+
+
+def setUpModule():
+    _NO_REAL_SENDS.start()
+
+
+def tearDownModule():
+    _NO_REAL_SENDS.stop()
 BUILTIN = sorted(telemetry.builtin_ids())
 # The rule ids the report server accepts: the built-in rules at the base of the 0.4.0 branch. A rule added later is
 # refused there (400) until the server learns it.
@@ -110,7 +122,7 @@ def package_copy(dest: Path, endpoint: str) -> Path:
     for part in ("agentguard", "bin"):
         shutil.copytree(ROOT / part, dest / part, ignore=shutil.ignore_patterns("__pycache__"))
     source = dest / "agentguard" / "telemetry.py"
-    text, line = source.read_text(), f'ENDPOINT = "{telemetry.ENDPOINT}"'
+    text, line = source.read_text(), f'ENDPOINT = "{REAL_ENDPOINT}"'
     if text.count(line) != 1:
         raise RuntimeError("the copy's report address could not be rewritten")
     source.write_text(text.replace(line, f'ENDPOINT = "{endpoint}"'))
@@ -160,19 +172,34 @@ class Sandbox:
         """`telemetry send` in this process, against `endpoint`: (exit code, what it printed)."""
         out = io.StringIO()
         with mock.patch.dict(os.environ, self.env(**env), clear=True), mock.patch.object(telemetry, "ENDPOINT", endpoint or DEAD_ENDPOINT), \
-                contextlib.redirect_stdout(out):
-            code = telemetry.main(types.SimpleNamespace(action="send", background=background))
+                mock.patch.object(telemetry.os, "setsid"), contextlib.redirect_stdout(out):
+            code = telemetry.main(types.SimpleNamespace(action="send", background=background, dry_run=False))
         return code, out.getvalue()
+
+    def cli(self, *args, endpoint=None, **env):
+        """`agent-guard telemetry ARGS` in this process: (exit code, stdout, stderr)."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, self.env(**env), clear=True), mock.patch.object(telemetry, "ENDPOINT", endpoint or DEAD_ENDPOINT), \
+                mock.patch.object(telemetry.os, "setsid"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["telemetry", *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def policy_says(self):
+        return json.loads(self.policy.read_text()).get("telemetry", "absent")
+
+    def snapshot(self):
+        return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted(self.folder.iterdir())} if self.folder.exists() else None
 
     def seed(self, day):
         """Hooks on a past UTC day that hit built-in and custom rules, with markers in every free-text place."""
         allow_path = str(self.repo / "src" / "MARKALLOWPATH" / "*")
-        self.write_policy(disabled_rules=["suppress-checker", "custom-no-console"],
+        self.write_policy(disabled_rules=["ts-expect-error", "custom-no-console"],
                           allow=[{"rule": "type-escape", "path": "*", "until": "2999-01-01", "reason": "MARKREASON", "approved_by": "a"},
                                  {"rule": "placeholder", "path": allow_path, "until": "2999-01-01", "reason": "MARKREASON", "approved_by": "a"},
                                  {"rule": "custom-no-console", "path": "*", "until": "2999-01-01", "reason": "r", "approved_by": "a"},
                                  {"rule": "test-lock", "path": "*", "until": "2000-01-01", "reason": "expired", "approved_by": "a"}])
-        content = ("// TODO wire it\nexport const x = y as any;\n// eslint-disable-next-line\nconsole.log(x);\n"
+        content = ("// TODO wire it\nexport const x = y as any;\n// @ts-expect-error the policy turns this rule off\n"
+                   "console.log(x);\n"
                    "export const s = new FakeStore();\n")
         self.hook("pre", {**self.write("src/MARKPATH.ts", content), "session_id": "MARKSESSION", "agent_id": "MARKAGENT"}, day=day)
         self.hook("pre", {"tool_name": "Bash", "cwd": str(self.repo), "session_id": "MARKSESSION",
@@ -304,14 +331,15 @@ class Tally(unittest.TestCase):
     """Test 5's dispositions, as the hook counts them: built-in rules only, each hit by what became of it."""
 
     def test_05_each_hit_is_counted_by_its_disposition_and_custom_rules_never(self):
-        box = Sandbox(self, mode="enforce", disabled_rules=["suppress-checker"],
+        box = Sandbox(self, mode="enforce", disabled_rules=["ts-expect-error"],
                       allow=[{"rule": "type-escape", "path": "*", "until": "2999-01-01", "reason": "r", "approved_by": "a"}])
-        code = box.hook("pre", box.write("src/a.ts", "// TODO wire it\nexport const x = y as any;\n// eslint-disable-next-line\n"
+        code = box.hook("pre", box.write("src/a.ts", "// TODO wire it\nexport const x = y as any;\n"
+                                         "// @ts-expect-error the policy turns this rule off\n"
                                          "console.log(x);\nexport const s = new FakeStore();\n"))[0]
         self.assertEqual(code, 2)
         self.assertEqual(hook.TALLY["event"], "pre")
         self.assertEqual(hook.TALLY["rules"], {"placeholder": [1, 0, 0, 0, 0], "type-escape": [0, 0, 0, 1, 0],
-                                               "suppress-checker": [0, 0, 0, 1, 0], "stand-in-wired": [0, 0, 1, 0, 0]})
+                                               "ts-expect-error": [0, 0, 0, 1, 0], "stand-in-wired": [0, 0, 1, 0, 0]})
         self.assertNotIn("custom-no-console", hook.TALLY["rules"])  # it refused too, but custom ids are never counted
         self.assertEqual((hook.TALLY["fail_open"], hook.TALLY["config_error"]), (None, False))
         box.write_policy(mode="warn")
@@ -423,7 +451,7 @@ class Spool(unittest.TestCase):
         self.assertEqual(usage.append(path, {"big": "y" * usage.LINE_MAX}), "line too long")
         self.assertEqual(day_file.stat().st_size, usage.SPOOL_MAX)
 
-    def test_21_parallel_hooks_and_a_rotating_sender_lose_no_line(self):
+    def test_21_parallel_hooks_and_a_rotating_sender_lose_no_line_silently(self):
         box = Sandbox(self)
         event = box.write("src/a.ts", "// TODO wire it\n")
         box.run_hook("pre", event, DO_NOT_TRACK="1")  # compile the copy once
@@ -453,7 +481,12 @@ class Spool(unittest.TestCase):
         self.assertGreater(len(batches), 1, "the sender renamed too little: the race wasn't exercised")
         lines = [json.loads(line) for n in [*batches, f"spool-{usage.today()}.jsonl"] if (box.folder / n).exists()
                  for line in (box.folder / n).read_text().splitlines()]
-        self.assertEqual(len(lines), 200)
+        # Each call's line is in the spool, or the append found the lock taken 10 times and skipped it, which the plan
+        # allows and the event log records. This sender rotates every 5 ms, so a loaded machine can see a few skips.
+        skipped = box.errors()
+        self.assertEqual(set(skipped), {"spool locked"} if skipped else set())
+        self.assertEqual(len(lines) + len(skipped), 200)
+        self.assertLessEqual(len(skipped), 10, "the shared lock was rarely free: appends are waiting on the sender")
         self.assertEqual({(line["c"], json.dumps(line["r"])) for line in lines}, {("codex", '{"placeholder": [1, 0, 0, 0, 0]}')})
         self.assertEqual(sorted(n for n in os.listdir(box.folder) if not n.startswith(("spool-", "batch-", "send.lock", "state.json"))),
                          [f"claim-{usage.today()}", "id", "spool.lock"])
@@ -474,12 +507,12 @@ class Report(unittest.TestCase):
         (day,) = report["days"]
         self.assertEqual((day["day"], day["version"]), (days_ago(1), VERSION))
         self.assertEqual(day["calls"], {"claude": {"pre": 2, "stop": 1}, "codex": {"pre": 1}})
-        self.assertEqual(day["rules"], {"placeholder": [1, 0, 0, 0, 0], "type-escape": [0, 0, 0, 1, 0], "suppress-checker": [0, 0, 0, 1, 0],
+        self.assertEqual(day["rules"], {"placeholder": [1, 0, 0, 0, 0], "type-escape": [0, 0, 0, 1, 0], "ts-expect-error": [0, 0, 0, 1, 0],
                                         "stand-in-wired": [0, 0, 1, 0, 0], "masked-exit": [1, 0, 0, 0, 0], "unbacked-claim": [1, 0, 0, 0, 0]})
         self.assertEqual((day["fail_open"], day["config_errors"], day["features"]), ({"bad_event": 1}, 0, {}))
         self.assertEqual(set(day["latency_ms"]), {"pre", "stop"})
         self.assertTrue(all(v % 5 == 0 and 0 <= v <= 9995 for pair in day["latency_ms"].values() for v in pair))
-        self.assertEqual(report["policy"], {"disabled": ["suppress-checker"], "exceptions": {"placeholder": "1", "type-escape": "1"}})
+        self.assertEqual(report["policy"], {"disabled": ["ts-expect-error"], "exceptions": {"placeholder": "1", "type-escape": "1"}})
         # The policy fields are the policy when the report is built, not when the day was counted.
         box.write_policy(disabled_rules=["test-lock"], allow=[
             {"rule": "*", "path": "*", "until": "2999-01-01", "reason": "r", "approved_by": "a"}] * 2 + [
@@ -626,7 +659,7 @@ class Sending(unittest.TestCase):
         self.assertLessEqual(sent_ids, set(SERVER_IDS))
         self.assertEqual(box.taken(), [], "a 204 deletes the days it sent")
         self.assertIsNone(box.sender_state()["last_error"])
-        self.assertEqual(telemetry.ENDPOINT, "https://canontel.technobic.com/v1/report")
+        self.assertEqual(REAL_ENDPOINT, "https://canontel.technobic.com/v1/report")
 
     def test_versions_the_server_can_t_take_are_sent_as_other(self):
         box = Sandbox(self)
@@ -768,6 +801,318 @@ class Sending(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 1, "the hook exits and its stdout and stderr close at once")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
         self.assertEqual(server.wait(1), 1, "the POST still arrives")
+
+
+WRAPPER = "import os, sys; os.close(os.open(sys.argv[1], os.O_RDWR)); os.execv(sys.argv[2], sys.argv[2:])"
+
+
+def on_a_terminal(argv, env, keys, prompt=b"[y/N]", timeout=30):
+    """Run argv on a new pseudo-terminal of its own (its controlling terminal, so Ctrl-C sends SIGINT), type `keys`
+    once `prompt` appears (None types nothing), and return (exit code, everything it printed)."""
+    master, slave = os.openpty()
+    # A new session's leader that opens a terminal makes it the session's controlling terminal.
+    with subprocess.Popen([sys.executable, "-c", WRAPPER, os.ttyname(slave), *argv], stdin=slave, stdout=slave, stderr=slave,
+                          env=env, start_new_session=True) as p:
+        os.close(slave)
+        out, deadline = b"", time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if select.select([master], [], [], 0.1)[0]:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:  # EIO: the program closed the terminal
+                    break
+                out += chunk
+                if keys is not None and prompt in out:
+                    os.write(master, keys)
+                    keys = None
+            elif p.poll() is not None:
+                break
+        p.kill()
+    os.close(master)
+    return p.returncode, out.decode(errors="replace").replace("\r\n", "\n")
+
+
+class Commands(unittest.TestCase):
+    """`agent-guard telemetry status|on|off|send [--dry-run]`."""
+
+    def test_01_off_means_no_folder_and_no_connection(self):
+        server = Server(self)
+        for policy in ({"telemetry": False}, {}):
+            box = Sandbox(self)
+            base = json.loads(box.policy.read_text())
+            base.pop("telemetry")
+            box.policy.write_text(json.dumps({**base, **policy}))
+            for n in range(1, 21):
+                box.hook("pre", box.write("src/a.ts", "// TODO wire it\n"), spawn=True, day=days_ago(n))
+            code, out, _ = box.cli("send", endpoint=server.url)
+            self.assertEqual((code, out), (0, f"telemetry is off (the policy doesn't say true ({box.policy})): nothing was sent\n"))
+            box.cli("send", "--dry-run", endpoint=server.url)
+            self.assertEqual(box.run_hook("pre", box.write("src/a.ts", "x")).returncode, 0)
+            self.assertFalse(box.state.exists() and "telemetry" in os.listdir(box.state))
+        self.assertEqual(server.connections, 0)
+
+    def test_02_do_not_track_wins_and_status_says_so(self):
+        box = Sandbox(self)
+        server = Server(self)
+        box.endpoint = server.url
+        for n in (2, 1):
+            box.hook("pre", box.write("src/a.ts", "x"), spawn=True, day=days_ago(n), DO_NOT_TRACK="1", AGENT_GUARD_TELEMETRY="1")
+        box.run_hook("pre", box.write("src/a.ts", "x"), DO_NOT_TRACK="1", AGENT_GUARD_TELEMETRY="1")
+        self.assertEqual(box.cli("send", endpoint=server.url, DO_NOT_TRACK="1")[0], 0)
+        self.assertFalse(box.folder.exists())
+        status = box.cli("status", DO_NOT_TRACK="1", AGENT_GUARD_TELEMETRY="1")[1]
+        self.assertEqual(status.splitlines()[:3], ["telemetry: off (DO_NOT_TRACK is set)", f"policy: {box.policy} (telemetry: true)",
+                                                   "install id: none yet"])
+        self.assertIn(f"report address: {DEAD_ENDPOINT}", status)
+        self.assertIn(f"fields: https://github.com/RavenRepo/agent-guard/blob/v{VERSION}/docs/TELEMETRY.md", status)
+        time.sleep(0.5)
+        self.assertEqual(server.connections, 0)
+
+    def test_status_shows_the_id_and_the_last_send(self):
+        box = Sandbox(self)
+        box.seed(days_ago(1))
+        server = Server(self)
+        box.cli("send", endpoint=server.url)
+        status = box.cli("status")[1].splitlines()
+        self.assertEqual(status[0], f"telemetry: on (the policy says true ({box.policy}))")
+        self.assertEqual(status[2], f"install id: {(box.folder / 'id').read_text().strip()}")
+        self.assertRegex(status[4], r"^last sent: \d{4}-\d\d-\d\dT")
+        self.assertEqual(status[5], "last error: none")
+
+    def test_07_the_dry_run_is_exact_and_silent(self):
+        box = Sandbox(self)
+        box.seed(days_ago(2))
+        box.seed(days_ago(1))
+        box.hook("pre", box.write("src/a.ts", "x"))  # today: not closed, not sent
+        server = Server(self)
+        before = box.snapshot()
+        code, out, err = box.cli("send", "--dry-run", endpoint=server.url, AGENT_GUARD_TELEMETRY_URL=DEAD_ENDPOINT)
+        self.assertEqual((code, err), (0, f"to {server.url}\n"))
+        self.assertEqual((box.snapshot(), server.connections), (before, 0))
+        self.assertEqual(box.cli("send", endpoint=server.url)[0], 0)
+        self.assertEqual(json.loads(out), json.loads(server.requests[0]["body"]))
+        self.assertEqual([d["day"] for d in json.loads(out)["days"]], [days_ago(2), days_ago(1)])
+        # Off: it says so first, and still writes nothing.
+        empty = Sandbox(self)
+        code, out, err = empty.cli("send", "--dry-run", DO_NOT_TRACK="1")
+        self.assertTrue(err.startswith("telemetry is off (DO_NOT_TRACK is set): nothing is sent."))
+        self.assertEqual((json.loads(out)["days"], json.loads(out)["install_id"]), ([], None))
+        self.assertFalse(empty.state.exists())
+
+    def test_12_the_dry_run_names_the_built_in_address(self):
+        box = Sandbox(self)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, box.env(AGENT_GUARD_TELEMETRY_URL=DEAD_ENDPOINT), clear=True), \
+                mock.patch.object(telemetry, "ENDPOINT", REAL_ENDPOINT), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["telemetry", "send", "--dry-run"]), 0)
+        self.assertEqual(err.getvalue(), f"to {REAL_ENDPOINT}\n")
+
+    def test_13_off_waits_for_a_running_send_then_deletes_everything(self):
+        box = Sandbox(self)
+        box.seed(days_ago(1))
+        server = Server(self, delay=1.5)
+        box.endpoint = server.url
+        install_id = (box.folder / "id").read_text().strip()
+        with subprocess.Popen([sys.executable, str(box.package()), "telemetry", "send"], env=box.env(), stdout=subprocess.DEVNULL) as sender:
+            self.assertEqual(server.wait(1), 1)  # mid-POST, holding send.lock
+            started = time.monotonic()
+            code, out, err = box.cli("off")
+            self.assertGreater(time.monotonic() - started, 0.5, "off waited for the send")
+            sender.wait(10)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(f"install id: {install_id}. To have its reports deleted", out)
+        self.assertTrue(out.endswith(f"telemetry is off; deleted {box.folder}\n"))
+        self.assertEqual((box.policy_says(), box.folder.exists()), (False, False))
+        seen = server.connections
+        box.hook("pre", box.write("src/a.ts", "x"), spawn=True, day=days_ago(1))
+        box.run_hook("pre", box.write("src/a.ts", "x"))
+        box.cli("send", endpoint=server.url)
+        time.sleep(0.5)
+        self.assertEqual((server.connections, box.folder.exists()), (seen, False))
+        self.assertEqual(box.cli("off"), (0, "telemetry is off; there is no telemetry folder to delete\n", ""))
+        # on asks again, on a terminal only, and starts a new id.
+        code, out, err = box.cli("on")
+        self.assertEqual(code, 1)
+        self.assertIn("needs a terminal", err)
+        code, out = on_a_terminal([sys.executable, str(box.package()), "telemetry", "on"], box.env(), b"Y\n")
+        self.assertEqual(code, 0, out)
+        self.assertIn(telemetry.QUESTION.splitlines()[0], out)
+        new_id = (box.folder / "id").read_text().strip()
+        self.assertIn(f"install id: {new_id}", out)
+        self.assertNotEqual(new_id, install_id)
+        self.assertIs(box.policy_says(), True)
+
+    def test_on_takes_only_an_explicit_yes(self):
+        for keys, expected in ((b"yes\n", True), (b"n\n", False), (b"\n", False), (b"maybe\n", False), (b"\x03", False), (b"\x04", False)):
+            with self.subTest(keys=keys):
+                box = Sandbox(self, telemetry=False)
+                code, out = on_a_terminal([sys.executable, str(box.package()), "telemetry", "on"], box.env(), keys)
+                self.assertEqual((code, box.policy_says()), (0, expected), out)
+                self.assertEqual(box.folder.exists(), expected)
+        box = Sandbox(self, telemetry=False)
+        with mock.patch.object(telemetry.select, "select", return_value=([], [], [])), contextlib.redirect_stdout(io.StringIO()):
+            self.assertIs(telemetry.ask(0.1), False)
+
+    def test_the_question_is_the_plan_s_text(self):
+        self.assertEqual(telemetry.QUESTION.splitlines()[6], f"Every field: https://github.com/RavenRepo/agent-guard/blob/v{VERSION}/docs/TELEMETRY.md")
+        self.assertTrue(telemetry.QUESTION.endswith("means no. [y/N] "))
+
+    def test_on_refuses_a_policy_it_cannot_change(self):
+        box = Sandbox(self, telemetry=False)
+        terminal, err = mock.Mock(isatty=lambda: True), io.StringIO()
+        with mock.patch.dict(os.environ, box.env(), clear=True), mock.patch.object(telemetry.sys, "stdin", terminal), \
+                mock.patch.object(telemetry.sys, "stdout", terminal), mock.patch.object(telemetry.sys, "stderr", err), \
+                mock.patch.object(telemetry.os, "access", return_value=False), mock.patch.object(telemetry, "ask") as ask:
+            code = telemetry.turn_on()
+        self.assertEqual((code, ask.called, box.policy_says()), (1, False, False))
+        self.assertIn("run it with sudo", err.getvalue())
+
+    def test_on_starts_from_an_empty_folder(self):
+        box = Sandbox(self, telemetry=False)
+        box.folder.mkdir(parents=True)
+        (box.folder / f"spool-{days_ago(1)}.jsonl").write_text("{}\n")  # left by a hook that ran as off was given
+        (box.folder / "id").write_text("0" * 32 + "\n")
+        code, out = on_a_terminal([sys.executable, str(box.package()), "telemetry", "on"], box.env(), b"y\n")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted(os.listdir(box.folder)), ["id"])
+        self.assertNotEqual((box.folder / "id").read_text(), "0" * 32 + "\n")
+
+    def test_14_off_racing_each_phase_of_a_send(self):
+        for phase in ("before the lock", "after check 1", "after rotation", "after the payload", "before connect",
+                      "during the response"):
+            with self.subTest(phase=phase):
+                self.race_off(phase)
+
+    def race_off(self, phase):
+        """Pause a send at `phase`, run `off` beside it, and check that nothing connects once off has returned 0."""
+        real = {"folder": usage.folder, "closed_files": telemetry.closed_files, "build": telemetry.build, "post": telemetry.post}
+        box = Sandbox(self)
+        box.seed(days_ago(1))
+        server = Server(self, delay=30 if phase == "during the response" else 0)
+        paused, resume = threading.Event(), threading.Event()
+
+        def at(name):
+            if name == phase and threading.current_thread().name == "sender":
+                paused.set()
+                resume.wait(10)
+
+        def folder(cfg):
+            at("before the lock")
+            return real["folder"](cfg)
+
+        def closed_files(*a, **k):
+            found = real["closed_files"](*a, **k)
+            at("after rotation")
+            return found
+
+        def build(*a, **k):
+            built = real["build"](*a, **k)
+            at("after the payload")
+            return built
+
+        def post(body):
+            at("before connect")
+            return real["post"](body)
+
+        results, out = {}, io.StringIO()
+        with mock.patch.dict(os.environ, box.env(), clear=True), mock.patch.object(telemetry, "ENDPOINT", server.url), \
+                mock.patch.object(usage, "folder", folder), mock.patch.object(telemetry, "closed_files", closed_files), \
+                mock.patch.object(telemetry, "build", build), mock.patch.object(telemetry, "post", post), \
+                mock.patch.object(telemetry.signal, "alarm", lambda seconds: at("after check 1") if seconds else None), \
+                contextlib.redirect_stdout(out):
+            sender = threading.Thread(target=lambda: results.update(send=telemetry.send()), name="sender")
+            sender.start()
+            if phase == "during the response":
+                self.assertEqual(server.wait(1), 1)
+            else:
+                self.assertTrue(paused.wait(10))
+            off = threading.Thread(target=lambda: results.update(off=telemetry.turn_off()))
+            off.start()
+            deadline = time.monotonic() + 10
+            while box.policy_says() is not False and time.monotonic() < deadline:
+                time.sleep(0.01)
+            resume.set()
+            server.release.set()
+            off.join(30)
+            after_off = server.connections
+            sender.join(30)
+            telemetry.send()  # a send started after off
+        self.assertEqual(results["off"], 0)
+        self.assertFalse(box.folder.exists())
+        time.sleep(0.2)
+        self.assertEqual(server.connections, after_off, "nothing connects once off has returned 0")
+        if phase not in ("before connect", "during the response"):
+            self.assertEqual(after_off, 0)
+
+    def test_15_off_says_when_it_could_not_confirm(self):
+        box = Sandbox(self)
+        box.seed(days_ago(1))
+        lock = str(box.folder / "send.lock")
+        holder_code = ("import fcntl, os, sys, time; fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT); fcntl.flock(fd, fcntl.LOCK_EX); "
+                       "os.write(fd, f'{os.getpid()}\\n'.encode()); print('held', flush=True); time.sleep(float(sys.argv[2]))")
+        # (a) a send holds the lock past the wait: off stays off, keeps the folder, and names the process
+        with subprocess.Popen([sys.executable, "-c", holder_code, lock, "30"], stdout=subprocess.PIPE, text=True) as holder:
+            holder.stdout.readline()
+            with mock.patch.object(telemetry, "OFF_WAIT", 0.5):
+                code, _, err = box.cli("off")
+            holder.kill()
+        self.assertEqual(code, 1)
+        self.assertIn(f"(process {holder.pid} holds the lock); one report may still leave", err)
+        self.assertEqual((box.policy_says(), box.folder.exists()), (False, True))
+        # (d) a send that ends after 0.5 s: off waits for it, then deletes the folder
+        with subprocess.Popen([sys.executable, "-c", holder_code, lock, "0.5"], stdout=subprocess.PIPE, text=True) as holder:
+            holder.stdout.readline()
+            code = box.cli("off")[0]
+        self.assertEqual((code, box.folder.exists()), (0, False))
+
+    def test_15_root_waits_for_senders_by_their_command_line(self):
+        box = Sandbox(self)
+        box.seed(days_ago(1))
+        proc = box.root / "proc"
+        (proc / "4242").mkdir(parents=True)
+        (proc / "4242" / "cmdline").write_bytes(b"/usr/bin/python3\0-B\0/x/bin/agent-guard\0telemetry\0send\0--background\0")
+        (proc / "77").mkdir()
+        (proc / "77" / "cmdline").write_bytes(b"agent-guard\0telemetry\0status\0")
+        (proc / "self").mkdir()
+        with mock.patch.object(telemetry, "PROC", str(proc)), mock.patch.object(telemetry.os, "geteuid", return_value=0):
+            # (b) a lingering sender
+            with mock.patch.object(telemetry, "OFF_WAIT", 1):
+                code, out, err = box.cli("off")
+            self.assertEqual(code, 1)
+            self.assertIn("(process 4242); one report may still leave", err)
+            self.assertEqual((box.policy_says(), box.folder.exists()), (False, True), "root opens no user folder")
+            # (d) one that ends after 0.5 s
+            threading.Timer(0.5, shutil.rmtree, args=(proc / "4242",)).start()
+            started = time.monotonic()
+            code, out, err = box.cli("off")
+            self.assertEqual(code, 0, err)
+            self.assertGreater(time.monotonic() - started, 0.4)
+            # (c) none
+            started = time.monotonic()
+            code, out, err = box.cli("off")
+            self.assertLess(time.monotonic() - started, 0.4)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"telemetry is off. Each agent user's telemetry folder ({box.folder} for this policy) stays", out)
+
+    def test_the_sender_scan_finds_a_real_sender(self):
+        with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)", "telemetry", "send"]) as fake:
+            try:
+                deadline = time.monotonic() + 5
+                while fake.pid not in telemetry.senders() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertIn(fake.pid, telemetry.senders())
+            finally:
+                fake.kill()
+
+    def test_off_refuses_a_policy_it_cannot_change(self):
+        box = Sandbox(self)
+        box.seed(days_ago(1))
+        with mock.patch.object(telemetry, "write_policy", side_effect=PermissionError(13, "Permission denied")):
+            code, _, err = box.cli("off")
+        self.assertEqual(code, 1)
+        self.assertIn("telemetry stays on: you can't change", err)
+        self.assertIn("sudo agent-guard telemetry off", err)
+        self.assertEqual((box.policy_says(), box.folder.exists()), (True, True))
 
 
 class Spawn(unittest.TestCase):

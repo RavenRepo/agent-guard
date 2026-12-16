@@ -297,7 +297,10 @@ def main(argv=None) -> int:
     pv.add_argument("--probe-parent", help="where to create the probe repository (default: the first enforce path)")
     pv.add_argument("--allow-missing", action="store_true", help="skip a client that is not installed; at least one client must still be proved")
     tm = sub.add_parser("telemetry", help="the opt-in usage report (docs/TELEMETRY.md)")
-    tm.add_argument("action", choices=["send"])
+    tm.add_argument("action", choices=["status", "on", "off", "send"],
+                    help="status shows whether it is on and why; on asks first; off deletes this user's telemetry folder; "
+                         "send sends now")
+    tm.add_argument("--dry-run", action="store_true", help="send: print the exact report, and send nothing")
     tm.add_argument("--background", action="store_true", help=argparse.SUPPRESS)  # how the hook starts it: prints nothing
     sub.add_parser("version")
     args = p.parse_args(argv)

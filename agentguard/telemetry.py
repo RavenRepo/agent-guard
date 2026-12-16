@@ -9,8 +9,11 @@ import json
 import math
 import os
 import re
+import select
+import shutil
 import signal
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -21,7 +24,20 @@ from . import rules as R
 # The one address reports go to. Nothing in the environment changes it: no override, no proxy, no redirect.
 ENDPOINT = "https://canontel.technobic.com/v1/report"
 TIMEOUT = 10            # seconds for the connection and the response
-SEND_LIMIT = 20         # seconds for a whole send (SIGALRM); `telemetry off` waits 25
+SEND_LIMIT = 20         # seconds for a whole send (SIGALRM)
+OFF_WAIT = 25           # seconds `telemetry off` waits for a send that started earlier: the send's limit and a margin
+PROC = "/proc"
+FIELD_PAGE = f"https://github.com/RavenRepo/agent-guard/blob/v{VERSION}/docs/TELEMETRY.md"
+# The installer asks the same question (install/installer.py; a test keeps the two equal).
+QUESTION = f"""agent-guard can send its maintainer one usage report a day. It is pseudonymous:
+it is tied to a random install id (shown by `agent-guard telemetry status`),
+and it holds counts only: how often the hooks ran and how fast, which built-in
+rules fired, which built-in rules your policy turns off or excepts, failures,
+and the agent-guard, Python and OS versions. Never code, paths, host names,
+session ids or anything an agent wrote. Reports are kept 13 months.
+Every field: {FIELD_PAGE}
+Turn it off any time: agent-guard telemetry off, or DO_NOT_TRACK=1.
+Send the daily usage report? Type y for yes; anything else, or no answer in 60 seconds, means no. [y/N] """
 SCHEMA = 1
 # Every field the report holds, as docs/TELEMETRY.md lists them. A new field needs a row there and the maintainer's
 # approval (CONTRIBUTING.md).
@@ -204,7 +220,7 @@ def read_id(path: str) -> str | None:
     return value if re.fullmatch(r"[0-9a-f]{32}", value) else None
 
 
-def send(background: bool) -> tuple[int, str]:
+def send() -> tuple[int, str]:
     """Send the closed days now: the exit code and a line for the user. Consent is checked from a fresh policy load
     after taking send.lock and again just before connecting, so a `telemetry off` that ran meanwhile wins. On a 2xx
     the files sent are deleted; on anything else they stay, and the next day's send carries them again (up to seven
@@ -213,8 +229,6 @@ def send(background: bool) -> tuple[int, str]:
     on, why = usage.consent(os.environ, cfg)
     if not on:
         return 0, f"telemetry is off ({why}): nothing was sent"
-    if background and os.getsid(0) != os.getpid():
-        os.setsid()  # spawned by a Python that couldn't start it in a session of its own
     path = usage.folder(cfg)
     try:
         lock = os.open(os.path.join(path, "send.lock"), os.O_RDWR | os.O_CREAT, 0o600)
@@ -267,9 +281,215 @@ def _send(path: str, cfg: dict) -> tuple[int, str]:
     return 0, f"sent {len(report['days'])} day(s) to {ENDPOINT}"
 
 
+def dry_run() -> int:
+    """Print the exact report the next send would post, built from the closed days and the policy as they are now.
+    It renames nothing, writes nothing and opens no socket."""
+    cfg = C.load()
+    on, why = usage.consent(os.environ, cfg)
+    if not on:
+        print(f"telemetry is off ({why}): nothing is sent. With it on, the next send would post this:", file=sys.stderr)
+    path = usage.folder(cfg)
+    files = closed_files(path, taken_only=False)[0] if os.path.isdir(path) else []
+    report, _, bad = build(cfg, read_id(path), files)
+    print(json.dumps(report, indent=2, sort_keys=True))
+    print(f"to {ENDPOINT}" + (f"; {bad} bad spool line(s) would be skipped" if bad else ""), file=sys.stderr)
+    return 0
+
+
+def read_policy(path: str) -> dict | None:
+    """The policy file as written, or None if there is none. Raises OSError or ValueError if it can't be used."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return None
+    if not isinstance(data, dict):
+        raise ValueError("not a JSON object")
+    return data
+
+
+def write_policy(path: str, data: dict) -> None:
+    """Replace the policy atomically, keeping its file mode."""
+    folder = os.path.dirname(path) or "."
+    os.makedirs(folder, exist_ok=True)
+    mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o644
+    tmp = os.path.join(folder, f".{os.path.basename(path)}.telemetry-{os.getpid()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data, indent=2) + "\n")
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def status() -> int:
+    cfg = C.load()
+    on, why = usage.consent(os.environ, cfg)
+    try:
+        raw = read_policy(cfg["_path"])
+        setting = "no policy file" if raw is None else json.dumps(raw["telemetry"]) if "telemetry" in raw else "not set"
+    except (OSError, ValueError) as e:
+        setting = f"can't be read: {e}"
+    path = usage.folder(cfg)
+    state = read_state(path) if os.path.isdir(path) else {}
+    print(f"telemetry: {'on' if on else 'off'} ({why})")
+    print(f"policy: {cfg['_path']} (telemetry: {setting})")
+    print(f"install id: {read_id(path) or 'none yet'}")
+    print(f"folder: {path}" + ("" if os.path.isdir(path) else " (not created)"))
+    if not on and os.path.isdir(path):
+        print("  the folder is left from when telemetry was on; `agent-guard telemetry off` deletes it")
+    print(f"last sent: {state.get('last_sent') or 'never'}")
+    print(f"last error: {state.get('last_error') or 'none'}")
+    print(f"report address: {ENDPOINT}")
+    print(f"fields: {FIELD_PAGE}")
+    return 0
+
+
+def ask(timeout: float = 60) -> bool:
+    """Show the question; only y or yes, in any case, is a yes. Ctrl-C reaches the caller as KeyboardInterrupt."""
+    sys.stdout.write(QUESTION)
+    sys.stdout.flush()
+    if select.select([sys.stdin], [], [], timeout)[0]:
+        return sys.stdin.readline().strip().lower() in ("y", "yes")
+    print()
+    return False
+
+
+def turn_on() -> int:
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("agent-guard telemetry on: it asks first, and needs a terminal to ask; an operator can set "
+              '"telemetry": true in the policy instead', file=sys.stderr)
+        return 1
+    cfg = C.load()
+    path = cfg["_path"]
+    try:
+        raw = read_policy(path)
+    except (OSError, ValueError) as e:
+        print(f"agent-guard telemetry on: can't read the policy {path}: {e}", file=sys.stderr)
+        return 1
+    folder = os.path.dirname(path) or "."
+    if os.path.isdir(folder) and not os.access(folder, os.W_OK):
+        print(f"agent-guard telemetry on: you can't change {path}; run it with sudo", file=sys.stderr)
+        return 1
+    try:
+        yes = ask()
+    except KeyboardInterrupt:
+        yes = False
+        print()
+    if not yes:
+        print("telemetry: no; nothing changed")
+        return 0
+    was_on = (raw or {}).get("telemetry") is True
+    try:
+        write_policy(path, {**(raw or {}), "telemetry": True})
+    except OSError as e:
+        print(f"agent-guard telemetry on: can't write {path}: {e}; run it with sudo", file=sys.stderr)
+        return 1
+    print(f"telemetry: yes; {path} says true")
+    if os.geteuid() != 0:
+        folder = usage.folder(cfg)
+        if not was_on:  # a folder left by a hook that was running when telemetry was turned off: start empty
+            shutil.rmtree(folder, ignore_errors=True)
+        usage.make_folder(cfg)
+        print(f"install id: {read_id(folder)}")
+    on, why = usage.consent(os.environ, C.load())
+    if not on:
+        print(f"note: it stays off here while {why}")
+    return 0
+
+
+def senders() -> list[int]:
+    """Running senders, found by their command line: any that ends with `telemetry send [--background]`."""
+    found = []
+    for name in os.listdir(PROC):
+        if not name.isdigit() or int(name) == os.getpid():
+            continue
+        try:
+            with open(os.path.join(PROC, name, "cmdline"), "rb") as fh:
+                argv = [a for a in fh.read().split(b"\0") if a]
+        except OSError:  # it ended while we looked, or isn't ours to read
+            continue
+        if argv[-2:] == [b"telemetry", b"send"] or argv[-3:] == [b"telemetry", b"send", b"--background"]:
+            found.append(int(name))
+    return sorted(found)
+
+
+def turn_off() -> int:
+    """Exit 0 means no telemetry byte will leave for this policy; exit 1 means telemetry is off but that couldn't be
+    confirmed, or the policy couldn't be changed. It never contacts the server."""
+    cfg = C.load()
+    path = cfg["_path"]
+    try:
+        raw = read_policy(path)
+    except (OSError, ValueError):  # the hooks can't use it either: for them telemetry is off
+        raw = None
+    if raw is not None and raw.get("telemetry") is not False:
+        try:
+            write_policy(path, {**raw, "telemetry": False})
+        except OSError as e:
+            if raw.get("telemetry") is True:
+                print(f"agent-guard telemetry off: telemetry stays on: you can't change {path} ({e.strerror}). Run "
+                      "`sudo agent-guard telemetry off`, or set DO_NOT_TRACK=1 for your own sessions.", file=sys.stderr)
+                return 1
+    folder = usage.folder(cfg)
+    deadline = time.monotonic() + OFF_WAIT
+    if os.geteuid() == 0:  # root opens no user folder: it waits for running senders to end
+        while True:
+            pids = senders()
+            if not pids:
+                print(f"telemetry is off. Each agent user's telemetry folder ({folder} for this policy) stays: "
+                      "`agent-guard telemetry off`, run as that user, deletes it.")
+                return 0
+            if time.monotonic() >= deadline:
+                print(f"telemetry is off, but a send that started earlier hasn't ended (process {', '.join(map(str, pids))}); "
+                      "one report may still leave. Run `agent-guard telemetry off` again to confirm.", file=sys.stderr)
+                return 1
+            time.sleep(0.5)
+    if not os.path.isdir(folder):
+        print("telemetry is off; there is no telemetry folder to delete")
+        return 0
+    install_id = read_id(folder)
+    if install_id:
+        print(f"install id: {install_id}. To have its reports deleted, send it to the address in docs/TELEMETRY.md; "
+              "keep it now, it can't be recovered after this.")
+    lock = os.open(os.path.join(folder, "send.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    holder = os.pread(lock, 32, 0).decode(errors="replace").strip() or "unknown"
+                    print(f"telemetry is off, but a send that started earlier hasn't ended (process {holder} holds the "
+                          "lock); one report may still leave. Run `agent-guard telemetry off` again to confirm.", file=sys.stderr)
+                    return 1
+                time.sleep(0.1)
+        spool = os.open(os.path.join(folder, "spool.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(spool, fcntl.LOCK_EX)
+            shutil.rmtree(folder)
+        finally:
+            os.close(spool)
+    finally:
+        os.close(lock)
+    print(f"telemetry is off; deleted {folder}")
+    return 0
+
+
 def main(args) -> int:
-    """`agent-guard telemetry ...`"""
-    code, message = send(args.background)
-    if not args.background:
+    """`agent-guard telemetry status|on|off|send`"""
+    if args.action == "send" and args.dry_run:
+        return dry_run()
+    if args.action == "send" and args.background:
+        if os.getsid(0) != os.getpid():
+            os.setsid()  # spawned by a Python that couldn't start it in a session of its own
+        send()
+        return 0
+    if args.action == "send":
+        code, message = send()
         print(message)
-    return 0 if args.background else code
+        return code
+    return {"status": status, "on": turn_on, "off": turn_off}[args.action]()
