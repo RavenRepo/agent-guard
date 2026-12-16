@@ -1,6 +1,8 @@
 """The opt-in usage report: consent and the off switches, the hook's tally and spool, the detached sender, and the
 `telemetry` commands. Nothing here reaches the public network: report servers run on 127.0.0.1."""
+import concurrent.futures
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -8,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -15,7 +18,9 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from agentguard import hook, hookcli, usage
+from agentguard import hook, hookcli, telemetry, usage
+
+BIN = ROOT / "bin" / "agent-guard"
 
 # The off switches a host or CI may set: removed wherever a test needs the report on.
 SWITCHES = ("DO_NOT_TRACK", "AGENT_GUARD_TELEMETRY", "CI")
@@ -74,6 +79,18 @@ class Sandbox:
 
     def log_lines(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def errors(self):
+        return [line["error"] for line in self.log_lines() if line["kind"] == "telemetry-error"]
+
+    def spool(self, day=None):
+        path = self.folder / f"spool-{day or usage.today()}.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def run_hook(self, kind, event, bin_path=BIN, **env):
+        """Run the hook as its own process, as a client does."""
+        return subprocess.run([sys.executable, str(bin_path), "hook", kind, "--config", str(self.policy), "--client", "codex"],
+                              input=json.dumps(event), capture_output=True, text=True, env=self.env(**env))
 
 
 ON = {"telemetry": True, "_path": "/policy.json"}
@@ -180,6 +197,88 @@ class Tally(unittest.TestCase):
         self.assertTrue(hook.TALLY["config_error"])
 
 
+class Spool(unittest.TestCase):
+    """The hook's append: the folder and id, the shared lock against the sender's rename, and the bounds."""
+
+    def test_01_off_creates_nothing(self):
+        box = Sandbox(self)
+        for env in ({"DO_NOT_TRACK": "1"}, {"CI": "true"}, {"AGENT_GUARD_TELEMETRY": "off"}):
+            box.hook("pre", box.write("src/a.ts", "// TODO wire it\n"), **env)
+        box.write_policy(telemetry=False)
+        box.hook("pre", box.write("src/a.ts", "// TODO wire it\n"))
+        self.assertFalse(box.state.exists() and "telemetry" in os.listdir(box.state))
+
+    def test_04_on_makes_the_folder_the_id_and_one_line_per_call(self):
+        box = Sandbox(self)
+        box.hook("pre", box.write("src/a.ts", "// TODO wire it\n"), client="codex")
+        box.hook("stop", box.claim(active=True), client=None)
+        self.assertEqual(os.stat(box.folder).st_mode & 0o777, 0o700)
+        install_id = (box.folder / "id").read_text()
+        self.assertRegex(install_id, r"^[0-9a-f]{32}\n$")
+        self.assertEqual(os.stat(box.folder / "id").st_mode & 0o777, 0o600)
+        pre, stop = box.spool()
+        self.assertEqual({k: pre[k] for k in ("c", "e", "r", "f", "x")},
+                         {"c": "codex", "e": "pre", "r": {"placeholder": [1, 0, 0, 0, 0]}, "f": None, "x": False})
+        self.assertEqual((stop["c"], stop["e"], stop["r"]), ("unknown", "stop", {"unbacked-claim": [0, 0, 0, 0, 1]}))
+        self.assertIsInstance(pre["ms"], int)
+        box.hook("pre", box.write("src/a.ts", "export const a = 1;\n"))
+        self.assertEqual((box.folder / "id").read_text(), install_id)
+        self.assertEqual(sorted(os.listdir(box.folder)), ["id", f"spool-{usage.today()}.jsonl", "spool.lock"])
+
+    def test_16_a_writer_holding_the_lock_finishes_before_the_rename(self):
+        box = Sandbox(self)
+        path = usage.make_folder(json.loads(box.policy.read_text()))
+        today, yesterday = usage.today(), time.strftime("%Y-%m-%d", time.gmtime(time.time() - 86400))
+        opened, resume, real_write = threading.Event(), threading.Event(), os.write
+
+        def paused_write(fd, data):  # the writer stops after open, before its write, holding the shared lock
+            if threading.current_thread().name == "writer":
+                opened.set()
+                resume.wait(10)
+            return real_write(fd, data)
+
+        with mock.patch.object(usage.os, "write", paused_write):
+            with mock.patch.object(usage, "today", return_value=yesterday):  # the writer's day closes while it waits
+                writer = threading.Thread(target=usage.append, args=(path, {"e": "pre", "mark": 1}), name="writer")
+                writer.start()
+                self.assertTrue(opened.wait(10))
+            sender = threading.Thread(target=telemetry.rotate, args=(path,))
+            with mock.patch.object(usage, "today", return_value=today):
+                sender.start()
+                time.sleep(0.3)
+                self.assertTrue(sender.is_alive(), "the rename must wait for the writer's lock")
+                self.assertEqual(os.listdir(path).count(f"spool-{yesterday}.jsonl"), 1)
+                resume.set()
+                writer.join(10)
+                sender.join(10)
+        taken = [n for n in os.listdir(path) if n.endswith(".taken")]
+        self.assertEqual(taken, [f"spool-{yesterday}.jsonl.{os.getpid()}.taken"])
+        self.assertEqual(json.loads(Path(path, taken[0]).read_text()), {"e": "pre", "mark": 1})
+
+    def test_17_a_full_day_or_an_oversized_line_is_skipped_and_the_decision_stands(self):
+        box = Sandbox(self)
+        event = box.write("src/a.ts", "// TODO wire it\n")
+        expected = box.hook("pre", event, DO_NOT_TRACK="1")
+        path = usage.make_folder(json.loads(box.policy.read_text()))
+        day_file = Path(path, f"spool-{usage.today()}.jsonl")
+        day_file.write_bytes(b"x" * usage.SPOOL_MAX)
+        self.assertEqual(box.hook("pre", event), expected)
+        self.assertEqual(day_file.stat().st_size, usage.SPOOL_MAX)
+        self.assertEqual(usage.append(path, {"big": "y" * usage.LINE_MAX}), "line too long")
+        self.assertEqual(day_file.stat().st_size, usage.SPOOL_MAX)
+
+    def test_21_parallel_hooks_append_every_line_whole(self):
+        box = Sandbox(self)
+        event = box.write("src/a.ts", "// TODO wire it\n")
+        with concurrent.futures.ThreadPoolExecutor(32) as pool:
+            codes = list(pool.map(lambda _: box.run_hook("pre", event).returncode, range(200)))
+        self.assertEqual(codes, [2] * 200)
+        lines = box.spool()
+        self.assertEqual(len(lines), 200)
+        self.assertEqual({(line["c"], json.dumps(line["r"])) for line in lines}, {("codex", '{"placeholder": [1, 0, 0, 0, 0]}')})
+        self.assertEqual(sorted(n for n in os.listdir(box.folder) if not n.startswith("spool-")), ["id", "spool.lock"])
+
+
 class HookResult(unittest.TestCase):
     """Test 20: the report never changes a hook call's exit code or output, and a failure goes to the event log."""
 
@@ -206,6 +305,25 @@ class HookResult(unittest.TestCase):
         with mock.patch.object(usage, "consent", side_effect=OSError("boom")):
             failing = box.hook("pre", box.write("src/a.ts", "export const a = 1;\n"))
         self.assertEqual(failing, box.hook("pre", box.write("src/a.ts", "export const a = 1;\n"), DO_NOT_TRACK="1"))
+
+    def test_20_an_unwritable_folder_or_a_held_lock_changes_nothing(self):
+        box = Sandbox(self)
+        event = box.write("src/a.ts", "// TODO wire it\n")
+        expected = box.hook("pre", event, DO_NOT_TRACK="1")
+        box.state.mkdir(parents=True, exist_ok=True)
+        box.folder.write_text("a file where the folder should be")
+        self.assertEqual(box.hook("pre", event), expected)
+        self.assertEqual(box.errors()[-1], "FileExistsError")
+        box.folder.unlink()
+        path = usage.make_folder(json.loads(box.policy.read_text()))
+        lock = os.open(os.path.join(path, "spool.lock"), os.O_RDWR | os.O_CREAT)
+        self.addCleanup(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX)  # as `telemetry off` or a rename holds it
+        started = time.monotonic()
+        self.assertEqual(box.hook("pre", event), expected)
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual(box.errors()[-1], "spool locked")
+        self.assertEqual(box.spool(), [])
 
 
 if __name__ == "__main__":
