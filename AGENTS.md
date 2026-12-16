@@ -4,7 +4,7 @@ agent-guard guards AI coding agents: Claude Code and Codex hooks refuse shortcut
 
 ## Layout
 
-- `agentguard/`: the package. `cli.py` commands, `config.py` the policy, `files.py` path kinds, `rules.py` the rule engine and built-in rules, `rulepacks/core.json` the pattern rules, `shell.py` shell commands, `claims.py` success claims, `hook.py` the hooks, `scan.py` the runner scan, `broker.py` and `mcp.py` guarded builds, `prove.py` the activation proof.
+- `agentguard/`: the package. `cli.py` commands, `config.py` the policy, `files.py` path kinds, `rules.py` the rule engine and built-in rules, `rulepacks/core.json` the pattern rules, `shell.py` shell commands, `claims.py` success claims, `hook.py` the hooks, `scan.py` the runner scan, `broker.py` and `mcp.py` guarded builds, `prove.py` the activation proof. `usage.py` the hook's usage counts, `telemetry.py` the opt-in report sender and the `telemetry` commands.
 - `install/`: the system installer. `bin/agent-guard`: the launcher.
 - `tests/`: unittest suite, run by `tests/run.sh`. `scripts/check.sh`: CI's lint, self-scan and test checks.
 - `docs/`, `site/`, `examples/classifier/` (the guarded-build fixture), `.github/workflows/`.
@@ -22,6 +22,7 @@ bin/agent-guard scan origin/main   # the content and path rules over your branch
 ## Hard rules
 
 - **Standard library only**, at runtime and in the tests, on Python 3.10+. Dev tools run through `uvx`, pinned in `.github/lint-requirements.txt`.
+- **Only `agentguard/telemetry.py` connects beyond loopback**, only to the address it names, only when telemetry is on, and never from the hook process. The hook must not import it, and nothing in the environment may change the address. Tests use a server on 127.0.0.1.
 - **A behaviour fix lands with a test that fails before the fix.** Never skip, weaken or delete a test to get green.
 - **Never touch real client or guard configuration:** `~/.claude`, `~/.codex`, `~/.config/agent-guard`, `~/.local/state/agent-guard`, `/etc/agent-guard`, `/etc/claude-code`, `/etc/codex`. Never run the installer for real or with sudo; its tests use `--root` and temporary folders.
 - **A pattern rule ships with `refuse` examples (the fault), `allow` examples (the clean twin) and a `source`**, and `bin/agent-guard rules check` passes. A built-in rule gets the same pair as tests.

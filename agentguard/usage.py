@@ -166,8 +166,8 @@ def note(cfg: dict, line: dict) -> None:
 
 
 def hook_line(started: float, client: str | None, tally: dict) -> dict:
-    """One hook call: version, client, event, latency in ms, each built-in rule's dispositions, why it failed open and
-    whether the policy or a rule pack had errors. Nothing else from the call is kept."""
+    """One hook call: version, client, event, latency in ms, each built-in rule's dispositions, why it couldn't check
+    the call and whether the policy or a rule pack had errors. Nothing else from the call is kept."""
     return {"v": VERSION, "c": client or "unknown", "e": tally["event"], "ms": round((time.monotonic() - started) * 1000),
             "r": {rule: [min(n, COUNT_MAX) for n in counts] for rule, counts in sorted(tally.get("rules", {}).items())},
             "f": tally.get("fail_open"), "x": bool(tally.get("config_error"))}

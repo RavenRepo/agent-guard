@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 from agentguard import VERSION
 from agentguard import config as C
 from agentguard import rules as R
+from agentguard import telemetry
 
 # The import cycles in the package today, each named by its modules. rules.selftest imports claims and shell, which
 # import rules. Moving selftest out of the rule engine ends this one; then remove it here.
@@ -154,6 +155,25 @@ class Docs(unittest.TestCase):
                 if has_counts:
                     self.assertEqual(set(COUNTS_RE.findall(text)) or {"no count"}, {counts},
                                      f"{name} must say {counts[0]} data-driven rules plus {counts[1]} built-in rules")
+
+    def test_the_usage_report_page_lists_every_field_and_no_other(self):
+        # Test 24: a field the sender sends is on the public page, and the page's example has exactly those fields.
+        text = doc("docs/TELEMETRY.md")
+        listed = re.findall(r"^\| `([a-z_]+(?:\[\])?(?:\.[a-z_]+)?)` \|", text, re.M)
+        self.assertEqual(sorted(listed), sorted(telemetry.FIELDS))
+
+        def leaves(value, prefix=""):
+            if prefix == "days[]" and isinstance(value, dict):  # an entry: each key is a field
+                return {f"{prefix}.{k}" for k in value}
+            if isinstance(value, dict) and prefix in ("", "policy"):
+                return set().union(*(leaves(v, f"{prefix}.{k}" if prefix else k) for k, v in value.items()))
+            if isinstance(value, list) and prefix == "days":
+                return set().union(*(leaves(v, "days[]") for v in value))
+            return {prefix}
+
+        example = json.loads(re.search(r"^```json\n(.*?)^```$", text, re.M | re.S).group(1))
+        self.assertEqual(leaves(example), set(telemetry.FIELDS))
+        self.assertIn(telemetry.ENDPOINT, text)
 
     def test_every_policy_setting_is_documented(self):
         documented = set(re.findall(r"^\| `([a-z_]+)` \|", doc("docs/DEPLOY.md"), re.M))

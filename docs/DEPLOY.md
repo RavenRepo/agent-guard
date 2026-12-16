@@ -27,15 +27,16 @@ sudo bash install/install.sh install --agent-user agent \
 
 What it does, in order. A proof that fails, times out or can't start rolls back only the hook registrations; the new package and policy stay in place.
 
-1. **Stages and installs the package.** It copies the package into a root-owned staging directory, copies that beside `/usr/local/lib/agent-guard`, and checks the second copy against the first. Two renames swap it in: the old tree moves aside, then the new tree takes its place. A hook that starts between the two renames can't open its script, so Python exits 2, and the clients read exit 2 from a PreToolUse hook as a refusal of that tool call.
-2. **Writes the policy.** `/etc/agent-guard/config.json` is root-owned. A new policy starts in `warn` mode. An existing policy keeps its mode unless `--mode` is given, and the summary prints the effective mode.
-3. **Records the originals.** The first time it touches each registration file, it records the file's content, or the fact that it was absent, in `/var/lib/agent-guard/state.json`. A reinstall never overwrites that record.
-4. **Registers system hooks** with atomic writes. Either both registrations are written or neither is.
+1. **Asks once about the usage report.** On a terminal, before it changes anything (its log included), the installer asks whether to send a pseudonymous daily usage report ([TELEMETRY.md](TELEMETRY.md)). Only `y` means yes. Any other answer, an empty line, Ctrl-C or 60 seconds without an answer means no. The answer goes into the policy at once, and that policy is never asked again; on a new host, the policy is created at that moment. A run without a terminal isn't asked and stays off. `--no-telemetry` answers no without asking. Use it for scripted and fleet installs, because `sudo` usually drops `DO_NOT_TRACK` and `CI` from your environment.
+2. **Stages and installs the package.** It copies the package into a root-owned staging directory, copies that beside `/usr/local/lib/agent-guard`, and checks the second copy against the first. Two renames swap it in: the old tree moves aside, then the new tree takes its place. A hook that starts between the two renames can't open its script, so Python exits 2, and the clients read exit 2 from a PreToolUse hook as a refusal of that tool call.
+3. **Writes the policy.** `/etc/agent-guard/config.json` is root-owned. A new policy starts in `warn` mode. An existing policy keeps its mode unless `--mode` is given, and the summary prints the effective mode.
+4. **Records the originals.** The first time it touches each registration file, it records the file's content, or the fact that it was absent, in `/var/lib/agent-guard/state.json`. A reinstall never overwrites that record.
+5. **Registers system hooks** with atomic writes. Either both registrations are written or neither is.
    - **Claude Code:** `/etc/claude-code/managed-settings.json` (managed settings that users can't override), for the PreToolUse, Stop and SubagentStop events.
    - **Codex:** `/etc/codex/hooks.json`, for PreToolUse and Stop. These are system hooks, which Codex marks as managed and trusts by policy. Hooks in a user's `~/.codex/hooks.json` wait for review in `/hooks` and are skipped until trusted, so they are not used.
    - **Pinned policy:** each registration names the policy explicitly (`hook --config /etc/agent-guard/config.json`), so nothing in an agent's environment can point the hook elsewhere.
    - **Timeout:** each registration gives the hook 10 seconds. A client lets a tool call through when its hook runs past its timeout, so the PreToolUse hook refuses a command it can't finish checking in 6 seconds. The Stop hook lets a stop it can't finish judging in 6 seconds through and logs a `stop-not-judged` event: refusing it would refuse every retry too. A timeout you set yourself must stay above 6 seconds.
-5. **Proves activation** with `agent-guard prove --installed`, run as the agent user.
+6. **Proves activation** with `agent-guard prove --installed`, run as the agent user.
    - **Both clients:** each real client runs in a fresh profile against a scripted model, proposes a shortcut, and claims "All tests pass".
    - **Hooks fired:** the proof asserts that the PreToolUse and Stop hooks of both clients logged.
    - **Codex trust:** it also asserts that Codex lists the hooks as managed and enabled.
@@ -45,9 +46,10 @@ The log is written to `/var/log/agent-guard/install-<time>.log`, which only admi
 
 | Command | Effect |
 |---|---|
-| `sudo bash install/install.sh status` | Shows the registrations and the effective mode |
+| `sudo bash install/install.sh status` | Shows the registrations, the effective mode and whether telemetry is on |
 | `sudo bash install/install.sh undo` | Removes only agent-guard's entries. It deletes a registration file that agent-guard created once nothing else is left in it, and keeps other hooks. |
-| `undo --purge` | Also removes the package, the policy and the state |
+| `undo --purge` | Also removes the package, the policy and the state, including the telemetry answer. Each agent user's `~/.local/state/agent-guard/telemetry` stays, like the event log. `agent-guard telemetry off`, run as that user, prints its install id and deletes it. |
+| `sudo /usr/local/lib/agent-guard/bin/agent-guard telemetry off` | Turns the usage report off for every agent user on this host. It exits 0 once no send is still running (it waits up to 25 seconds), and 1 if it couldn't confirm that. |
 
 ## Configuration
 

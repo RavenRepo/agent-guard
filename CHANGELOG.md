@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- **Opt-in usage report.** The installer asks once, on a terminal and before it changes anything, whether to send a pseudonymous usage report tied to a random install id. Only an explicit `y` turns it on; any other answer, no answer within 60 seconds or Ctrl-C means no. The answer is stored in the new `telemetry` policy setting the moment it is given, so that policy is never asked again. A run without a terminal isn't asked and stays off, `--no-telemetry` answers no without asking, and a pip install never turns it on. When it is on, the hook starts a background sender at most once a day; the hook itself never connects and waits for nothing. The report goes to one fixed address and holds daily counts only: versions, hook calls and speed per client, how built-in rules' hits were handled, which built-in rules the policy turns off or excepts, failures and feature use. Never code, paths, host names or session ids. Every field is listed in docs/TELEMETRY.md. `agent-guard telemetry status|on|off` manages it, `agent-guard telemetry send --dry-run` prints the exact report, and `DO_NOT_TRACK=1` or `AGENT_GUARD_TELEMETRY=0` turns it off whatever the policy says.
+- **`scripts/bench-hook.py`** measures the hook's start-up with telemetry off, on, and on the day it starts the sender.
+
+### Changed
+- **The hook registrations name their client** (`hook pre --client codex`), so the report can tell Claude Code and Codex apart. Reinstall to update them; older registrations keep working and count as `unknown`.
+- **The installer writes its log only after the telemetry question is answered**, and on a new host writes the policy at that moment.
+- **CONTRIBUTING.md, AGENTS.md, the README and the website no longer say agent-guard never calls out.** They say exactly when it does: only with the usage report on, at most once a day, from a background process, to one fixed address.
+
 ## [0.3.4] - 2026-12-19
 
 ### Security
