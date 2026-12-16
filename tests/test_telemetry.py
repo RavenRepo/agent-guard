@@ -3,6 +3,7 @@
 import concurrent.futures
 import contextlib
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -21,10 +22,27 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from agentguard import VERSION
+from agentguard import config as C
 from agentguard import hook, hookcli, telemetry, usage
 
 BIN = ROOT / "bin" / "agent-guard"
 DEAD_ENDPOINT = "http://127.0.0.1:1/v1/report"  # nothing listens on port 1: a send there fails at once
+BUILTIN = sorted(telemetry.builtin_ids())
+
+
+def days_ago(n):
+    return time.strftime("%Y-%m-%d", time.gmtime(time.time() - n * 86400))
+
+
+def leaves(obj, prefix=""):
+    """The field paths of a report, as telemetry.FIELDS names them."""
+    if isinstance(obj, dict) and prefix not in ("days[].calls", "days[].latency_ms", "days[].rules", "days[].fail_open",
+                                                 "days[].features", "policy.exceptions"):
+        return {p for k, v in obj.items() for p in leaves(v, f"{prefix}.{k}" if prefix else k)}
+    if isinstance(obj, list) and prefix == "days":
+        return {p for v in obj for p in leaves(v, "days[]")}
+    return {prefix}
 
 
 def package_copy(dest: Path, endpoint: str) -> Path:
@@ -82,15 +100,28 @@ class Sandbox:
         env = {k: v for k, v in os.environ.items() if k not in SWITCHES and not k.startswith("AGENT_GUARD_")}
         return {**env, "HOME": str(self.home), "AGENT_GUARD_CONFIG": str(self.policy), **extra}
 
-    def hook(self, kind, event, client="claude", **env):
-        """Run the hook in this process, as the entry point does: (exit code, stdout, stderr)."""
+    def hook(self, kind, event, client="claude", spawn=False, day=None, **env):
+        """Run the hook in this process, as the entry point does: (exit code, stdout, stderr). A real sender starts only
+        with spawn=True, from the package copy; day pretends the call happened on that UTC day."""
         argv = ["hook", kind, "--config", str(self.policy), *(["--client", client] if client else [])]
         out, err = io.StringIO(), io.StringIO()
         sender = [sys.executable, "-B", str(self.package()), "telemetry", "send", "--background"]
         with mock.patch.dict(os.environ, self.env(**env), clear=True), mock.patch.object(sys, "stdin", io.StringIO(json.dumps(event))), \
-                mock.patch.object(usage, "sender_argv", return_value=sender), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                mock.patch.object(usage, "sender_argv", return_value=sender), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                contextlib.nullcontext() if spawn else mock.patch.object(usage, "spawn", return_value=4242), \
+                mock.patch.object(usage, "today", return_value=day) if day else contextlib.nullcontext():
             code = hookcli.main(argv, time.monotonic())
         return code, out.getvalue(), err.getvalue()
+
+    def cfg(self):
+        with mock.patch.dict(os.environ, self.env(), clear=True):
+            return C.load(str(self.policy))
+
+    def report(self):
+        """What a send would post now: (report, body, bad lines), built as a dry run builds it."""
+        cfg = self.cfg()
+        install_id = (self.folder / "id").read_text().strip() if (self.folder / "id").exists() else None
+        return telemetry.build(cfg, install_id, telemetry.closed_files(str(self.folder), taken_only=False)[0])
 
     def write(self, rel, content):
         return {"tool_name": "Write", "cwd": str(self.repo), "tool_input": {"file_path": str(self.repo / rel), "content": content}}
@@ -295,17 +326,186 @@ class Spool(unittest.TestCase):
         self.assertEqual(usage.append(path, {"big": "y" * usage.LINE_MAX}), "line too long")
         self.assertEqual(day_file.stat().st_size, usage.SPOOL_MAX)
 
-    def test_21_parallel_hooks_append_every_line_whole(self):
+    def test_21_parallel_hooks_and_a_rotating_sender_lose_no_line(self):
         box = Sandbox(self)
         event = box.write("src/a.ts", "// TODO wire it\n")
-        with concurrent.futures.ThreadPoolExecutor(32) as pool:
-            codes = list(pool.map(lambda _: box.run_hook("pre", event).returncode, range(200)))
+        box.run_hook("pre", event, DO_NOT_TRACK="1")  # compile the copy once
+        usage.make_folder(box.cfg())
+        done = threading.Event()
+
+        def rotating():  # renames today's file again and again, as if the day had closed, and sets each batch aside
+            batch = 0
+            with mock.patch.object(usage, "today", return_value="9999-12-31"):
+                while not done.is_set():
+                    telemetry.rotate(str(box.folder))
+                    for name in [n for n in os.listdir(box.folder) if n.endswith(".taken")]:
+                        batch += 1
+                        os.rename(box.folder / name, box.folder / f"batch-{batch}")
+                    time.sleep(0.005)
+
+        sender = threading.Thread(target=rotating)
+        sender.start()
+        try:
+            with concurrent.futures.ThreadPoolExecutor(32) as pool:
+                codes = list(pool.map(lambda _: box.run_hook("pre", event).returncode, range(200)))
+        finally:
+            done.set()
+            sender.join(10)
         self.assertEqual(codes, [2] * 200)
-        lines = box.spool()
+        batches = [n for n in os.listdir(box.folder) if n.startswith("batch-")]
+        self.assertGreater(len(batches), 1, "the sender renamed too little: the race wasn't exercised")
+        lines = [json.loads(line) for n in [*batches, f"spool-{usage.today()}.jsonl"] if (box.folder / n).exists()
+                 for line in (box.folder / n).read_text().splitlines()]
         self.assertEqual(len(lines), 200)
         self.assertEqual({(line["c"], json.dumps(line["r"])) for line in lines}, {("codex", '{"placeholder": [1, 0, 0, 0, 0]}')})
-        self.assertEqual(sorted(n for n in os.listdir(box.folder) if not n.startswith("spool-")),
+        self.assertEqual(sorted(n for n in os.listdir(box.folder) if not n.startswith(("spool-", "batch-"))),
                          [f"claim-{usage.today()}", "id", "spool.lock"])
+
+
+class Report(unittest.TestCase):
+    """The sender's report: closed keys, built-in rules only, caps, and the same files always giving the same body."""
+
+    def seed(self, box, day):
+        allow_path = str(box.repo / "src" / "MARKALLOWPATH" / "*")
+        box.write_policy(disabled_rules=["suppress-checker", "custom-no-console"],
+                         allow=[{"rule": "type-escape", "path": "*", "until": "2999-01-01", "reason": "MARKREASON", "approved_by": "a"},
+                                {"rule": "placeholder", "path": allow_path, "until": "2999-01-01", "reason": "MARKREASON", "approved_by": "a"},
+                                {"rule": "custom-no-console", "path": "*", "until": "2999-01-01", "reason": "r", "approved_by": "a"},
+                                {"rule": "test-lock", "path": "*", "until": "2000-01-01", "reason": "expired", "approved_by": "a"}])
+        content = ("// TODO wire it\nexport const x = y as any;\n// eslint-disable-next-line\nconsole.log(x);\n"
+                   "export const s = new FakeStore();\n")
+        box.hook("pre", {**box.write("src/MARKPATH.ts", content), "session_id": "MARKSESSION", "agent_id": "MARKAGENT"}, day=day)
+        box.hook("pre", {"tool_name": "Bash", "cwd": str(box.repo), "session_id": "MARKSESSION",
+                         "tool_input": {"command": "pnpm test MARKCMD || true"}}, client="codex", day=day)
+        box.hook("stop", {**box.claim(active=True), "session_id": "MARKSESSION"}, day=day)
+        box.hook("pre", "not an object", day=day)
+        return content
+
+    def test_05_the_report_holds_every_field_and_only_built_in_rules(self):
+        box = Sandbox(self)
+        self.seed(box, days_ago(1))
+        report, body, bad = box.report()
+        self.assertEqual(bad, 0)
+        self.assertEqual(leaves(report), set(telemetry.FIELDS))
+        self.assertNotIn(b"custom-no-console", body)
+        self.assertRegex(report["install_id"], r"^[0-9a-f]{32}$")
+        self.assertEqual(report["install_id"], (box.folder / "id").read_text().strip())
+        (day,) = report["days"]
+        self.assertEqual((day["day"], day["version"]), (days_ago(1), VERSION))
+        self.assertEqual(day["calls"], {"claude": {"pre": 2, "stop": 1}, "codex": {"pre": 1}})
+        self.assertEqual(day["rules"], {"placeholder": [1, 0, 0, 0, 0], "type-escape": [0, 0, 0, 1, 0], "suppress-checker": [0, 0, 0, 1, 0],
+                                        "stand-in-wired": [0, 0, 1, 0, 0], "masked-exit": [1, 0, 0, 0, 0], "unbacked-claim": [1, 0, 0, 0, 0]})
+        self.assertEqual((day["fail_open"], day["config_errors"], day["features"]), ({"bad_event": 1}, 0, {}))
+        self.assertEqual(set(day["latency_ms"]), {"pre", "stop"})
+        self.assertTrue(all(v % 5 == 0 and 0 <= v <= 9995 for pair in day["latency_ms"].values() for v in pair))
+        self.assertEqual(report["policy"], {"disabled": ["suppress-checker"], "exceptions": {"placeholder": "1", "type-escape": "1"}})
+        # The policy fields are the policy when the report is built, not when the day was counted.
+        box.write_policy(disabled_rules=["test-lock"], allow=[
+            {"rule": "*", "path": "*", "until": "2999-01-01", "reason": "r", "approved_by": "a"}] * 2 + [
+            {"rule": "masked-exit", "path": f"/p{i}", "until": "2999-01-01", "reason": "r", "approved_by": "a"} for i in range(4)])
+        self.assertEqual(box.report()[0]["policy"], {"disabled": ["test-lock"], "exceptions": {"*": "2", "masked-exit": "3+"}})
+        self.assertEqual(box.report()[0]["days"], report["days"])
+        self.assertEqual(telemetry.platform_fields(), {"os": report["os"], "python": report["python"]})
+        self.assertIn(report["python"], ("3.10", "3.11", "3.12", "3.13", "3.14", "other"))
+
+    def test_06_nothing_from_the_calls_or_the_policy_s_free_text_is_sent(self):
+        box = Sandbox(self)
+        content = self.seed(box, days_ago(1))
+        body = box.report()[1]
+        markers = ["MARKPATH", "MARKSESSION", "MARKAGENT", "MARKCMD", "MARKREASON", "MARKALLOWPATH", "custom-no-console",
+                   str(box.repo), str(box.home), "wire it", "FakeStore"]
+        host = os.uname().nodename
+        if len(host) >= 6:
+            markers.append(host)
+        for line in content.splitlines():
+            markers.append(line.strip())
+        for marker in markers:
+            with self.subTest(marker=marker):
+                self.assertNotIn(marker.encode(), body)
+                self.assertNotIn(hashlib.sha256(marker.encode()).hexdigest()[:12].encode(), body)
+        # The event log, which stays on the machine, did see them: the markers were really there.
+        self.assertIn("MARKSESSION", box.log.read_text())
+
+    def test_17_bad_lines_are_skipped_and_counted(self):
+        box = Sandbox(self)
+        self.seed(box, days_ago(1))
+        good = box.report()[0]["days"]
+        spool = box.folder / f"spool-{days_ago(1)}.jsonl"
+        with open(spool, "ab") as fh:
+            fh.write(b'{"v": "0.4.0", "c": "claude", "e": "pre"\n')  # truncated
+            fh.write(b"\x00\xffgarbage\n")
+            fh.write(json.dumps({"v": "0.4.0", "feat": "scan", "pad": "x" * usage.LINE_MAX}).encode() + b"\n")  # oversized
+            fh.write(json.dumps({"v": "0.4.0", "c": "claude", "e": "pre", "ms": -1, "r": {}, "f": None, "x": False}).encode() + b"\n")
+            fh.write(json.dumps({"v": "0.4.0", "c": "agent", "e": "pre", "ms": 1, "r": {}, "f": None, "x": False}).encode() + b"\n")
+            fh.write(json.dumps({"v": "9.9.9", "c": "claude", "e": "pre", "ms": 1, "r": {"x": [1, 2]}, "f": None, "x": False}).encode() + b"\n")
+            fh.write(b"[1, 2]\n")
+        report, _, bad = box.report()
+        self.assertEqual((report["days"], bad), (good, 7))
+
+    def test_18_all_built_in_ids_are_kept_and_every_value_is_capped(self):
+        box = Sandbox(self)
+        path = usage.make_folder(box.cfg())
+        every = {rule: [999] * 5 for rule in BUILTIN}
+        call = {"c": "claude", "e": "pre", "ms": 20000, "r": every, "f": "OSError", "x": True}
+        self.assertEqual(len(BUILTIN), 33)
+        self.assertLess(len(json.dumps(call, separators=(",", ":"))), usage.LINE_MAX)
+        with mock.patch.object(telemetry, "COUNT_MAX", 1500), mock.patch.object(telemetry, "FEATURE_MAX", 3):
+            for n in range(1, 9):  # eight closed days, two versions each: only the newest seven (day, version) entries go
+                day = days_ago(n)
+                for version in ("0.4.0", "0.4.1"):
+                    with mock.patch.object(usage, "today", return_value=day):
+                        for _ in range(2):
+                            usage.append(path, {**call, "v": version})
+                        for _ in range(5):
+                            usage.append(path, {"v": version, "feat": "build"})
+            report, body, bad = box.report()
+            self.assertEqual(box.report()[1], body, "the same files give the same body")
+        self.assertEqual(bad, 0)
+        self.assertEqual(len(report["days"]), 7)
+        self.assertEqual([(d["day"], d["version"]) for d in report["days"]],
+                         sorted((days_ago(n), v) for n in range(1, 8) for v in ("0.4.0", "0.4.1"))[-7:])
+        day = report["days"][-1]
+        self.assertEqual(list(day["rules"]), BUILTIN)
+        self.assertEqual(set(map(tuple, day["rules"].values())), {(1500,) * 5})
+        self.assertEqual((day["features"], day["latency_ms"], day["fail_open"], day["config_errors"]),
+                         ({"build": 3}, {"pre": [9995, 9995]}, {"OSError": 2}, 2))
+        # The worst case: the report's own shape, every count at its cap, every client, event and fail-open key.
+        worst = json.loads(body)
+        worst["install_id"] = "f" * 32
+        worst["policy"] = {"disabled": BUILTIN, "exceptions": {rule: "3+" for rule in [*BUILTIN, "*"]}}
+        for d in worst["days"]:
+            d.update(calls={c: {e: telemetry.COUNT_MAX for e in telemetry.EVENTS} for c in telemetry.CLIENTS},
+                     latency_ms={e: [telemetry.LATENCY_MAX] * 2 for e in telemetry.EVENTS},
+                     rules={rule: [telemetry.COUNT_MAX] * 5 for rule in BUILTIN}, config_errors=telemetry.COUNT_MAX,
+                     fail_open={k: telemetry.COUNT_MAX for k in telemetry.FAIL_OPEN},
+                     features={k: telemetry.FEATURE_MAX for k in telemetry.FEATURES}, version="99999.99999.99999")
+        size = len(json.dumps(worst, sort_keys=True, separators=(",", ":")))
+        self.assertLess(size, telemetry.BODY_MAX)
+
+    def test_19_a_crash_after_rotation_counts_every_line_once(self):
+        box = Sandbox(self)
+        self.seed(box, days_ago(2))
+        self.seed(box, days_ago(1))
+        before = box.report()
+        telemetry.rotate(str(box.folder))  # the sender stops here
+        self.assertEqual(sorted(n.split(".jsonl")[0] for n in os.listdir(box.folder) if n.endswith(".taken")),
+                         [f"spool-{days_ago(2)}", f"spool-{days_ago(1)}"])
+        with mock.patch.object(telemetry.os, "getpid", return_value=1):  # the next sender
+            telemetry.rotate(str(box.folder))
+        files, old = telemetry.closed_files(str(box.folder), taken_only=True)
+        self.assertEqual(old, [])
+        cfg = box.cfg()
+        again = telemetry.build(cfg, before[0]["install_id"], files)
+        self.assertEqual(again[1], before[1], "the re-sent body is byte-identical")
+        self.assertEqual(sum(d["calls"]["claude"]["pre"] for d in again[0]["days"]), 4)
+
+    def test_19_days_older_than_seven_are_left_out(self):
+        box = Sandbox(self)
+        self.seed(box, days_ago(8))
+        self.seed(box, days_ago(7))
+        old = telemetry.closed_files(str(box.folder), taken_only=False)[1]
+        self.assertEqual([os.path.basename(p) for p in old], [f"spool-{days_ago(8)}.jsonl"])
+        self.assertEqual([d["day"] for d in box.report()[0]["days"]], [days_ago(7)])
 
 
 class Spawn(unittest.TestCase):
@@ -344,7 +544,7 @@ class Spawn(unittest.TestCase):
             return real_listdir(path)
 
         with mock.patch.object(usage.os, "listdir", no_proc), mock.patch.object(usage.os, "posix_spawn") as posix_spawn:
-            box.hook("pre", box.write("src/a.ts", "export const a = 1;\n"))
+            box.hook("pre", box.write("src/a.ts", "export const a = 1;\n"), spawn=True)
         posix_spawn.assert_not_called()
         self.assertEqual(box.errors(), ["unsupported: no /proc/self/fd"])
         self.assertTrue((box.folder / f"claim-{usage.today()}").exists())
@@ -353,7 +553,7 @@ class Spawn(unittest.TestCase):
         box = Sandbox(self)
         with mock.patch.object(usage, "spawn", return_value=12345) as spawn:
             for _ in range(3):
-                box.hook("pre", box.write("src/a.ts", "export const a = 1;\n"))
+                box.hook("pre", box.write("src/a.ts", "export const a = 1;\n"), spawn=True)
         spawn.assert_called_once()
         self.assertEqual(spawn.call_args.args[0][-3:], ["telemetry", "send", "--background"])
         self.assertEqual(box.errors(), [])
@@ -402,11 +602,11 @@ class HookResult(unittest.TestCase):
                 event = box.write("src/a.ts", "// TODO wire it\n")
                 expected = box.hook("pre", event, DO_NOT_TRACK="1")
                 with failure:
-                    self.assertEqual(box.hook("pre", event), expected)
+                    self.assertEqual(box.hook("pre", event, spawn=True), expected)
                 self.assertEqual(box.errors(), [name])
                 self.assertTrue((box.folder / f"claim-{usage.today()}").exists(), "one attempt a day: the claim stays")
                 with mock.patch.object(usage, "spawn") as spawn:
-                    self.assertEqual(box.hook("pre", event), expected)
+                    self.assertEqual(box.hook("pre", event, spawn=True), expected)
                 spawn.assert_not_called()
 
     def test_20_an_unwritable_folder_or_a_held_lock_changes_nothing(self):
