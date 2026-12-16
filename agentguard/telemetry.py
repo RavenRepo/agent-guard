@@ -200,7 +200,7 @@ def post(body: bytes) -> str | None:
     try:
         with opener.open(request, timeout=TIMEOUT) as response:
             return None if 200 <= response.status < 300 else f"HTTP {response.status}"
-    except urllib.error.HTTPError as e:  # 3xx, 4xx and 5xx: the files stay for the next day's send
+    except urllib.error.HTTPError as e:  # 3xx, 4xx and 5xx: _send keeps the files, except for MALFORMED
         e.close()
         return f"HTTP {e.code}"
     except (OSError, ValueError, http.client.HTTPException) as e:  # no connection, a timeout, TLS, a garbled answer
@@ -236,8 +236,8 @@ def read_id(path: str) -> str | None:
 def send() -> tuple[int, str]:
     """Send the closed days now: the exit code and a line for the user. Consent is checked from a fresh policy load
     after taking send.lock and again just before connecting, so a `telemetry off` that ran meanwhile wins. On a 2xx
-    the files sent are deleted; on anything else they stay, and the next day's send carries them again (up to seven
-    days), which the endpoint treats as the same report."""
+    the files sent are deleted, and on one of the MALFORMED answers too; on anything else they stay, and the next day's
+    send carries them again (up to seven days), which the endpoint treats as the same report."""
     cfg = C.load()
     on, why = usage.consent(os.environ, cfg)
     if not on:

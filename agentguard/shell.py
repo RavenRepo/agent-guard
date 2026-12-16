@@ -83,8 +83,9 @@ LINK_FIND = (" This find follows links (-L or -follow), so it may reach files wh
 PROC_SUB = (" A shell or patch tool here reads its input from a process substitution or the command around one (<( ), >( ) or "
             "zsh's =( ), or after < <( )), which the hook can't read, so it can't check what it runs: write the commands in the "
             "command itself, or the patch to a file, then apply that file in the next command.")
-PYTHON_RE = re.compile(r"python[0-9.]*")
+PYTHON_RE = re.compile(r"(?:python|pypy)[0-9.]*")
 SHELL_STRINGS = {"sh", "bash", "zsh", "dash", "ksh", "script"}  # run a command string; script(1) on a pseudo-terminal
+SHELL_WORDS = {"!", "{", "if", "then", "elif", "else", "while", "until", "do", "exec"}  # may come before the program
 WRITE_FLAGS_RE = re.compile(r"^-[a-zA-Z]*i")
 
 
@@ -400,14 +401,18 @@ def tokens(seg: str) -> list[str]:
     """A command's program and arguments: past assignments and wrappers (sudo, env, xargs and their options), and
     without its redirections, wherever they stand (see command_parts). A command of redirections only keeps them."""
     words, _, redirs = parts(seg)
-    toks = list(words)
+    return unwrap(list(words)) if words else list(redirs)
+
+
+def unwrap(toks: list[str]) -> list[str]:
+    """The command past the variable assignments and wrappers before its program, and the wrappers' options."""
     while toks and re.match(r"^\w+=", toks[0]):
         toks = toks[1:]
     while toks and os.path.basename(toks[0]) in WRAPPERS:
         toks = toks[1:]
         while toks and (toks[0].startswith("-") or re.match(r"^\d+[smh]?$", toks[0]) or re.match(r"^\w+=", toks[0])):
             toks = toks[1:]
-    return toks if words else list(redirs)
+    return toks
 
 
 PROG_TYPES = {"vitest": "tests", "jest": "tests", "mocha": "tests", "pytest": "tests", "playwright": "tests",
@@ -506,27 +511,39 @@ def agent_guard_args(toks: list[str]) -> list[str] | None:
         return toks[1:]
     if not PYTHON_RE.fullmatch(os.path.basename(toks[0])):
         return None
-    rest = toks[1:]
-    while rest:
-        t, rest = rest[0], rest[1:]
+    i = 1
+    while i < len(toks):
+        t, i = toks[i], i + 1
         if not t.startswith("-") or t == "-":
-            return rest if os.path.basename(t) == "agent-guard" else None
+            return toks[i:] if os.path.basename(t) == "agent-guard" else None
+        if t == "--check-hash-based-pycs":  # the one long option with a value
+            i += 1
         if t.startswith("--"):
             continue
         for j, ch in enumerate(t[1:], 1):  # short flags may be grouped: -Bm agentguard, -magentguard
             if ch in "cmWX":  # the four that take a value
-                value, rest = (t[j + 1:], rest) if t[j + 1:] else (rest[0] if rest else "", rest[1:])
+                value = t[j + 1:] or (toks[i] if i < len(toks) else "")
+                i += 0 if t[j + 1:] else 1
                 if ch in "cm":
-                    return rest if ch == "m" and value == "agentguard" else None
+                    return toks[i:] if ch == "m" and value in ("agentguard", "agentguard.__main__") else None
                 break
     return None
 
 
-def telemetry_on(toks: list[str]) -> bool:
+def telemetry_on(toks: list[str], expand=lambda t: t) -> bool:
     """`agent-guard telemetry on`, however it is started, also from a command string given to a shell or script(1)."""
-    if os.path.basename(toks[0]) in RUNNERS:  # uv run, uvx, poetry run and the like: the program they start
-        toks = toks[next((k for k, t in enumerate(toks) if os.path.basename(t) == "agent-guard"
-                          or PYTHON_RE.fullmatch(os.path.basename(t))), 0):]
+    while toks and toks[0] in SHELL_WORDS:
+        toks = toks[1:]
+    # An unknown variable alone expands to nothing; a word holding one, such as a -c string, stays as written.
+    toks = [x if x is not None else t for t, x in ((t, expand(t)) for t in toks)
+            if x is not None or not re.fullmatch(r"\$\{?\w+\}?", t)]
+    lead = next((os.path.basename(t) for t in toks if not re.match(r"^\w+=", t)), "")
+    toks = unwrap(toks)
+    if not toks:
+        return False
+    if lead in WRAPPERS or lead in RUNNERS:  # past their own options (sudo, timeout, uv run, uvx) to what they start
+        toks = toks[next((k for k, t in enumerate(map(os.path.basename, toks))
+                          if t == "agent-guard" or t in SHELL_STRINGS or PYTHON_RE.fullmatch(t)), 0):]
     args = agent_guard_args(toks)
     if args is not None:
         return [a for a in args if not a.startswith("-")][:2] == ["telemetry", "on"]
@@ -535,8 +552,19 @@ def telemetry_on(toks: list[str]) -> bool:
             nested = t[len("--command="):] if t.startswith("--command=") else \
                 toks[i + 1] if (t == "--command" or re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", t)) and i + 1 < len(toks) else None
             if nested is not None:
-                return any(telemetry_on(sub) for sub in (tokens(sg) for sg in split_ops(nested)[0]) if sub)
+                return opts_in(nested, expand)
+    if os.path.basename(toks[0]) == "script":  # BSD and macOS: script [-q] [-t time] file command...
+        i = 1
+        while i < len(toks) and toks[i].startswith("-"):
+            i += 2 if toks[i] == "-t" else 1
+        return telemetry_on(toks[i + 1:], expand)
     return False
+
+
+def opts_in(line: str, expand=lambda t: t) -> bool:
+    """Whether a command line runs `agent-guard telemetry on`: in any of its commands as the shell splits them, only at
+    operators outside quotes (see split_quoted), each read with its redirections apart (see command_parts)."""
+    return any(telemetry_on(list(parts(seg)[0]), expand) for seg in split_quoted(CONTINUED_RE.sub(r"\1", line))[0])
 
 
 def patch_findings(text: str, cwd: str, cfg: dict, rules: list[Rule], reverse: bool = False,
@@ -1508,6 +1536,6 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
         for p in PATCH_BLOCK_RE.findall(cmd):
             for d in sorted(blind if p in applied else appliers - {cwd}):
                 out += patch_findings(p, d, cfg, rules)
-    if any(telemetry_on(t) for t in (expanded(tokens(sg)) for sg in split_ops(shell)[0]) if t):
+    if opts_in(shell, expand):
         add("telemetry-opt-in", shell)
     return out

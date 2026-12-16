@@ -1241,7 +1241,6 @@ class ShellRules(Base):
         self.refused(bash("git worktree add /tmp/wt HEAD"), "repo-copy")
         self.passed(bash("cp -r fixtures/one /tmp/fx"))
 
-
     def test_telemetry_opt_in(self):
         for cmd in ("agent-guard telemetry on", "/usr/local/bin/agent-guard telemetry on", "./bin/agent-guard telemetry on",
                     "python3 -m agentguard telemetry on", "python3 -B -m agentguard telemetry on",
@@ -1257,7 +1256,25 @@ class ShellRules(Base):
                     # A pseudo-terminal from script(1), or a shell's command string, starts it just the same.
                     "script -qc 'agent-guard telemetry on' /dev/null", "script -q -c \"python3 -m agentguard telemetry on\" /dev/null",
                     "script --command 'agent-guard telemetry on' /dev/null", "bash -c 'agent-guard telemetry on'",
-                    "sh -ec 'cd /srv; agent-guard telemetry on'"):
+                    "sh -ec 'cd /srv; agent-guard telemetry on'", "bash -c 'agent-guard telemetry on; echo hi'",
+                    "bash -lc 'agent-guard telemetry on && echo $?'", "bash -c 'agent-guard telemetry on || echo failed'",
+                    "bash -c 'agent-guard telemetry on | cat'", "bash -c 'agent-guard telemetry on\necho hi'",
+                    "sudo bash -c 'agent-guard telemetry on; echo hi'", "script -qc 'agent-guard telemetry on; true' /dev/null",
+                    "script --command='agent-guard telemetry on; true' /dev/null", "FOO='a;b' agent-guard telemetry on",
+                    "script -q /dev/null agent-guard telemetry on",  # BSD and macOS script(1): the command follows the file
+                    # Redirects, a continued line, subshells, command substitution and the shell's own words.
+                    "agent-guard telemetry on>/dev/null", "agent-guard telemetry 2>/dev/null on", ">/dev/null agent-guard telemetry on",
+                    "agent-guard \\\ntelemetry on", "(agent-guard telemetry on)", "{ agent-guard telemetry on; }",
+                    "! agent-guard telemetry on", "if true; then agent-guard telemetry on; fi", "exec agent-guard telemetry on",
+                    "echo $(agent-guard telemetry on)", "echo `agent-guard telemetry on`", "echo \"$(agent-guard telemetry on)\"",
+                    # Past a wrapper's or runner's own options, and a redirection that names its descriptor.
+                    "sudo -u agent agent-guard telemetry on", "timeout -s KILL 60 agent-guard telemetry on",
+                    "env -u HOME python3 -m agentguard telemetry on", "uv run --with x agent-guard telemetry on",
+                    "sudo -u agent bash -c 'agent-guard telemetry on'", "{fd}>log agent-guard telemetry on",
+                    "python3 -m agentguard.__main__ telemetry on", "pypy3 -m agentguard telemetry on",
+                    "python3 --check-hash-based-pycs always -m agentguard telemetry on",
+                    # bash reads $'\'' as one quote character; a lexer that doesn't must not hide what follows.
+                    "echo $'\\'' ; agent-guard telemetry on ; echo \"'\""):
             with self.subTest(cmd=cmd):
                 code, err = bash(cmd)
                 self.refused((code, err), "telemetry-opt-in")
@@ -1268,11 +1285,17 @@ class ShellRules(Base):
                      "telemetry-opt-in")
         for cmd in ("agent-guard telemetry status", "agent-guard telemetry off", "agent-guard telemetry send --dry-run",
                     "python3 -m agentguard telemetry off", "AGENT_GUARD_TELEMETRY=0 agent-guard telemetry status",
-                    "uv run agent-guard telemetry status", "uvx agent-guard telemetry off",
+                    "uv run agent-guard telemetry status", "uvx agent-guard telemetry off", "sudo -u agent agent-guard telemetry off",
                     "echo 'agent-guard telemetry on'", "grep -n 'telemetry on' docs/TELEMETRY.md",
                     "git commit -m 'Say how agent-guard telemetry on works'", "agent-guard rules on",
                     "python3 -m agentguard.other telemetry on", "python3 -c 'print(1)' telemetry on",
-                    "script -qc 'agent-guard telemetry status' /dev/null", "bash -c 'echo agent-guard telemetry on'"):
+                    "script -qc 'agent-guard telemetry status' /dev/null", "bash -c 'echo agent-guard telemetry on'",
+                    # The words quoted after a `;`, `|` or a new line are text, not a command.
+                    "git commit -m \"Refuse opt-in\n\nagent-guard telemetry on now needs a terminal\"",
+                    "grep -E \"status|agent-guard telemetry on\" docs/TELEMETRY.md", "rg 'telemetry-opt-in|agent-guard telemetry on' docs",
+                    "echo \"run this; agent-guard telemetry on\"", "git commit -m \"Docs; agent-guard telemetry on is user-only\"",
+                    "gh pr create --body \"Summary\n\nagent-guard telemetry on is refused\"",
+                    "cat > notes.md <<'EOF'\nagent-guard telemetry on\nEOF"):
             with self.subTest(cmd=cmd):
                 self.passed(bash(cmd))
 
