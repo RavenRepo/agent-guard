@@ -5,15 +5,18 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import signal
+import sys
 import time
 
-from . import VERSION
+from . import VERSION, self_command
 from . import config as C
 
 OFF_VALUES = ("0", "false", "off", "no")
 LINE_MAX = 4096         # bytes in one spool line; the largest possible line is about 1.5 KB
 SPOOL_MAX = 1 << 20     # bytes in one day's spool file
 COUNT_MAX = 999         # per rule and disposition, in one line
+NULL = os.devnull       # the sender's stdin, stdout and stderr
 
 
 def consent(env, cfg: dict) -> tuple[bool, str]:
@@ -106,6 +109,62 @@ def append(path: str, line: dict) -> str | None:
     return None
 
 
+def claim(path: str) -> bool:
+    """Whether this process is the first today to claim the day's send: one attempt a day, kept even if it fails, so
+    unsent days wait on disk for the next day's sender."""
+    try:
+        os.close(os.open(os.path.join(path, f"claim-{today()}"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        return False
+    return True
+
+
+def sender_argv() -> list[str]:
+    """This same copy of agent-guard, with the hook's own isolation flag, as `telemetry send --background`."""
+    cmd = self_command()
+    return [cmd[0], *(["-I"] if sys.flags.isolated else []), *cmd[1:], "telemetry", "send", "--background"]
+
+
+def spawn(argv: list[str]) -> int | None:
+    """Start the sender detached, and return its pid, or None where it can't be started safely. It gets /dev/null for
+    stdin, stdout and stderr and a session of its own, so the client never waits on it; every other inheritable
+    descriptor, the client's or native code's, is closed. Linux only: elsewhere there is no /proc/self/fd to list."""
+    try:
+        names = os.listdir("/proc/self/fd")
+    except OSError:
+        return None
+    close = []
+    for name in names:  # the hook has one thread, so nothing opens a descriptor between listing and spawning
+        fd = int(name)
+        if fd > 2:
+            try:
+                if os.get_inheritable(fd):
+                    close.append((os.POSIX_SPAWN_CLOSE, fd))
+            except OSError:  # the listing's own descriptor, closed once the listing was read
+                continue
+    actions = [(os.POSIX_SPAWN_OPEN, 0, NULL, os.O_RDONLY, 0), (os.POSIX_SPAWN_OPEN, 1, NULL, os.O_WRONLY, 0),
+               (os.POSIX_SPAWN_OPEN, 2, NULL, os.O_WRONLY, 0), *close]
+    signals = (signal.SIGALRM, signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    try:
+        return os.posix_spawn(argv[0], argv, os.environ, file_actions=actions, setsid=True, setsigmask=(), setsigdef=signals)
+    except NotImplementedError:  # a Python built without POSIX_SPAWN_SETSID: the sender calls setsid() itself first
+        return os.posix_spawn(argv[0], argv, os.environ, file_actions=actions, setsigmask=(), setsigdef=signals)
+
+
+def note(cfg: dict, line: dict) -> None:
+    """Append a line and, for the first line of the UTC day, start the sender. Failures go to the event log."""
+    path = make_folder(cfg)
+    skipped = append(path, line)
+    if skipped and skipped != "spool full":  # a full day is a stated bound, not worth a line per call
+        log_error(cfg, skipped)
+    if claim(path):
+        try:
+            if spawn(sender_argv()) is None:
+                log_error(cfg, "unsupported: no /proc/self/fd")
+        except (OSError, ValueError, NotImplementedError) as exc:  # posix_spawn's own failures: the claim stays
+            log_error(cfg, type(exc).__name__)
+
+
 def hook_line(started: float, client: str | None, tally: dict) -> dict:
     """One hook call: version, client, event, latency in ms, each built-in rule's dispositions, why it failed open and
     whether the policy or a rule pack had errors. Nothing else from the call is kept."""
@@ -120,8 +179,6 @@ def after_hook(started: float, client: str | None, tally: dict) -> None:
     try:
         if not cfg or not tally.get("event") or not consent(os.environ, cfg)[0]:
             return
-        skipped = append(make_folder(cfg), hook_line(started, client, tally))
-        if skipped and skipped != "spool full":  # a full day is a stated bound, not worth a line per call
-            log_error(cfg, skipped)
+        note(cfg, hook_line(started, client, tally))
     except Exception as exc:  # the decision stands; only this call's count is lost
         log_error(cfg, type(exc).__name__)

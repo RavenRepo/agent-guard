@@ -7,6 +7,9 @@ import io
 import json
 import os
 from pathlib import Path
+import select
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -21,6 +24,22 @@ sys.path.insert(0, str(ROOT))
 from agentguard import hook, hookcli, telemetry, usage
 
 BIN = ROOT / "bin" / "agent-guard"
+DEAD_ENDPOINT = "http://127.0.0.1:1/v1/report"  # nothing listens on port 1: a send there fails at once
+
+
+def package_copy(dest: Path, endpoint: str) -> Path:
+    """A copy of the package for a test that starts a real sender: its report address is the test's loopback server,
+    rewritten in the copy, because the product has no way to change it. Returns the copy's launcher."""
+    for part in ("agentguard", "bin"):
+        shutil.copytree(ROOT / part, dest / part, ignore=shutil.ignore_patterns("__pycache__"))
+    return dest / "bin" / "agent-guard"
+
+
+def reap(pid):
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)
+    with contextlib.suppress(ChildProcessError):
+        os.waitpid(pid, 0)
 
 # The off switches a host or CI may set: removed wherever a test needs the report on.
 SWITCHES = ("DO_NOT_TRACK", "AGENT_GUARD_TELEMETRY", "CI")
@@ -45,6 +64,14 @@ class Sandbox:
         self.folder = self.state / "telemetry"
         self.policy = self.root / "policy.json"
         self.write_policy(**policy)
+        self.endpoint = DEAD_ENDPOINT
+        self.launcher = None
+
+    def package(self):
+        """The launcher of this sandbox's package copy, which sends to self.endpoint."""
+        if self.launcher is None:
+            self.launcher = package_copy(self.root / f"pkg-{time.monotonic_ns()}", self.endpoint)
+        return self.launcher
 
     def write_policy(self, **policy):
         base = {"log": str(self.log), "state_dir": str(self.state), "rule_packs": [str(self.pack)], "telemetry": True}
@@ -59,8 +86,9 @@ class Sandbox:
         """Run the hook in this process, as the entry point does: (exit code, stdout, stderr)."""
         argv = ["hook", kind, "--config", str(self.policy), *(["--client", client] if client else [])]
         out, err = io.StringIO(), io.StringIO()
+        sender = [sys.executable, "-B", str(self.package()), "telemetry", "send", "--background"]
         with mock.patch.dict(os.environ, self.env(**env), clear=True), mock.patch.object(sys, "stdin", io.StringIO(json.dumps(event))), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                mock.patch.object(usage, "sender_argv", return_value=sender), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = hookcli.main(argv, time.monotonic())
         return code, out.getvalue(), err.getvalue()
 
@@ -87,9 +115,9 @@ class Sandbox:
         path = self.folder / f"spool-{day or usage.today()}.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    def run_hook(self, kind, event, bin_path=BIN, **env):
-        """Run the hook as its own process, as a client does."""
-        return subprocess.run([sys.executable, str(bin_path), "hook", kind, "--config", str(self.policy), "--client", "codex"],
+    def run_hook(self, kind, event, **env):
+        """Run the hook as its own process from the package copy, as a client does."""
+        return subprocess.run([sys.executable, str(self.package()), "hook", kind, "--config", str(self.policy), "--client", "codex"],
                               input=json.dumps(event), capture_output=True, text=True, env=self.env(**env))
 
 
@@ -223,7 +251,7 @@ class Spool(unittest.TestCase):
         self.assertIsInstance(pre["ms"], int)
         box.hook("pre", box.write("src/a.ts", "export const a = 1;\n"))
         self.assertEqual((box.folder / "id").read_text(), install_id)
-        self.assertEqual(sorted(os.listdir(box.folder)), ["id", f"spool-{usage.today()}.jsonl", "spool.lock"])
+        self.assertEqual(sorted(os.listdir(box.folder)), [f"claim-{usage.today()}", "id", f"spool-{usage.today()}.jsonl", "spool.lock"])
 
     def test_16_a_writer_holding_the_lock_finishes_before_the_rename(self):
         box = Sandbox(self)
@@ -276,7 +304,65 @@ class Spool(unittest.TestCase):
         lines = box.spool()
         self.assertEqual(len(lines), 200)
         self.assertEqual({(line["c"], json.dumps(line["r"])) for line in lines}, {("codex", '{"placeholder": [1, 0, 0, 0, 0]}')})
-        self.assertEqual(sorted(n for n in os.listdir(box.folder) if not n.startswith("spool-")), ["id", "spool.lock"])
+        self.assertEqual(sorted(n for n in os.listdir(box.folder) if not n.startswith("spool-")),
+                         [f"claim-{usage.today()}", "id", "spool.lock"])
+
+
+class Spawn(unittest.TestCase):
+    """The daily claim and the detached sender."""
+
+    def test_10_the_sender_holds_no_descriptor_of_the_hook(self):
+        out = Path(tempfile.mkdtemp(prefix="agent-guard-spawn-"))
+        self.addCleanup(shutil.rmtree, out, True)
+        probe = "import os, sys, time; open(sys.argv[1], 'w').write(repr([os.readlink(f'/proc/self/fd/{i}') for i in range(3)])); time.sleep(3)"
+        for leak in (False, True):
+            with self.subTest(leak=leak):
+                r, w = os.pipe()
+                os.set_inheritable(w, True)  # as a client's or native code's descriptor may be
+                with mock.patch.object(usage.os, "get_inheritable", return_value=False) if leak else contextlib.nullcontext(), \
+                        mock.patch.object(usage.os, "posix_spawn", wraps=os.posix_spawn) as posix_spawn:
+                    pid = usage.spawn([sys.executable, "-c", probe, str(out / "fds")])
+                self.assertIs(posix_spawn.call_args_list[0].kwargs["setsid"], True)
+                self.addCleanup(reap, pid)
+                os.close(w)
+                ready = select.select([r], [], [], 0.5)[0]
+                if leak:  # the check can fail: a descriptor left open keeps the pipe open in the child
+                    self.assertEqual(ready, [])
+                else:
+                    self.assertEqual((ready, os.read(r, 1)), ([r], b""), "the child must not hold the write end")
+                os.close(r)
+                reap(pid)
+        self.assertEqual((out / "fds").read_text(), repr(["/dev/null"] * 3))
+
+    def test_10_without_proc_there_is_no_spawn(self):
+        box = Sandbox(self)
+        real_listdir = os.listdir
+
+        def no_proc(path="."):
+            if path == "/proc/self/fd":
+                raise FileNotFoundError(path)
+            return real_listdir(path)
+
+        with mock.patch.object(usage.os, "listdir", no_proc), mock.patch.object(usage.os, "posix_spawn") as posix_spawn:
+            box.hook("pre", box.write("src/a.ts", "export const a = 1;\n"))
+        posix_spawn.assert_not_called()
+        self.assertEqual(box.errors(), ["unsupported: no /proc/self/fd"])
+        self.assertTrue((box.folder / f"claim-{usage.today()}").exists())
+
+    def test_the_first_call_of_the_day_claims_and_spawns_once(self):
+        box = Sandbox(self)
+        with mock.patch.object(usage, "spawn", return_value=12345) as spawn:
+            for _ in range(3):
+                box.hook("pre", box.write("src/a.ts", "export const a = 1;\n"))
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args.args[0][-3:], ["telemetry", "send", "--background"])
+        self.assertEqual(box.errors(), [])
+
+    def test_the_sender_runs_this_copy_with_the_hook_s_isolation(self):
+        self.assertEqual(usage.sender_argv()[-3:], ["telemetry", "send", "--background"])
+        with mock.patch.object(usage, "self_command", return_value=["/py", "-B", "/lib/bin/agent-guard"]), \
+                mock.patch.object(usage.sys, "flags", mock.Mock(isolated=1)):
+            self.assertEqual(usage.sender_argv(), ["/py", "-I", "-B", "/lib/bin/agent-guard", "telemetry", "send", "--background"])
 
 
 class HookResult(unittest.TestCase):
@@ -305,6 +391,23 @@ class HookResult(unittest.TestCase):
         with mock.patch.object(usage, "consent", side_effect=OSError("boom")):
             failing = box.hook("pre", box.write("src/a.ts", "export const a = 1;\n"))
         self.assertEqual(failing, box.hook("pre", box.write("src/a.ts", "export const a = 1;\n"), DO_NOT_TRACK="1"))
+
+    def test_20_a_failed_spawn_changes_nothing_and_keeps_the_claim(self):
+        failures = {"NotImplementedError": mock.patch.object(usage.os, "posix_spawn", side_effect=NotImplementedError),
+                    "OSError": mock.patch.object(usage.os, "posix_spawn", side_effect=OSError(7, "E2BIG")),
+                    "FileNotFoundError": mock.patch.object(usage, "NULL", "/nonexistent/null")}
+        for name, failure in failures.items():
+            with self.subTest(failure=name):
+                box = Sandbox(self)
+                event = box.write("src/a.ts", "// TODO wire it\n")
+                expected = box.hook("pre", event, DO_NOT_TRACK="1")
+                with failure:
+                    self.assertEqual(box.hook("pre", event), expected)
+                self.assertEqual(box.errors(), [name])
+                self.assertTrue((box.folder / f"claim-{usage.today()}").exists(), "one attempt a day: the claim stays")
+                with mock.patch.object(usage, "spawn") as spawn:
+                    self.assertEqual(box.hook("pre", event), expected)
+                spawn.assert_not_called()
 
     def test_20_an_unwritable_folder_or_a_held_lock_changes_nothing(self):
         box = Sandbox(self)
