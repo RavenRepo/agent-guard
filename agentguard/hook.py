@@ -29,6 +29,12 @@ UNCHECKED = ("agent-guard hit an internal error and did not check this command; 
              "report it, or switch to warn mode.")
 SHELL_TOOLS = {"Bash", "shell", "exec_command", "local_shell", "unified_exec", "container.exec"}
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+# What the last hook call did, for the opt-in usage report (usage.after_hook reads it once the decision is final):
+# the event, each built-in rule's hits as [refused, would_refuse, logged, excepted, unresolved], why it couldn't check
+# the call, whether the policy or a rule pack had errors, and the loaded policy. Custom rule ids are never counted.
+TALLY: dict = {}
+FAIL_OPEN = (("RecursionError", RecursionError), ("OSError", OSError), ("KeyError", KeyError), ("ValueError", ValueError),
+             ("TypeError", TypeError))
 
 
 def collect_strings(obj, key=None, out=None):
@@ -112,8 +118,10 @@ def pre_check(event: dict, cfg: dict, rules: list[R.Rule], cwd: str) -> list[R.F
         # The guard's own files, state and log sit outside most workspaces: protect them wherever the agent is.
         findings = [f for f in findings if f.rule == "guard-tamper" or mine[f.path or cwd]]
     first: dict[tuple, R.Finding] = {}
-    for f in sorted((f for f in findings if not allowed(f, cfg)), key=lambda f: f.mode != "block"):
-        first.setdefault((f.rule, f.path), f)
+    excepted: dict[tuple, R.Finding] = {}
+    for f in sorted(findings, key=lambda f: f.mode != "block"):
+        (excepted if allowed(f, cfg) else first).setdefault((f.rule, f.path), f)
+    count(list(excepted.values()), [], cfg, False)  # the usage report counts what an exception let through
     return list(first.values())
 
 
@@ -187,9 +195,24 @@ def report(findings: list[R.Finding], more: int = 0) -> str:
     return "\n".join(lines)
 
 
-def record(findings: list[R.Finding], cfg: dict, event: dict, kind: str, more: int = 0) -> list[R.Finding]:
+def count(findings: list[R.Finding], live: list[R.Finding], cfg: dict, let_through: bool) -> None:
+    """Add each built-in rule's hits to TALLY by what became of them: excepted (an allow entry or disabled_rules),
+    logged (a warn rule), would_refuse (a block rule under a warn policy), unresolved (a claim let through as an
+    unresolved verdict) or refused."""
+    kept = {id(f) for f in live}
+    tally = TALLY.setdefault("rules", {})
+    for f in findings:
+        if f.rule in TALLY.get("builtin", ()):
+            slot = (3 if id(f) not in kept else 2 if f.mode == "warn" else 1 if cfg.get("mode") == "warn"
+                    else 4 if let_through else 0)
+            tally.setdefault(f.rule, [0, 0, 0, 0, 0])[slot] += 1
+
+
+def record(findings: list[R.Finding], cfg: dict, event: dict, kind: str, more: int = 0,
+           let_through: bool = False) -> list[R.Finding]:
     """Log the findings that no exception covers, and how many more there are, and return them."""
     live = [f for f in findings if not allowed(f, cfg)]
+    count(findings, live, cfg, let_through)
     if live:
         log_event(cfg, {"ts": now(), "kind": kind, "mode": cfg.get("mode"), "tool": event.get("tool_name"),
                         "cwd": event.get("cwd"), "session": event.get("session_id"), "host": os.uname().nodename,
@@ -241,7 +264,8 @@ def _write_json(path: str, data: dict) -> None:
 
 
 def judge(event: dict, cfg: dict, rules: list[R.Rule], transcript: str, subagent: bool) -> tuple[str, list[R.Finding]]:
-    """Why a stop can't be judged, or the findings no exception covers."""
+    """Why a stop can't be judged, or its findings: the excepted ones too, which record and decide skip and the usage
+    report counts."""
     if subagent:
         try:
             if not os.path.isfile(transcript):  # a folder or a pipe is not a transcript
@@ -251,7 +275,7 @@ def judge(event: dict, cfg: dict, rules: list[R.Rule], transcript: str, subagent
             return "the subagent transcript can't be read", []
     else:
         events = transcript_events(transcript)
-    return "", [f for f in claim_findings(last_assistant_text(event, events), events, rules) if not allowed(f, cfg)]
+    return "", claim_findings(last_assistant_text(event, events), events, rules)
 
 
 def stop(event: dict, cfg: dict, rules: list[R.Rule]) -> int:
@@ -265,27 +289,31 @@ def stop(event: dict, cfg: dict, rules: list[R.Rule]) -> int:
     agent, transcript = "", event.get("transcript_path") or ""
     subagent, why = event.get("hook_event_name") == "SubagentStop", ""
     if subagent:
+        TALLY["event"] = "subagent_stop"
         agent, transcript = str(event.get("agent_id") or ""), event.get("agent_transcript_path") or ""
         # The main transcript doesn't hold the subagent's checks, and a transcript that wasn't read would look like a
         # clean stop and resolve its verdict: judge neither.
         why = "the event has no agent_id or agent_transcript_path" if not (agent and transcript) else ""
     try:
-        why, findings = (why, []) if why else F.in_time(judge, event, cfg, rules, transcript, subagent)  # not the writing below
+        why, found = (why, []) if why else F.in_time(judge, event, cfg, rules, transcript, subagent)  # not the writing below
     except F.DeadlinePassed:
+        TALLY["fail_open"] = "other"
         log_event(cfg, {"ts": now(), "kind": "stop-not-judged", "session": session, **({"agent": agent} if agent else {}),
                         "cwd": cwd, "host": os.uname().nodename, "reason": f"the stop check couldn't finish in {F.HOOK_SECONDS:g} seconds"})
         print("{}")
         return 0
     if why:
+        TALLY["fail_open"] = "subagent_not_judged"
         log_event(cfg, {"ts": now(), "kind": "subagent-not-judged", "session": session, "agent": agent or None, "cwd": cwd,
                         "host": os.uname().nodename, "reason": why})
         print("{}")
         return 0
+    findings = [f for f in found if not allowed(f, cfg)]
     blocking = [f for f in findings if f.mode == "block"]  # a warn-mode rule only logs
     verdict_path = _session_file(cfg, "verdicts", session, agent) if session else ""
     counter_path = _session_file(cfg, "stops", session, agent) if session else ""
     if not blocking:
-        record(findings, cfg, event, "stop")
+        record(found, cfg, event, "stop")
         if verdict_path and _read_json(verdict_path).get("status") == "unresolved":
             _write_json(verdict_path, {**_read_json(verdict_path), "status": "resolved", "resolved_at": now()})
         if counter_path and os.path.exists(counter_path):
@@ -299,8 +327,8 @@ def stop(event: dict, cfg: dict, rules: list[R.Rule]) -> int:
     if cfg.get("mode") != "warn" and blocks < cfg.get("stop_blocks", 2):
         if counter_path:
             _write_json(counter_path, {"blocks": blocks + 1, "ts": now()})
-        return decide(findings, cfg, event, "stop")
-    record(findings, cfg, event, "stop")  # warn mode, or the refusal limit was reached
+        return decide(found, cfg, event, "stop")
+    record(found, cfg, event, "stop", let_through=True)  # warn mode, or the refusal limit was reached
     verdict = {"status": "unresolved", "session": session, "cwd": cwd, "host": os.uname().nodename, "ts": now(),
                "mode": cfg.get("mode"), "findings": [{"rule": f.rule, "text": f.text[:200]} for f in blocking]}
     if agent:
@@ -341,9 +369,11 @@ def unchecked(cfg: dict, kind: str, error: str | BaseException, tool=None, messa
 def run(kind: str, config_file: str | None = None) -> int:
     cfg: dict = {}  # until the policy is loaded: the defaults' mode, enforce
     event: dict = {}
+    TALLY.clear()
+    TALLY.update(event=kind, cfg=cfg, rules={}, fail_open=None, config_error=False)
     try:
         F.start_deadline()  # the call's time counts from its start
-        cfg = C.load(config_file)
+        cfg = TALLY["cfg"] = C.load(config_file)
         try:
             raw = sys.stdin.read()
             event = json.loads(raw)  # empty input is not an event either
@@ -359,10 +389,13 @@ def run(kind: str, config_file: str | None = None) -> int:
                 "settings apply. Every tool call is refused until the file is fixed: a person, outside the agent, should repair it "
                 "or remove it (no file means the defaults apply)."))
         if not isinstance(event, dict):  # the payload stays out of the log
+            TALLY["fail_open"] = "bad_event"
             return unchecked(cfg, kind, "the hook event is not a JSON object")
         configure_shell(cfg)
         rules, errors = R.load(cfg)
+        TALLY["builtin"] = {*R.BUILTIN, *(r.id for r in rules if r.pack == R.CORE_PACK)}
         if errors or cfg.get("_errors"):
+            TALLY["config_error"] = True
             log_event(cfg, {"ts": now(), "kind": "config-error", "errors": (cfg.get("_errors", []) + errors)[:20]})
         cwd = event.get("cwd") or os.getcwd()
         if kind == "pre":
@@ -383,5 +416,6 @@ def run(kind: str, config_file: str | None = None) -> int:
                 return 0
             return stop(event, cfg, rules)
     except Exception as exc:  # an internal error: logged, and in enforce mode a tool call is refused (see unchecked)
+        TALLY["fail_open"] = next((name for name, kind_ in FAIL_OPEN if isinstance(exc, kind_)), "other")
         return unchecked(cfg, kind, exc, event.get("tool_name") if isinstance(event, dict) else None)
     return 0

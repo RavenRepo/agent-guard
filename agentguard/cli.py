@@ -254,6 +254,7 @@ def main(argv=None) -> int:
     h = sub.add_parser("hook", help="harness hook: reads the event on stdin")
     h.add_argument("event", choices=["pre", "stop"])
     h.add_argument("--config", help="the policy file (registrations pin it; it overrides every other source)")
+    h.add_argument("--client", choices=["claude", "codex"], help="the client that runs the hook (registrations name it)")
     rl = sub.add_parser("rules", help="list the rules, or check rule packs")
     rl.add_argument("action", choices=["list", "check"], nargs="?", default="list")
     rl.add_argument("packs", nargs="*")
