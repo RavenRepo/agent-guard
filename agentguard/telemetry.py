@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import collections
 import datetime as _dt
+import errno
 import fcntl
+import http.client
 import json
 import math
 import os
@@ -50,8 +52,8 @@ FEATURES = ("scan", "prove", "build")
 COUNT_MAX, FEATURE_MAX, LATENCY_MAX = 99999, 999, 9995
 DAYS_MAX = 7            # days kept and sent; older closed days are deleted unsent
 BODY_MAX = 32 * 1024    # bytes; the endpoint refuses more too
-SPOOL_RE = re.compile(r"spool-(\d{4}-\d{2}-\d{2})\.jsonl")
-TAKEN_RE = re.compile(r"spool-(\d{4}-\d{2}-\d{2})\.jsonl\.\d+\.taken")
+SPOOL_RE = re.compile(r"spool-([0-9]{4}-[0-9]{2}-[0-9]{2})\.jsonl")  # ASCII digits: a file name's day is sent
+TAKEN_RE = re.compile(r"spool-([0-9]{4}-[0-9]{2}-[0-9]{2})\.jsonl\.[0-9]+\.taken")
 VERSION_RE = re.compile(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}")  # the report server's limit; anything else is "other"
 
 
@@ -87,8 +89,16 @@ def closed_files(path: str, taken_only: bool) -> tuple[list[str], list[str]]:
     for name in sorted(os.listdir(path)):
         m = TAKEN_RE.fullmatch(name) or (None if taken_only else SPOOL_RE.fullmatch(name))
         if m and m.group(1) < today:
-            (keep if m.group(1) >= oldest else old).append(os.path.join(path, name))
+            (keep if m.group(1) >= oldest and _is_date(m.group(1)) else old).append(os.path.join(path, name))
     return keep, old
+
+
+def _is_date(text: str) -> bool:
+    try:
+        _dt.date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
 
 
 def _counts(value, size: int) -> list[int] | None:
@@ -117,13 +127,13 @@ def aggregate(files: list[str], builtin: set[str]) -> tuple[list[dict], int]:
             for raw in fh:
                 try:
                     line = json.loads(raw) if len(raw) <= usage.LINE_MAX else None
-                except ValueError:
+                except (ValueError, RecursionError):  # not JSON, or nested past the parser's limit
                     line = None
                 feature = isinstance(line, dict) and line.get("feat") in FEATURES and len(line) == 2
                 rules = line.get("r") if isinstance(line, dict) else None
                 call = (isinstance(rules, dict) and line.get("c") in CLIENTS and line.get("e") in EVENTS
                         and type(line.get("ms")) is int and line["ms"] >= 0 and all(_counts(v, 5) for v in rules.values())
-                        and (line.get("f") is None or line.get("f") in FAIL_OPEN) and type(line.get("x")) is bool)
+                        and "f" in line and (line["f"] is None or line["f"] in FAIL_OPEN) and type(line.get("x")) is bool)
                 if not (feature or call) or not isinstance(line.get("v"), str):
                     bad += 1
                     continue
@@ -134,7 +144,7 @@ def aggregate(files: list[str], builtin: set[str]) -> tuple[list[dict], int]:
                     _add(entry["features"], line["feat"], 1, FEATURE_MAX)
                     continue
                 _add(entry["calls"].setdefault(line["c"], {}), line["e"], 1, COUNT_MAX)
-                latencies[(day, version)][line["e"]].append(line["ms"])
+                latencies[(day, version)][line["e"]].append(min(line["ms"], LATENCY_MAX))
                 for rule, counts in rules.items():
                     if rule in builtin:
                         total = entry["rules"].setdefault(rule, [0, 0, 0, 0, 0])
@@ -190,7 +200,7 @@ def post(body: bytes) -> str | None:
     except urllib.error.HTTPError as e:  # 3xx, 4xx and 5xx: the files stay for the next day's send
         e.close()
         return f"HTTP {e.code}"
-    except (OSError, ValueError) as e:  # URLError, a refused connection, a timeout, a TLS failure
+    except (OSError, ValueError, http.client.HTTPException) as e:  # no connection, a timeout, TLS, a garbled answer
         return f"{type(e).__name__}: {getattr(e, 'reason', e)}"[:200]
 
 
@@ -265,9 +275,11 @@ def _send(path: str, cfg: dict) -> tuple[int, str]:
     if not files:
         return 0, "nothing to send"
     usage.make_folder(cfg)
-    report, body, bad = build(cfg, read_id(path), files)
+    install_id = read_id(path)
+    report, body, bad = build(cfg, install_id, files)
     skipped = f"{bad} bad spool line(s) skipped" if bad else None
-    error = f"the report is {len(body)} bytes, over {BODY_MAX}" if len(body) > BODY_MAX else None
+    error = (f"the report is {len(body)} bytes, over {BODY_MAX}" if len(body) > BODY_MAX
+             else None if install_id else "the install id is missing or not 32 hex characters")
     if not error:
         if not usage.consent(os.environ, C.load())[0]:  # check 2, just before connecting
             return 0, "telemetry is off: nothing was sent"
@@ -469,8 +481,25 @@ def turn_off() -> int:
                 time.sleep(0.1)
         spool = os.open(os.path.join(folder, "spool.lock"), os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(spool, fcntl.LOCK_EX)
-            shutil.rmtree(folder)
+            while True:  # a hook holds it only for one append; a stopped one must not hang off
+                try:
+                    fcntl.flock(spool, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        print(f"telemetry is off and no send is running, but a hook holds {folder}/spool.lock, so the "
+                              "folder stays. Run `agent-guard telemetry off` again to delete it.", file=sys.stderr)
+                        return 1
+                    time.sleep(0.1)
+            for attempt in (1, 2):  # a hook that loaded the policy before off may add a file while it is deleted
+                try:
+                    shutil.rmtree(folder)
+                    break
+                except OSError as e:
+                    if attempt == 2 or e.errno != errno.ENOTEMPTY:
+                        print(f"telemetry is off and no send is running, but {folder} couldn't be deleted ({e.strerror}). "
+                              "Run `agent-guard telemetry off` again to delete it.", file=sys.stderr)
+                        return 1
         finally:
             os.close(spool)
     finally:

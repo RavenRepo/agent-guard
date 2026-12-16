@@ -283,8 +283,10 @@ def ask_telemetry(args, prep) -> tuple[bool | None, str]:
 
 
 def store_answer(paths: Paths, prep, args, answer: bool) -> None:
-    """The run's first change: the answer in the policy, or on a new host the whole policy install would write."""
-    policy = prep.policy if prep.policy is not None else new_policy(paths, prep.user.pw_dir, prep.enforce_paths, args.mode)
+    """The run's first change: the answer in the policy, or on a new host the whole policy install would write. The
+    policy is read again here: the question may have waited a minute, and a change made meanwhile stays."""
+    current = read_text(paths.config)
+    policy = json.loads(current) if current is not None else new_policy(paths, prep.user.pw_dir, prep.enforce_paths, args.mode)
     atomic_write(paths.config, json.dumps({**policy, "telemetry": answer}, indent=2) + "\n")
 
 

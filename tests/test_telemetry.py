@@ -2,6 +2,7 @@
 `telemetry` commands. Nothing here reaches the public network: report servers run on 127.0.0.1."""
 import concurrent.futures
 import contextlib
+import errno
 import fcntl
 import hashlib
 import http.server
@@ -12,6 +13,7 @@ from pathlib import Path
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -276,10 +278,10 @@ class Sandbox:
         path = self.folder / f"spool-{day or usage.today()}.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    def run_hook(self, kind, event, **env):
+    def run_hook(self, kind, event, timeout=60, **env):
         """Run the hook as its own process from the package copy, as a client does."""
         return subprocess.run([sys.executable, str(self.package()), "hook", kind, "--config", str(self.policy), "--client", "codex"],
-                              input=json.dumps(event), capture_output=True, text=True, env=self.env(**env))
+                              input=json.dumps(event), capture_output=True, text=True, env=self.env(**env), timeout=timeout)
 
 
 ON = {"telemetry": True, "_path": "/policy.json"}
@@ -457,6 +459,33 @@ class Spool(unittest.TestCase):
         self.assertEqual(usage.append(path, {"big": "y" * usage.LINE_MAX}), "line too long")
         self.assertEqual(day_file.stat().st_size, usage.SPOOL_MAX)
 
+    def test_a_fifo_or_a_symlink_in_place_of_the_spool_never_holds_or_redirects_the_hook(self):
+        box = Sandbox(self)
+        event = box.write("src/a.ts", "// TODO wire it\n")
+        expected = box.run_hook("pre", event, DO_NOT_TRACK="1")
+        usage.make_folder(box.cfg())
+        spool = box.folder / f"spool-{usage.today()}.jsonl"
+        os.mkfifo(spool)  # nothing reads it: a blocking open would hold the hook past its client's 10-second timeout
+        p = box.run_hook("pre", event, timeout=5)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (expected.returncode, expected.stdout, expected.stderr))
+        self.assertEqual(box.errors(), ["OSError"])  # ENXIO, at once
+        reader = os.open(spool, os.O_RDONLY | os.O_NONBLOCK)  # with a reader the open succeeds: nothing is written
+        try:
+            p = box.run_hook("pre", event, timeout=5)
+            self.assertEqual(os.read(reader, 4096), b"")
+        finally:
+            os.close(reader)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (expected.returncode, expected.stdout, expected.stderr))
+        self.assertEqual(box.errors()[-1], "spool not a regular file")
+        spool.unlink()
+        outside = box.root / "outside.txt"
+        outside.write_text("not the spool\n")
+        spool.symlink_to(outside)
+        p = box.run_hook("pre", event, timeout=5)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (expected.returncode, expected.stdout, expected.stderr))
+        self.assertEqual(outside.read_text(), "not the spool\n")
+        self.assertEqual(box.errors()[-1], "OSError")
+
     def test_21_parallel_hooks_and_a_rotating_sender_lose_no_line_silently(self):
         box = Sandbox(self)
         event = box.write("src/a.ts", "// TODO wire it\n")
@@ -500,6 +529,30 @@ class Spool(unittest.TestCase):
 
 class Report(unittest.TestCase):
     """The sender's report: closed keys, built-in rules only, caps, and the same files always giving the same body."""
+
+    def test_lines_that_could_crash_the_sender_are_skipped_or_capped(self):
+        box = Sandbox(self)
+        usage.make_folder(box.cfg())
+        good = {"v": VERSION, "c": "claude", "e": "pre", "ms": 10, "r": {}, "f": None, "x": False}
+        lines = [json.dumps(good), json.dumps({k: v for k, v in good.items() if k != "f"}),  # no "f"
+                 json.dumps({**good, "ms": 10 ** 400}),  # too large to divide as a float
+                 "[" * 2000 + "]" * 2000]  # nested past the JSON parser's recursion limit, inside 4 KiB
+        (box.folder / f"spool-{days_ago(1)}.jsonl").write_text("\n".join(lines) + "\n")
+        report, _, bad = box.report()
+        (day,) = report["days"]
+        self.assertEqual((bad, day["calls"], day["latency_ms"]), (2, {"claude": {"pre": 2}}, {"pre": [10, telemetry.LATENCY_MAX]}))
+
+    def test_only_ascii_calendar_dates_become_days(self):
+        box = Sandbox(self)
+        usage.make_folder(box.cfg())
+        line = json.dumps({"v": VERSION, "feat": "scan"}) + "\n"
+        for name in ("spool-2026-12-01.jsonl", "spool-2026-11-31.jsonl", "spool-2026-11-\u06630.jsonl"):
+            (box.folder / name).write_text(line)
+        with mock.patch.object(usage, "today", return_value="2026-12-07"), \
+                mock.patch.object(telemetry, "oldest_day", return_value="2026-11-30"):
+            keep, old = telemetry.closed_files(str(box.folder), taken_only=False)
+        self.assertEqual([os.path.basename(p) for p in keep], ["spool-2026-12-01.jsonl"])
+        self.assertEqual([os.path.basename(p) for p in old], ["spool-2026-11-31.jsonl"], "not a date: deleted unsent")
 
     def test_05_the_report_holds_every_field_and_only_built_in_rules(self):
         box = Sandbox(self)
@@ -699,6 +752,36 @@ class Sending(unittest.TestCase):
         by_version = {d["version"]: d["latency_ms"]["stop"] for d in days}
         self.assertEqual(by_version["0.0.5"], [5, 1000])
         self.assertEqual(by_version["0.0.7"], [9995, 9995])
+
+    def test_11_a_garbled_answer_keeps_the_days(self):
+        box = self.seeded()
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+
+        def answer():  # read the whole request, then answer with something that isn't HTTP
+            conn, _ = listener.accept()
+            with conn:
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    data += conn.recv(65536)
+                head, _, body = data.partition(b"\r\n\r\n")
+                length = int(next(h.split(b":")[1] for h in head.split(b"\r\n") if h.lower().startswith(b"content-length:")))
+                while len(body) < length:
+                    body += conn.recv(65536)
+                conn.sendall(b"not http at all\r\n\r\n")
+
+        threading.Thread(target=answer, daemon=True).start()
+        self.assertEqual(box.send(f"http://127.0.0.1:{listener.getsockname()[1]}/v1/report"), (0, ""))
+        self.assertTrue(box.sender_state()["last_error"].startswith("BadStatusLine"), box.sender_state())
+        self.assertEqual(len(box.taken()), 1)
+
+    def test_a_bad_install_id_is_never_sent(self):
+        box = self.seeded()
+        server = Server(self)
+        (box.folder / "id").write_text("not an id\n")
+        self.assertEqual(box.send(server.url), (0, ""))
+        self.assertEqual((server.connections, len(box.taken())), (0, 1))
+        self.assertEqual(box.sender_state()["last_error"], "the install id is missing or not 32 hex characters")
 
     def test_only_rule_ids_the_server_knows_can_be_sent(self):
         self.assertEqual(BUILTIN, SERVER_IDS, "a built-in rule was added or removed: the report server must learn it first")
@@ -1070,6 +1153,40 @@ class Commands(unittest.TestCase):
             holder.stdout.readline()
             code = box.cli("off")[0]
         self.assertEqual((code, box.folder.exists()), (0, False))
+
+    def test_15_off_never_hangs_on_a_hook_holding_the_spool_lock(self):
+        box = Sandbox(self)
+        box.seed(days_ago(1))
+        code = ("import fcntl, os, sys, time; fd = os.open(sys.argv[1], os.O_RDWR); fcntl.flock(fd, fcntl.LOCK_SH); "
+                "print('held', flush=True); time.sleep(30)")
+        result = {}
+        with subprocess.Popen([sys.executable, "-c", code, str(box.folder / "spool.lock")], stdout=subprocess.PIPE, text=True) as holder:
+            holder.stdout.readline()  # a hook stopped while it appends
+            with mock.patch.object(telemetry, "OFF_WAIT", 0.5):
+                off = threading.Thread(target=lambda: result.update(off=box.cli("off")), daemon=True)
+                off.start()
+                off.join(10)
+            holder.kill()
+        self.assertFalse(off.is_alive(), "off waited for the spool lock without a limit")
+        code, _, err = result["off"]
+        self.assertEqual(code, 1)
+        self.assertIn("spool.lock, so the folder stays", err)
+        self.assertEqual((box.policy_says(), box.folder.exists()), (False, True))
+
+    def test_off_deletes_the_folder_when_a_late_hook_adds_a_file(self):
+        box = Sandbox(self)
+        box.seed(days_ago(1))
+        real, calls = shutil.rmtree, []
+
+        def racing(path, *args, **kwargs):  # the first try meets a file a straggler hook added
+            calls.append(path)
+            if len(calls) == 1:
+                raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(telemetry.shutil, "rmtree", racing):
+            code, _, err = box.cli("off")
+        self.assertEqual((code, err, box.folder.exists(), len(calls)), (0, "", False, 2))
 
     def test_15_root_waits_for_senders_by_their_command_line(self):
         box = Sandbox(self)

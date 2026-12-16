@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import signal
+import stat
 import sys
 import time
 
@@ -17,6 +18,8 @@ LINE_MAX = 4096         # bytes in one spool line; the largest possible line is 
 SPOOL_MAX = 1 << 20     # bytes in one day's spool file
 COUNT_MAX = 999         # per rule and disposition, in one line
 NULL = os.devnull       # the sender's stdin, stdout and stderr
+# A FIFO or a stalled file must not hold the hook past its client's timeout, and a symlink must not redirect a write.
+SAFE = os.O_NOFOLLOW | os.O_NONBLOCK
 
 
 def consent(env, cfg: dict) -> tuple[bool, str]:
@@ -42,8 +45,11 @@ def log_error(cfg: dict | None, error: str) -> None:
     record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "kind": "telemetry-error", "error": error}
     try:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record) + "\n")
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK, 0o666)
+        try:
+            os.write(fd, (json.dumps(record) + "\n").encode())
+        finally:
+            os.close(fd)
     except (OSError, ValueError):
         return  # neither the report nor the event log can be written: nothing records this failure (a stated limit)
 
@@ -65,7 +71,7 @@ def make_folder(cfg: dict) -> str:
     if os.path.exists(target):
         return path
     tmp = os.path.join(path, f".id.{os.getpid()}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | SAFE, 0o600)
     try:
         os.write(fd, (os.urandom(16).hex() + "\n").encode())
     finally:
@@ -87,7 +93,7 @@ def append(path: str, line: dict) -> str | None:
     data = (json.dumps(line, separators=(",", ":"), sort_keys=True) + "\n").encode()
     if len(data) > LINE_MAX:
         return "line too long"
-    lock = os.open(os.path.join(path, "spool.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    lock = os.open(os.path.join(path, "spool.lock"), os.O_RDWR | os.O_CREAT | SAFE, 0o600)
     try:
         for _ in range(10):
             try:
@@ -97,9 +103,12 @@ def append(path: str, line: dict) -> str | None:
                 time.sleep(0.001)
         else:
             return "spool locked"
-        fd = os.open(os.path.join(path, f"spool-{today()}.jsonl"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        fd = os.open(os.path.join(path, f"spool-{today()}.jsonl"), os.O_WRONLY | os.O_APPEND | os.O_CREAT | SAFE, 0o600)
         try:
-            if os.fstat(fd).st_size + len(data) > SPOOL_MAX:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                return "spool not a regular file"
+            if info.st_size + len(data) > SPOOL_MAX:
                 return "spool full"
             os.write(fd, data)
         finally:

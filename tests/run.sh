@@ -15,6 +15,8 @@ if [ ${#hide[@]} -gt 0 ]; then
   exec /usr/bin/bwrap --dev-bind / / "${hide[@]}" -- bash "$PWD/run.sh" "$@"
 fi
 export AGENT_GUARD_CONFIG=/nonexistent/agent-guard.json
+# No test run counts toward a real usage report; the telemetry tests that need it on clear this in their own processes.
+export DO_NOT_TRACK=1
 # An unclosed file is an error in every Python process the tests start, not only in the suite's own.
 export PYTHONWARNINGS=error::ResourceWarning
 python3 -B ../bin/agent-guard selftest

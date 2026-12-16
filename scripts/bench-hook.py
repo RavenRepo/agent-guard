@@ -35,6 +35,9 @@ def main() -> None:
     p.add_argument("--runs", type=int, default=200)
     p.add_argument("checkouts", nargs="*", type=Path)
     args = p.parse_args()
+    if os.path.exists("/etc/agent-guard/config.json"):  # it wins over AGENT_GUARD_CONFIG for the senders this starts
+        sys.exit("bench-hook: this host has a system policy, which would decide for the senders the benchmark starts. "
+                 "Run it under /usr/bin/bwrap --dev-bind / / --tmpfs /etc/agent-guard, as tests/run.sh does.")
     cpu = next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
                 if line.startswith("model name")), platform.processor())
     print(f"cpu: {cpu}; python: {platform.python_version()} ({sys.executable}); {args.runs} calls per row")

@@ -14,7 +14,7 @@ agent-guard guards AI coding agents: Claude Code and Codex hooks refuse shortcut
 ```sh
 scripts/check.sh                   # CI's lint, self-scan and test checks; needs uv
 bash tests/run.sh < /dev/null      # the rule self-test and every test
-cd tests && AGENT_GUARD_CONFIG=/nonexistent/x.json python3 -B -m unittest test_rules   # one module
+cd tests && AGENT_GUARD_CONFIG=/nonexistent/x.json DO_NOT_TRACK=1 python3 -B -m unittest test_rules   # one module
 bin/agent-guard rules check        # validate a rule pack and run its examples
 bin/agent-guard scan origin/main   # the content and path rules over your branch
 ```

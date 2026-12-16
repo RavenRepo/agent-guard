@@ -270,6 +270,16 @@ class Question(unittest.TestCase):
             installer.write_config(paths, os.path.expanduser("~" + USER), [], None, installer.Log(paths.logs))
         return json.loads(paths.config.read_text())
 
+    def test_a_change_made_while_the_question_waits_stays(self):
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text(json.dumps({"mode": "warn"}))
+        paths = installer.Paths(str(self.root))
+        args = types.SimpleNamespace(agent_user=USER, enforce_paths="", mode=None)
+        prep = installer.prepare_install(args, paths)
+        self.config.write_text(json.dumps({"mode": "enforce"}))  # an operator's edit during the 60 seconds
+        installer.store_answer(paths, prep, args, False)
+        self.assertEqual(self.policy(), {"mode": "enforce", "telemetry": False})
+
     def test_no_question_without_a_terminal_a_switch_or_with_an_answer(self):
         cases = [({}, {"DO_NOT_TRACK": "1"}), ({}, {"AGENT_GUARD_TELEMETRY": "0"}), ({}, {"CI": "true"}), ({"telemetry": True}, {}),
                  ({"telemetry": False}, {})]
