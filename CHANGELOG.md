@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-16
+
 ### Changed
 - **CI checks that a pull request changing code changes `CHANGELOG.md` too.** The new Changelog workflow runs `scripts/changelog-check.sh`, which passes changes only to docs, the website, tests, Markdown files and the issue and pull request templates, and the `skip-changelog` label waives it; removing the label brings the check back. Deleting `CHANGELOG.md` doesn't count, and the check fails when git can't compute the pull request's changes. It runs on its own, so adding or removing the label doesn't rerun the tests.
 - **The hook starts faster.** `agent-guard hook`, which every tool call runs, loads only the hook's own modules, not the rest of the command line, such as `prove`'s HTTP server.
@@ -193,7 +195,8 @@ The first internal version. It combines two prototypes built on 2026-11-26: one 
 - **`agent-guard replay`** measures a rule against recorded sessions before enforcing it.
 - **A system install** with root-owned files, managed Claude settings, warn mode by default, a planted-fault proof and undo.
 
-[Unreleased]: https://github.com/RavenRepo/agent-guard/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/RavenRepo/agent-guard/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/RavenRepo/agent-guard/releases/tag/v0.3.4
 [0.3.3]: https://github.com/RavenRepo/agent-guard/releases/tag/v0.3.3
 [0.3.2]: https://github.com/RavenRepo/agent-guard/releases/tag/v0.3.2
 [0.3.1]: https://github.com/RavenRepo/agent-guard/releases/tag/v0.3.1
