@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 
 from agentguard import VERSION
 from agentguard import config as C
-from agentguard import cli, hook, hookcli, telemetry, usage
+from agentguard import cli, hook, hookcli, mcp, prove, telemetry, usage
 
 BIN = ROOT / "bin" / "agent-guard"
 DEAD_ENDPOINT = "http://127.0.0.1:1/v1/report"  # nothing listens on port 1: a send there fails at once
@@ -178,10 +178,16 @@ class Sandbox:
 
     def cli(self, *args, endpoint=None, **env):
         """`agent-guard telemetry ARGS` in this process: (exit code, stdout, stderr)."""
+        return self.command(["telemetry", *args], endpoint, **env)
+
+    def command(self, argv, endpoint=None, day=None, **env):
+        """`agent-guard ARGV` in this process, with no sender started: (exit code, stdout, stderr)."""
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, self.env(**env), clear=True), mock.patch.object(telemetry, "ENDPOINT", endpoint or DEAD_ENDPOINT), \
-                mock.patch.object(telemetry.os, "setsid"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cli.main(["telemetry", *args])
+                mock.patch.object(telemetry.os, "setsid"), mock.patch.object(usage, "spawn", return_value=4242), \
+                mock.patch.object(usage, "today", return_value=day) if day else contextlib.nullcontext(), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(argv)
         return code, out.getvalue(), err.getvalue()
 
     def policy_says(self):
@@ -1113,6 +1119,61 @@ class Commands(unittest.TestCase):
         self.assertIn("telemetry stays on: you can't change", err)
         self.assertIn("sudo agent-guard telemetry off", err)
         self.assertEqual((box.policy_says(), box.folder.exists()), (True, True))
+
+
+class Features(unittest.TestCase):
+    """Test 23: scan, prove and guarded builds count once each; prove's own probe hooks never count."""
+
+    COMMANDS = (["scan", "HEAD", "--repo", "."], ["prove", "--disposable", "warn"],
+                ["run", "--repo", "r", "--contract", "c", "--out", "o"], ["serve", "--repo", "r", "--contract", "c", "--out", "o"],
+                ["verify", "--repo", "r", "--contract", "c", "--bundle", "b", "--commit", "x"], ["version"], ["rules"],
+                ["telemetry", "status"])
+
+    def run_all(self, box, **env):
+        ok = {"client": "claude", "status": "ok"}
+        codes = []
+        with mock.patch.object(prove, "prove_claude", return_value=ok), mock.patch.object(prove, "prove_codex", return_value=ok), \
+                mock.patch.object(mcp, "serve_main", return_value=0), mock.patch.object(mcp, "launch", return_value=0), \
+                mock.patch.object(mcp, "verify", return_value=0):
+            for argv in self.COMMANDS:
+                codes.append(box.command(argv, day=days_ago(1), **env)[0])
+        return codes
+
+    def test_23_each_feature_counts_once(self):
+        box = Sandbox(self)
+        self.run_all(box)
+        self.assertEqual(box.spool(days_ago(1)), [{"v": VERSION, "feat": f} for f in ("scan", "prove", "build", "build", "build")])
+        (day,) = box.report()[0]["days"]
+        self.assertEqual((day["features"], day["calls"]), ({"scan": 1, "prove": 1, "build": 3}, {}))
+        self.assertTrue((box.folder / f"claim-{days_ago(1)}").exists(), "a feature use starts the day's sender like a hook")
+
+    def test_23_off_counts_nothing_and_a_failed_count_changes_nothing(self):
+        box = Sandbox(self)
+        codes = self.run_all(box, DO_NOT_TRACK="1")
+        self.assertFalse(box.folder.exists())
+        with mock.patch.object(usage, "note", side_effect=OSError("disk")):
+            self.assertEqual(self.run_all(box), codes)
+        self.assertEqual(box.errors(), ["OSError"] * 5)
+        self.assertEqual(box.spool(days_ago(1)), [])
+
+    def test_23_prove_s_probe_hooks_never_count(self):
+        self.assertEqual(prove._isolated_env(Path("/nonexistent"), {"X": "1"})["DO_NOT_TRACK"], "1")
+        server = Server(self)
+        for counted in (False, True):
+            with self.subTest(counted=counted):
+                box = Sandbox(self)
+                box.endpoint = server.url
+                env = prove._isolated_env(box.home, {})
+                if counted:  # the control: the same hook command, counted once DO_NOT_TRACK is gone
+                    del env["DO_NOT_TRACK"]
+                p = subprocess.run([sys.executable, str(box.package()), "hook", "pre", "--config", str(box.policy)],
+                                   input=json.dumps(box.write("src/a.ts", "// TODO wire it\n")), capture_output=True, text=True, env=env)
+                self.assertEqual(p.returncode, 2, p.stderr)
+                self.assertEqual(box.folder.exists(), counted)
+                if counted:
+                    self.assertEqual(len(box.spool()), 1)
+        time.sleep(0.5)
+        self.assertEqual(server.connections, 0)
 
 
 class Spawn(unittest.TestCase):

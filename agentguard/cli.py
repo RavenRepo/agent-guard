@@ -11,7 +11,7 @@ import re
 import subprocess
 import sys
 
-from . import VERSION, mcp, telemetry
+from . import VERSION, mcp, telemetry, usage
 from . import config as C
 from . import files as F
 from . import rules as R
@@ -248,6 +248,10 @@ def cmd_replay(args) -> int:
     return 0
 
 
+# The commands the usage report counts, by the name it counts them under (docs/TELEMETRY.md).
+FEATURES = {"scan": "scan", "prove": "prove", "run": "build", "serve": "build", "verify": "build"}
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="agent-guard", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -304,6 +308,8 @@ def main(argv=None) -> int:
     tm.add_argument("--background", action="store_true", help=argparse.SUPPRESS)  # how the hook starts it: prints nothing
     sub.add_parser("version")
     args = p.parse_args(argv)
+    if args.cmd in FEATURES:
+        usage.note_feature(C.load(), FEATURES[args.cmd])
     if args.cmd == "hook":
         return run_hook(args.event, args.config)
     if args.cmd == "prove":

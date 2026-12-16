@@ -182,3 +182,12 @@ def after_hook(started: float, client: str | None, tally: dict) -> None:
         note(cfg, hook_line(started, client, tally))
     except Exception as exc:  # the decision stands; only this call's count is lost
         log_error(cfg, type(exc).__name__)
+
+
+def note_feature(cfg: dict, name: str) -> None:
+    """Count one use of a CLI feature (scan, prove or build) in the usage report. It never raises and never prints."""
+    try:
+        if consent(os.environ, cfg)[0]:
+            note(cfg, {"v": VERSION, "feat": name})
+    except Exception as exc:  # the command runs either way; only this count is lost
+        log_error(cfg, type(exc).__name__)
