@@ -4,6 +4,7 @@ Everything here reads files with the standard library (ast and re), so it runs w
 see import statements, not importlib or __import__ calls, and the workflow checks read the .yml files in
 .github/workflows."""
 import ast
+import datetime as _dt
 import itertools
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -209,16 +211,30 @@ jobs:
 class HookStartup(unittest.TestCase):
     def test_the_hook_loads_only_its_own_modules(self):
         # Every tool call runs the hook, so the rest of the command line (prove's HTTP server, the guarded-build MCP
-        # server) must not load with it.
-        env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
-        env["AGENT_GUARD_CONFIG"] = "/nonexistent/agent-guard.json"
-        p = subprocess.run([sys.executable, "-X", "importtime", str(in_checkout("bin/agent-guard")), "hook", "pre"],
-                           input='{"tool_name": "Read", "tool_input": {}}', capture_output=True, text=True, env=env)
-        self.assertEqual(p.returncode, 0, p.stderr[-2000:])
-        loaded = {line.rsplit("|", 1)[-1].strip() for line in p.stderr.splitlines() if line.startswith("import time:")}
-        self.assertIn("agentguard.hook", loaded)
-        for module in ("agentguard.cli", "agentguard.prove", "agentguard.mcp", "agentguard.broker", "http.server"):
-            self.assertNotIn(module, loaded)
+        # server) must not load with it, and with telemetry on or off nothing that can connect does (test 24).
+        with tempfile.TemporaryDirectory() as home:
+            policy = Path(home, "policy.json")
+            policy.write_text(json.dumps({"telemetry": True}))
+            folder = Path(home, ".local/state/agent-guard/telemetry")
+            folder.mkdir(parents=True, mode=0o700)
+            # Today's sender has started already, so this call only appends its line.
+            (folder / f"claim-{_dt.datetime.now(_dt.timezone.utc).date().isoformat()}").touch()
+            env = {k: v for k, v in os.environ.items()
+                   if not k.startswith("AGENT_GUARD_") and k not in ("DO_NOT_TRACK", "CI")}
+            for telemetry, config in (("off", "/nonexistent/agent-guard.json"), ("on", str(policy))):
+                with self.subTest(telemetry=telemetry):
+                    p = subprocess.run([sys.executable, "-X", "importtime", str(in_checkout("bin/agent-guard")), "hook", "pre"],
+                                       input='{"tool_name": "Read", "tool_input": {}}', capture_output=True, text=True,
+                                       env={**env, "HOME": home, "AGENT_GUARD_CONFIG": config})
+                    self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+                    loaded = {line.rsplit("|", 1)[-1].strip() for line in p.stderr.splitlines() if line.startswith("import time:")}
+                    self.assertIn("agentguard.hook", loaded)
+                    for module in ("agentguard.cli", "agentguard.prove", "agentguard.mcp", "agentguard.broker", "http.server",
+                                   "agentguard.telemetry", "urllib.request", "http.client", "ssl", "socket"):
+                        self.assertNotIn(module, loaded)
+            spooled = list(folder.glob("spool-*.jsonl"))
+            if os.geteuid() != 0:  # root never counts
+                self.assertEqual(len(spooled), 1, "the on case took the telemetry path")
 
     def test_the_hook_s_help_and_usage_errors_read_as_the_command_line_s(self):
         launcher = str(in_checkout("bin/agent-guard"))
