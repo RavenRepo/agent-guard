@@ -108,6 +108,16 @@ class Config(unittest.TestCase):
         cfg = dict(C.DEFAULTS, stop_blocks=3)
         self.assertEqual((C.validate(cfg), cfg["stop_blocks"]), ([], 3))
 
+    def test_telemetry_must_be_a_boolean(self):
+        for value in ("true", 1, 0, None, [], "yes"):
+            cfg = dict(C.DEFAULTS, telemetry=value)
+            self.assertEqual(C.validate(cfg), ["telemetry must be true or false; using false"], value)
+            self.assertIs(cfg["telemetry"], False)
+        for value in (True, False):
+            cfg = dict(C.DEFAULTS, telemetry=value)
+            self.assertEqual((C.validate(cfg), cfg["telemetry"]), ([], value))
+        self.assertIs(C.DEFAULTS["telemetry"], False)
+
     def test_loading_the_policy_never_raises(self):
         # The hook loads the policy before its fail-open handling.
         with tempfile.TemporaryDirectory() as tmp:
