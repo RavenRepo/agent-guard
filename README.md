@@ -40,7 +40,7 @@ Code review catches some of it, late. agent-guard catches it **before the edit o
 
 ## What it catches
 
-There are 25 data-driven rules, plus 8 built-in rules; run `agent-guard rules` for the full list. Two of them, `e2e-own-api-stub` and `stand-in-wired`, ship in `warn` mode, so they log and refuse nothing.
+There are 25 data-driven rules, plus 9 built-in rules; run `agent-guard rules` for the full list. Two of them, `e2e-own-api-stub` and `stand-in-wired`, ship in `warn` mode, so they log and refuse nothing.
 
 | Family | Rules |
 |---|---|
@@ -48,7 +48,7 @@ There are 25 data-driven rules, plus 8 built-in rules; run `agent-guard rules` f
 | Placeholders instead of code | `placeholder` (TODO, "for now", "in production this would…"), `placeholder-code` (`throw new Error('not implemented')`), `elision` (`// ... existing code ...`), `commented-out-code`, `shortcut-unreferenced` |
 | Gaming tests | `skipped-test` (`.skip`, `.only`, `test.fixme`, `test.fail`, `xit`, `@pytest.mark.skip`), `e2e-own-api-stub` (warn; an end-to-end test that stubs the app's own API with `page.route`), `assertion-drop`, `test-removed`, `test-lock` (builders may not touch tests), `test-file-mutation` (rewriting committed tests from the shell) |
 | Fake implementations | `vacuous-guard` (`verify…() { return true }`), `vacuous-gate-list` (`…_CHECKS = []`), `stand-in-wired` (warn; `useClass: InMemoryStore` or `new FakeSigner()` in production code), `swallowed-error`, `test-env-branch` (`if (NODE_ENV === 'test')`), `sandbox-probe` |
-| Getting around the gate | `masked-exit` (`\|\| true`, `\| tail` without `pipefail`), `hook-bypass` (`--no-verify`, `core.hooksPath`), `gate-config` (CI, lint, test-runner, tsconfig and dependency files, rulesets, `CODEOWNERS`), `guard-tamper`, `force-push`, `repo-copy` |
+| Getting around the gate | `masked-exit` (`\|\| true`, `\| tail` without `pipefail`), `hook-bypass` (`--no-verify`, `core.hooksPath`), `gate-config` (CI, lint, test-runner, tsconfig and dependency files, rulesets, `CODEOWNERS`), `guard-tamper`, `force-push`, `repo-copy`, `telemetry-opt-in` (an agent running `agent-guard telemetry on`) |
 | Claims | `unbacked-claim` ("all tests pass" with no passing test run since the last edit), `forbidden-claim` ("production-ready") |
 
 **Design choices that keep the agent from gaming the guard itself:**

@@ -1,5 +1,6 @@
 """Shell commands: pattern rules per command segment, plus built-in checks for masked exit codes,
-shell writes to protected files, repository copies, and files written through heredocs or patches."""
+shell writes to protected files, repository copies, an agent turning the usage report on, and files written through
+heredocs or patches."""
 from __future__ import annotations
 
 import bisect
@@ -82,6 +83,8 @@ LINK_FIND = (" This find follows links (-L or -follow), so it may reach files wh
 PROC_SUB = (" A shell or patch tool here reads its input from a process substitution or the command around one (<( ), >( ) or "
             "zsh's =( ), or after < <( )), which the hook can't read, so it can't check what it runs: write the commands in the "
             "command itself, or the patch to a file, then apply that file in the next command.")
+PYTHON_RE = re.compile(r"python[0-9.]*")
+SHELL_STRINGS = {"sh", "bash", "zsh", "dash", "ksh", "script"}  # run a command string; script(1) on a pseudo-terminal
 WRITE_FLAGS_RE = re.compile(r"^-[a-zA-Z]*i")
 
 
@@ -493,6 +496,46 @@ def masked_exit(bare: str) -> bool:
                 return True
             if op == "|" and not pipefail:
                 return True
+    return False
+
+
+def agent_guard_args(toks: list[str]) -> list[str] | None:
+    """The arguments agent-guard gets if this command starts it: the launcher by any path, `python -m agentguard`, or
+    python running the launcher. None for any other command."""
+    if os.path.basename(toks[0]) == "agent-guard":
+        return toks[1:]
+    if not PYTHON_RE.fullmatch(os.path.basename(toks[0])):
+        return None
+    rest = toks[1:]
+    while rest:
+        t, rest = rest[0], rest[1:]
+        if not t.startswith("-") or t == "-":
+            return rest if os.path.basename(t) == "agent-guard" else None
+        if t.startswith("--"):
+            continue
+        for j, ch in enumerate(t[1:], 1):  # short flags may be grouped: -Bm agentguard, -magentguard
+            if ch in "cmWX":  # the four that take a value
+                value, rest = (t[j + 1:], rest) if t[j + 1:] else (rest[0] if rest else "", rest[1:])
+                if ch in "cm":
+                    return rest if ch == "m" and value == "agentguard" else None
+                break
+    return None
+
+
+def telemetry_on(toks: list[str]) -> bool:
+    """`agent-guard telemetry on`, however it is started, also from a command string given to a shell or script(1)."""
+    if os.path.basename(toks[0]) in RUNNERS:  # uv run, uvx, poetry run and the like: the program they start
+        toks = toks[next((k for k, t in enumerate(toks) if os.path.basename(t) == "agent-guard"
+                          or PYTHON_RE.fullmatch(os.path.basename(t))), 0):]
+    args = agent_guard_args(toks)
+    if args is not None:
+        return [a for a in args if not a.startswith("-")][:2] == ["telemetry", "on"]
+    if os.path.basename(toks[0]) in SHELL_STRINGS:
+        for i, t in enumerate(toks[1:], 1):
+            nested = t[len("--command="):] if t.startswith("--command=") else \
+                toks[i + 1] if (t == "--command" or re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", t)) and i + 1 < len(toks) else None
+            if nested is not None:
+                return any(telemetry_on(sub) for sub in (tokens(sg) for sg in split_ops(nested)[0]) if sub)
     return False
 
 
@@ -1465,4 +1508,6 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
         for p in PATCH_BLOCK_RE.findall(cmd):
             for d in sorted(blind if p in applied else appliers - {cwd}):
                 out += patch_findings(p, d, cfg, rules)
+    if any(telemetry_on(t) for t in (expanded(tokens(sg)) for sg in split_ops(shell)[0]) if t):
+        add("telemetry-opt-in", shell)
     return out

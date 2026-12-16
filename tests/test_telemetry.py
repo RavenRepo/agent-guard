@@ -45,12 +45,13 @@ def setUpModule():
 def tearDownModule():
     _NO_REAL_SENDS.stop()
 BUILTIN = sorted(telemetry.builtin_ids())
-# The rule ids the report server accepts: the built-in rules at the base of the 0.4.0 branch. A rule added later is
-# refused there (400) until the server learns it.
+# The rule ids the report server accepts: the built-in rules at the base of the 0.4.0 branch, and telemetry-opt-in,
+# which this branch adds and the server must learn before it is deployed. A rule added later is refused there (400)
+# until the server learns it.
 SERVER_IDS = ["assertion-drop", "checker-weakened", "commented-out-code", "commented-out-code-py", "e2e-own-api-stub",
               "elision", "forbidden-claim", "force-push", "gate-config", "guard-tamper", "hook-bypass", "masked-exit",
               "placeholder", "placeholder-code", "repo-copy", "sandbox-probe", "shortcut-unreferenced", "skipped-test",
-              "stand-in-wired", "suppress-checker", "swallowed-error", "swallowed-error-py", "test-env-branch",
+              "stand-in-wired", "suppress-checker", "swallowed-error", "swallowed-error-py", "telemetry-opt-in", "test-env-branch",
               "test-file-mutation", "test-lock", "test-removed", "ts-expect-error", "ts-expect-error-reason", "type-escape",
               "unbacked-claim", "vacuous-gate-list", "vacuous-guard", "vacuous-guard-py"]
 
@@ -620,7 +621,7 @@ class Report(unittest.TestCase):
         path = usage.make_folder(box.cfg())
         every = {rule: [999] * 5 for rule in BUILTIN}
         call = {"c": "claude", "e": "pre", "ms": 20000, "r": every, "f": "OSError", "x": True}
-        self.assertEqual(len(BUILTIN), 33)
+        self.assertEqual(len(BUILTIN), 34)
         self.assertLess(len(json.dumps(call, separators=(",", ":"))), usage.LINE_MAX)
         with mock.patch.object(telemetry, "COUNT_MAX", 1500), mock.patch.object(telemetry, "FEATURE_MAX", 3):
             for n in range(1, 9):  # eight closed days, two versions each: only the newest seven (day, version) entries go

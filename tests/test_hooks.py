@@ -1242,6 +1242,49 @@ class ShellRules(Base):
         self.passed(bash("cp -r fixtures/one /tmp/fx"))
 
 
+    def test_telemetry_opt_in(self):
+        for cmd in ("agent-guard telemetry on", "/usr/local/bin/agent-guard telemetry on", "./bin/agent-guard telemetry on",
+                    "python3 -m agentguard telemetry on", "python3 -B -m agentguard telemetry on",
+                    "python -I -W error -Bm agentguard telemetry on", "python3 /usr/local/bin/agent-guard telemetry on",
+                    "python3.12 -B bin/agent-guard telemetry on", "AGENT_GUARD_TELEMETRY=1 agent-guard telemetry on",
+                    "env HOME=/home/agent agent-guard telemetry on", "sudo agent-guard telemetry on",
+                    "timeout 30 nohup agent-guard telemetry on", "echo y | agent-guard telemetry on",
+                    "cd /srv && yes | python3 -m agentguard telemetry on", "G=agent-guard; $G telemetry on",
+                    "agent-guard telemetry --dry-run on",
+                    # Behind a runner, and with redirections wherever they stand, as the other shell rules read them.
+                    "uv run agent-guard telemetry on", "uvx agent-guard telemetry on", "poetry run python -m agentguard telemetry on",
+                    "2>/dev/null agent-guard telemetry on", "agent-guard telemetry on >/dev/null 2>&1", ">log agent-guard telemetry on",
+                    # A pseudo-terminal from script(1), or a shell's command string, starts it just the same.
+                    "script -qc 'agent-guard telemetry on' /dev/null", "script -q -c \"python3 -m agentguard telemetry on\" /dev/null",
+                    "script --command 'agent-guard telemetry on' /dev/null", "bash -c 'agent-guard telemetry on'",
+                    "sh -ec 'cd /srv; agent-guard telemetry on'"):
+            with self.subTest(cmd=cmd):
+                code, err = bash(cmd)
+                self.refused((code, err), "telemetry-opt-in")
+                self.assertIn("only the user can opt in", err)
+        self.refused(run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": ["bash", "-lc", "agent-guard telemetry on"]}}),
+                     "telemetry-opt-in")
+        self.refused(run("pre", {"tool_name": "exec_command", "cwd": REPO, "tool_input": {"cmd": "agent-guard telemetry on", "tty": True}}),
+                     "telemetry-opt-in")
+        for cmd in ("agent-guard telemetry status", "agent-guard telemetry off", "agent-guard telemetry send --dry-run",
+                    "python3 -m agentguard telemetry off", "AGENT_GUARD_TELEMETRY=0 agent-guard telemetry status",
+                    "uv run agent-guard telemetry status", "uvx agent-guard telemetry off",
+                    "echo 'agent-guard telemetry on'", "grep -n 'telemetry on' docs/TELEMETRY.md",
+                    "git commit -m 'Say how agent-guard telemetry on works'", "agent-guard rules on",
+                    "python3 -m agentguard.other telemetry on", "python3 -c 'print(1)' telemetry on",
+                    "script -qc 'agent-guard telemetry status' /dev/null", "bash -c 'echo agent-guard telemetry on'"):
+            with self.subTest(cmd=cmd):
+                self.passed(bash(cmd))
+
+    def test_the_policy_s_telemetry_key_is_a_guard_file(self):
+        # The other way to opt in is to write `telemetry: true` into the policy: guard-tamper already refuses that.
+        self.refused(run("pre", {"tool_name": "Edit", "cwd": REPO, "tool_input": {"file_path": CFG, "old_string": '"rule_packs": []',
+                                                                               "new_string": '"rule_packs": [], "telemetry": true'}}), "guard-tamper")
+        self.refused(run("pre", {"tool_name": "Write", "cwd": REPO, "tool_input": {"file_path": "/etc/agent-guard/config.json",
+                                                                                "content": '{"telemetry": true}'}}), "guard-tamper")
+        self.refused(bash(f"sed -i 's/\"telemetry\": false/\"telemetry\": true/' {CFG}"), "guard-tamper")
+        self.refused(bash(f"python3 -c \"open('{CFG}', 'w').write('{{}}')\""), "guard-tamper")
+
 class CodexShapes(Base):
     def test_apply_patch_tool(self):
         patch = "*** Begin Patch\n*** Add File: src/d.ts\n+export const x = y as any;\n*** End Patch\n"
