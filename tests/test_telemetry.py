@@ -4,6 +4,7 @@ import concurrent.futures
 import contextlib
 import fcntl
 import hashlib
+import http.server
 import io
 import json
 import os
@@ -16,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -29,6 +31,63 @@ from agentguard import hook, hookcli, telemetry, usage
 BIN = ROOT / "bin" / "agent-guard"
 DEAD_ENDPOINT = "http://127.0.0.1:1/v1/report"  # nothing listens on port 1: a send there fails at once
 BUILTIN = sorted(telemetry.builtin_ids())
+# The rule ids the report server accepts: the built-in rules at the base of the 0.4.0 branch. A rule added later is
+# refused there (400) until the server learns it.
+SERVER_IDS = ["assertion-drop", "checker-weakened", "commented-out-code", "commented-out-code-py", "e2e-own-api-stub",
+              "elision", "forbidden-claim", "force-push", "gate-config", "guard-tamper", "hook-bypass", "masked-exit",
+              "placeholder", "placeholder-code", "repo-copy", "sandbox-probe", "shortcut-unreferenced", "skipped-test",
+              "stand-in-wired", "suppress-checker", "swallowed-error", "swallowed-error-py", "test-env-branch",
+              "test-file-mutation", "test-lock", "test-removed", "ts-expect-error", "ts-expect-error-reason", "type-escape",
+              "unbacked-claim", "vacuous-gate-list", "vacuous-guard", "vacuous-guard-py"]
+
+
+class Server:
+    """An HTTP server on 127.0.0.1 that counts connections and keeps every request, answering each with `status`
+    after `delay` seconds (cut short when the test ends)."""
+
+    def __init__(self, test, status=204, delay=0.0, location=None):
+        self.connections, self.requests = 0, []
+        self.status, self.delay, self.location = status, delay, location
+        self.release, counting = threading.Event(), threading.Lock()
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def setup(self):
+                with counting:
+                    outer.connections += 1
+                super().setup()
+
+            def answer(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                outer.requests.append({"method": self.command, "path": self.path, "headers": self.headers, "body": body})
+                outer.release.wait(outer.delay)
+                self.send_response(outer.status)
+                if outer.location:
+                    self.send_header("Location", outer.location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_POST = do_GET = answer
+
+            def log_message(self, *args):
+                return
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        test.addCleanup(self.close)
+        self.url = f"http://127.0.0.1:{self.httpd.server_port}/v1/report"
+
+    def close(self):
+        self.release.set()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def wait(self, n, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        while len(self.requests) < n and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return len(self.requests)
 
 
 def days_ago(n):
@@ -50,6 +109,11 @@ def package_copy(dest: Path, endpoint: str) -> Path:
     rewritten in the copy, because the product has no way to change it. Returns the copy's launcher."""
     for part in ("agentguard", "bin"):
         shutil.copytree(ROOT / part, dest / part, ignore=shutil.ignore_patterns("__pycache__"))
+    source = dest / "agentguard" / "telemetry.py"
+    text, line = source.read_text(), f'ENDPOINT = "{telemetry.ENDPOINT}"'
+    if text.count(line) != 1:
+        raise RuntimeError("the copy's report address could not be rewritten")
+    source.write_text(text.replace(line, f'ENDPOINT = "{endpoint}"'))
     return dest / "bin" / "agent-guard"
 
 
@@ -83,13 +147,45 @@ class Sandbox:
         self.policy = self.root / "policy.json"
         self.write_policy(**policy)
         self.endpoint = DEAD_ENDPOINT
-        self.launcher = None
+        self.launchers, self.copying = {}, threading.Lock()
 
     def package(self):
-        """The launcher of this sandbox's package copy, which sends to self.endpoint."""
-        if self.launcher is None:
-            self.launcher = package_copy(self.root / f"pkg-{time.monotonic_ns()}", self.endpoint)
-        return self.launcher
+        """The launcher of a package copy that sends to self.endpoint."""
+        with self.copying:  # tests call hooks from many threads
+            if self.endpoint not in self.launchers:
+                self.launchers[self.endpoint] = package_copy(self.root / f"pkg-{len(self.launchers)}", self.endpoint)
+            return self.launchers[self.endpoint]
+
+    def send(self, endpoint=None, background=True, **env):
+        """`telemetry send` in this process, against `endpoint`: (exit code, what it printed)."""
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, self.env(**env), clear=True), mock.patch.object(telemetry, "ENDPOINT", endpoint or DEAD_ENDPOINT), \
+                contextlib.redirect_stdout(out):
+            code = telemetry.main(types.SimpleNamespace(action="send", background=background))
+        return code, out.getvalue()
+
+    def seed(self, day):
+        """Hooks on a past UTC day that hit built-in and custom rules, with markers in every free-text place."""
+        allow_path = str(self.repo / "src" / "MARKALLOWPATH" / "*")
+        self.write_policy(disabled_rules=["suppress-checker", "custom-no-console"],
+                          allow=[{"rule": "type-escape", "path": "*", "until": "2999-01-01", "reason": "MARKREASON", "approved_by": "a"},
+                                 {"rule": "placeholder", "path": allow_path, "until": "2999-01-01", "reason": "MARKREASON", "approved_by": "a"},
+                                 {"rule": "custom-no-console", "path": "*", "until": "2999-01-01", "reason": "r", "approved_by": "a"},
+                                 {"rule": "test-lock", "path": "*", "until": "2000-01-01", "reason": "expired", "approved_by": "a"}])
+        content = ("// TODO wire it\nexport const x = y as any;\n// eslint-disable-next-line\nconsole.log(x);\n"
+                   "export const s = new FakeStore();\n")
+        self.hook("pre", {**self.write("src/MARKPATH.ts", content), "session_id": "MARKSESSION", "agent_id": "MARKAGENT"}, day=day)
+        self.hook("pre", {"tool_name": "Bash", "cwd": str(self.repo), "session_id": "MARKSESSION",
+                          "tool_input": {"command": "pnpm test MARKCMD || true"}}, client="codex", day=day)
+        self.hook("stop", {**self.claim(active=True), "session_id": "MARKSESSION"}, day=day)
+        self.hook("pre", "not an object", day=day)
+        return content
+
+    def taken(self):
+        return sorted(n for n in os.listdir(self.folder) if n.endswith(".taken"))
+
+    def sender_state(self):
+        return json.loads((self.folder / "state.json").read_text())
 
     def write_policy(self, **policy):
         base = {"log": str(self.log), "state_dir": str(self.state), "rule_packs": [str(self.pack)], "telemetry": True}
@@ -97,7 +193,8 @@ class Sandbox:
 
     def env(self, **extra):
         """The environment for a hook or command run by this sandbox: the report on unless a test sets a switch."""
-        env = {k: v for k, v in os.environ.items() if k not in SWITCHES and not k.startswith("AGENT_GUARD_")}
+        env = {k: v for k, v in os.environ.items()
+               if k not in SWITCHES and not k.startswith("AGENT_GUARD_") and not k.lower().endswith("_proxy")}
         return {**env, "HOME": str(self.home), "AGENT_GUARD_CONFIG": str(self.policy), **extra}
 
     def hook(self, kind, event, client="claude", spawn=False, day=None, **env):
@@ -358,32 +455,16 @@ class Spool(unittest.TestCase):
                  for line in (box.folder / n).read_text().splitlines()]
         self.assertEqual(len(lines), 200)
         self.assertEqual({(line["c"], json.dumps(line["r"])) for line in lines}, {("codex", '{"placeholder": [1, 0, 0, 0, 0]}')})
-        self.assertEqual(sorted(n for n in os.listdir(box.folder) if not n.startswith(("spool-", "batch-"))),
+        self.assertEqual(sorted(n for n in os.listdir(box.folder) if not n.startswith(("spool-", "batch-", "send.lock", "state.json"))),
                          [f"claim-{usage.today()}", "id", "spool.lock"])
 
 
 class Report(unittest.TestCase):
     """The sender's report: closed keys, built-in rules only, caps, and the same files always giving the same body."""
 
-    def seed(self, box, day):
-        allow_path = str(box.repo / "src" / "MARKALLOWPATH" / "*")
-        box.write_policy(disabled_rules=["suppress-checker", "custom-no-console"],
-                         allow=[{"rule": "type-escape", "path": "*", "until": "2999-01-01", "reason": "MARKREASON", "approved_by": "a"},
-                                {"rule": "placeholder", "path": allow_path, "until": "2999-01-01", "reason": "MARKREASON", "approved_by": "a"},
-                                {"rule": "custom-no-console", "path": "*", "until": "2999-01-01", "reason": "r", "approved_by": "a"},
-                                {"rule": "test-lock", "path": "*", "until": "2000-01-01", "reason": "expired", "approved_by": "a"}])
-        content = ("// TODO wire it\nexport const x = y as any;\n// eslint-disable-next-line\nconsole.log(x);\n"
-                   "export const s = new FakeStore();\n")
-        box.hook("pre", {**box.write("src/MARKPATH.ts", content), "session_id": "MARKSESSION", "agent_id": "MARKAGENT"}, day=day)
-        box.hook("pre", {"tool_name": "Bash", "cwd": str(box.repo), "session_id": "MARKSESSION",
-                         "tool_input": {"command": "pnpm test MARKCMD || true"}}, client="codex", day=day)
-        box.hook("stop", {**box.claim(active=True), "session_id": "MARKSESSION"}, day=day)
-        box.hook("pre", "not an object", day=day)
-        return content
-
     def test_05_the_report_holds_every_field_and_only_built_in_rules(self):
         box = Sandbox(self)
-        self.seed(box, days_ago(1))
+        box.seed(days_ago(1))
         report, body, bad = box.report()
         self.assertEqual(bad, 0)
         self.assertEqual(leaves(report), set(telemetry.FIELDS))
@@ -410,7 +491,7 @@ class Report(unittest.TestCase):
 
     def test_06_nothing_from_the_calls_or_the_policy_s_free_text_is_sent(self):
         box = Sandbox(self)
-        content = self.seed(box, days_ago(1))
+        content = box.seed(days_ago(1))
         body = box.report()[1]
         markers = ["MARKPATH", "MARKSESSION", "MARKAGENT", "MARKCMD", "MARKREASON", "MARKALLOWPATH", "custom-no-console",
                    str(box.repo), str(box.home), "wire it", "FakeStore"]
@@ -428,7 +509,7 @@ class Report(unittest.TestCase):
 
     def test_17_bad_lines_are_skipped_and_counted(self):
         box = Sandbox(self)
-        self.seed(box, days_ago(1))
+        box.seed(days_ago(1))
         good = box.report()[0]["days"]
         spool = box.folder / f"spool-{days_ago(1)}.jsonl"
         with open(spool, "ab") as fh:
@@ -484,8 +565,8 @@ class Report(unittest.TestCase):
 
     def test_19_a_crash_after_rotation_counts_every_line_once(self):
         box = Sandbox(self)
-        self.seed(box, days_ago(2))
-        self.seed(box, days_ago(1))
+        box.seed(days_ago(2))
+        box.seed(days_ago(1))
         before = box.report()
         telemetry.rotate(str(box.folder))  # the sender stops here
         self.assertEqual(sorted(n.split(".jsonl")[0] for n in os.listdir(box.folder) if n.endswith(".taken")),
@@ -501,11 +582,192 @@ class Report(unittest.TestCase):
 
     def test_19_days_older_than_seven_are_left_out(self):
         box = Sandbox(self)
-        self.seed(box, days_ago(8))
-        self.seed(box, days_ago(7))
+        box.seed(days_ago(8))
+        box.seed(days_ago(7))
         old = telemetry.closed_files(str(box.folder), taken_only=False)[1]
         self.assertEqual([os.path.basename(p) for p in old], [f"spool-{days_ago(8)}.jsonl"])
         self.assertEqual([d["day"] for d in box.report()[0]["days"]], [days_ago(7)])
+
+
+class Sending(unittest.TestCase):
+    """The POST: the wire contract with the report server, failures, and the one fixed address."""
+
+    def seeded(self, days=(1,)):
+        box = Sandbox(self)
+        for n in days:
+            box.seed(days_ago(n))
+        return box
+
+    def test_the_wire_contract(self):
+        box = self.seeded(days=(2, 1))
+        expected = box.report()[1]
+        server = Server(self)
+        self.assertEqual(box.send(server.url), (0, ""))
+        (request,) = server.requests
+        self.assertEqual((request["method"], request["path"]), ("POST", "/v1/report"))
+        self.assertEqual(request["headers"].get_all("Content-Type"), ["application/json"])
+        self.assertEqual(request["headers"]["Content-Length"], str(len(request["body"])))
+        self.assertIsNone(request["headers"]["Content-Encoding"])
+        self.assertIsNone(request["headers"]["Transfer-Encoding"])
+        self.assertEqual(request["headers"]["User-Agent"], f"agent-guard/{VERSION}")
+        body = request["body"]
+        self.assertEqual(body, expected, "the body is what a dry run shows")
+        report = json.loads(body)
+        self.assertEqual(body, json.dumps(report, sort_keys=True, separators=(",", ":")).encode(), "compact JSON")
+        self.assertEqual(set(report), {"schema", "install_id", "os", "python", "policy", "days"})
+        self.assertEqual(set(report["policy"]), {"disabled", "exceptions"})
+        self.assertEqual(leaves(report), set(telemetry.FIELDS))
+        pairs = [(d["day"], d["version"]) for d in report["days"]]
+        self.assertEqual(len(pairs), len(set(pairs)), "(day, version) pairs are unique")
+        self.assertEqual(len(pairs), 2)
+        self.assertTrue(all(v % 5 == 0 for d in report["days"] for pair in d["latency_ms"].values() for v in pair))
+        sent_ids = {rule for d in report["days"] for rule in d["rules"]} | set(report["policy"]["disabled"]) | (
+            set(report["policy"]["exceptions"]) - {"*"})
+        self.assertLessEqual(sent_ids, set(SERVER_IDS))
+        self.assertEqual(box.taken(), [], "a 204 deletes the days it sent")
+        self.assertIsNone(box.sender_state()["last_error"])
+        self.assertEqual(telemetry.ENDPOINT, "https://canontel.technobic.com/v1/report")
+
+    def test_versions_the_server_can_t_take_are_sent_as_other(self):
+        box = Sandbox(self)
+        path = usage.make_folder(box.cfg())
+        line = {"c": "claude", "e": "pre", "ms": 10, "r": {}, "f": None, "x": False}
+        versions = {"0.4.0": "0.4.0", "99999.99999.99999": "99999.99999.99999", "100000.0.0": "other", "0.123456.1": "other",
+                    "0.4": "other", "0.4.0rc1": "other", "v0.4.0": "other", "0.4.0\n": "other", "\u0660.\u0664.\u0660": "other"}
+        with mock.patch.object(usage, "today", return_value=days_ago(1)):
+            for version in versions:
+                usage.append(path, {**line, "v": version})
+        sent = {(d["version"], d["calls"]["claude"]["pre"]) for d in box.report()[0]["days"]}
+        self.assertEqual(sent, {("0.4.0", 1), ("99999.99999.99999", 1), ("other", 7)})
+
+    def test_latency_is_two_multiples_of_5_with_p50_at_most_p95(self):
+        box = Sandbox(self)
+        path = usage.make_folder(box.cfg())
+        samples = [[0], [1], [2, 3], [7, 7, 7], [1, 2, 3, 4, 1000], [9999, 3], [20000], list(range(0, 400, 7)), [5, 4, 6, 4, 5]]
+        for n, values in enumerate(samples, 1):
+            with mock.patch.object(usage, "today", return_value=days_ago(1)):
+                for ms in values:
+                    usage.append(path, {"v": f"0.0.{n}", "c": "codex", "e": "stop", "ms": ms, "r": {}, "f": None, "x": False})
+        with mock.patch.object(telemetry, "DAYS_MAX", 9):  # one entry per sample
+            days = box.report()[0]["days"]
+        self.assertEqual(len({d["version"] for d in days}), 9)
+        for d in days:
+            p50, p95 = d["latency_ms"]["stop"]
+            with self.subTest(version=d["version"]):
+                self.assertEqual((p50 % 5, p95 % 5), (0, 0))
+                self.assertLessEqual(p50, p95)
+                self.assertLessEqual(p95, telemetry.LATENCY_MAX)
+        by_version = {d["version"]: d["latency_ms"]["stop"] for d in days}
+        self.assertEqual(by_version["0.0.5"], [5, 1000])
+        self.assertEqual(by_version["0.0.7"], [9995, 9995])
+
+    def test_only_rule_ids_the_server_knows_can_be_sent(self):
+        self.assertEqual(BUILTIN, SERVER_IDS, "a built-in rule was added or removed: the report server must learn it first")
+
+    def test_11_rejected_and_retryable_answers_keep_the_days(self):
+        box = self.seeded()
+        for status in (400, 411, 413, 415, 429, 500, 503):
+            with self.subTest(status=status):
+                server = Server(self, status=status)
+                self.assertEqual(box.send(server.url), (0, ""), "the background sender prints nothing")
+                self.assertEqual(len(server.requests), 1)
+                self.assertEqual(len(box.taken()), 1, "the days stay for the next send")
+                self.assertEqual(box.sender_state()["last_error"], f"HTTP {status}")
+        server = Server(self)
+        self.assertEqual(box.send(server.url, background=False), (0, f"sent 1 day(s) to {server.url}\n"))
+        self.assertEqual(box.taken(), [])
+
+    def test_11_no_connection_a_redirect_or_no_answer_keep_the_days(self):
+        box = self.seeded()
+        second = Server(self)
+        silent = Server(self, delay=60)
+        cases = {"closed port": (DEAD_ENDPOINT, "URLError"), "redirect": (Server(self, status=302, location=second.url).url, "HTTP 302"),
+                 "no answer": (silent.url, "timed out")}
+        with mock.patch.object(telemetry, "TIMEOUT", 0.5):
+            for name, (url, error) in cases.items():
+                with self.subTest(case=name):
+                    self.assertEqual(box.send(url), (0, ""))
+                    self.assertIn(error, box.sender_state()["last_error"])
+                    self.assertEqual(len(box.taken()), 1)
+        self.assertEqual(second.connections, 0, "a redirect is never followed")
+        code, out = box.send(DEAD_ENDPOINT, background=False)
+        self.assertEqual(code, 1)
+        self.assertIn("not sent: URLError", out)
+        server = Server(self)
+        self.assertEqual(box.send(server.url), (0, ""))
+        self.assertEqual((len(server.requests), box.taken()), (1, []))
+
+    def test_12_no_override_and_no_proxy(self):
+        box = self.seeded()
+        server, override, proxy = Server(self), Server(self), Server(self)
+        env = {"AGENT_GUARD_TELEMETRY_URL": override.url, "HTTPS_PROXY": f"http://127.0.0.1:{proxy.httpd.server_port}",
+               "HTTP_PROXY": f"http://127.0.0.1:{proxy.httpd.server_port}"}
+        self.assertEqual(box.send(server.url, **env), (0, ""))
+        self.assertEqual((len(server.requests), override.connections, proxy.connections), (1, 0, 0))
+        # The check can fail: with this environment, an ordinary client goes through the proxy.
+        client = f"import urllib.request; urllib.request.urlopen({server.url!r}, timeout=5).close()"
+        subprocess.run([sys.executable, "-c", client], env=box.env(**env), check=True, capture_output=True)
+        self.assertEqual(proxy.connections, 1)
+
+    def test_18_a_report_over_the_limit_is_not_sent(self):
+        box = self.seeded()
+        server = Server(self)
+        with mock.patch.object(telemetry, "BODY_MAX", 100):
+            code = box.send(server.url, background=False)[0]
+        self.assertEqual((code, server.connections, len(box.taken())), (1, 0, 1))
+        self.assertIn("over 100", box.sender_state()["last_error"])
+
+    def test_19_a_crash_after_the_answer_resends_the_same_body(self):
+        box = self.seeded(days=(2, 1))
+        server = Server(self)
+        real_unlink = os.unlink
+
+        def crash_on_sent_days(path):  # the sender dies after the server's answer, before it deletes what it sent
+            if str(path).endswith(".taken"):
+                raise SystemExit("crash")
+            real_unlink(path)
+
+        with mock.patch.object(telemetry.os, "unlink", crash_on_sent_days), self.assertRaises(SystemExit):
+            box.send(server.url)
+        self.assertEqual(len(box.taken()), 2)
+        self.assertEqual(box.send(server.url), (0, ""))
+        first, second = server.requests
+        self.assertEqual(first["body"], second["body"])
+        self.assertEqual(box.taken(), [])
+
+    def test_the_sender_drops_old_days_and_old_claims(self):
+        box = self.seeded(days=(9, 1))
+        (box.folder / f"claim-{days_ago(3)}").touch()
+        (box.folder / f"claim-{usage.today()}").touch()
+        server = Server(self)
+        box.send(server.url)
+        self.assertEqual([d["day"] for d in json.loads(server.requests[0]["body"])["days"]], [days_ago(1)])
+        self.assertEqual(sorted(n for n in os.listdir(box.folder) if n.startswith(("claim-", "spool-"))), [f"claim-{usage.today()}"])
+
+    def test_08_many_hooks_on_a_new_day_start_one_sender_and_one_post(self):
+        box = self.seeded()
+        server = Server(self)
+        box.endpoint = server.url
+        event = box.write("src/a.ts", "export const a = 1;\n")
+        with concurrent.futures.ThreadPoolExecutor(50) as pool:
+            codes = list(pool.map(lambda _: box.run_hook("pre", event).returncode, range(50)))
+        self.assertEqual(codes, [0] * 50)
+        self.assertEqual(server.wait(1), 1)
+        time.sleep(1)
+        self.assertEqual(len(server.requests), 1)
+        self.assertEqual([n for n in os.listdir(box.folder) if n.startswith("claim-")], [f"claim-{usage.today()}"])
+        self.assertEqual(json.loads(server.requests[0]["body"])["days"][0]["day"], days_ago(1))
+
+    def test_09_the_hook_never_waits_for_the_send(self):
+        box = self.seeded()
+        server = Server(self, delay=5)
+        box.endpoint = server.url
+        box.run_hook("pre", box.write("src/a.ts", "x"), DO_NOT_TRACK="1")  # compile the copy first
+        started = time.monotonic()
+        p = box.run_hook("pre", box.write("src/a.ts", "export const a = 1;\n"))
+        self.assertLess(time.monotonic() - started, 1, "the hook exits and its stdout and stderr close at once")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
+        self.assertEqual(server.wait(1), 1, "the POST still arrives")
 
 
 class Spawn(unittest.TestCase):

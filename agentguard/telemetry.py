@@ -9,11 +9,19 @@ import json
 import math
 import os
 import re
+import signal
 import sys
+import urllib.error
+import urllib.request
 
-from . import usage
+from . import VERSION, usage
+from . import config as C
 from . import rules as R
 
+# The one address reports go to. Nothing in the environment changes it: no override, no proxy, no redirect.
+ENDPOINT = "https://canontel.technobic.com/v1/report"
+TIMEOUT = 10            # seconds for the connection and the response
+SEND_LIMIT = 20         # seconds for a whole send (SIGALRM); `telemetry off` waits 25
 SCHEMA = 1
 # Every field the report holds, as docs/TELEMETRY.md lists them. A new field needs a row there and the maintainer's
 # approval (CONTRIBUTING.md).
@@ -28,7 +36,7 @@ DAYS_MAX = 7            # days kept and sent; older closed days are deleted unse
 BODY_MAX = 32 * 1024    # bytes; the endpoint refuses more too
 SPOOL_RE = re.compile(r"spool-(\d{4}-\d{2}-\d{2})\.jsonl")
 TAKEN_RE = re.compile(r"spool-(\d{4}-\d{2}-\d{2})\.jsonl\.\d+\.taken")
-VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
+VERSION_RE = re.compile(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}")  # the report server's limit; anything else is "other"
 
 
 def builtin_ids() -> set[str]:
@@ -147,3 +155,121 @@ def build(cfg: dict, install_id: str | None, files: list[str]) -> tuple[dict, by
     days, bad = aggregate(files, builtin)
     report = {"schema": SCHEMA, "install_id": install_id, **platform_fields(), "policy": policy_fields(cfg, builtin), "days": days}
     return report, json.dumps(report, sort_keys=True, separators=(",", ":")).encode(), bad
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # a 3xx then fails like any other error: reports go to one fixed address only
+
+
+def post(body: bytes) -> str | None:
+    """POST the report to ENDPOINT, and return what went wrong, if anything. No proxy from the environment, no
+    redirect, default TLS verification."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    request = urllib.request.Request(ENDPOINT, data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "User-Agent": f"agent-guard/{VERSION}"})
+    try:
+        with opener.open(request, timeout=TIMEOUT) as response:
+            return None if 200 <= response.status < 300 else f"HTTP {response.status}"
+    except urllib.error.HTTPError as e:  # 3xx, 4xx and 5xx: the files stay for the next day's send
+        e.close()
+        return f"HTTP {e.code}"
+    except (OSError, ValueError) as e:  # URLError, a refused connection, a timeout, a TLS failure
+        return f"{type(e).__name__}: {getattr(e, 'reason', e)}"[:200]
+
+
+def read_state(path: str) -> dict:
+    try:
+        with open(os.path.join(path, "state.json"), encoding="utf-8") as fh:
+            state = json.load(fh)
+    except (OSError, ValueError):  # missing or corrupt: start again
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def write_state(path: str, **changes) -> None:
+    state = {**read_state(path), **changes}
+    tmp = os.path.join(path, f".state.{os.getpid()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(state, fh)
+    os.replace(tmp, os.path.join(path, "state.json"))
+
+
+def read_id(path: str) -> str | None:
+    try:
+        with open(os.path.join(path, "id"), encoding="ascii") as fh:
+            value = fh.read().strip()
+    except (OSError, ValueError):
+        return None
+    return value if re.fullmatch(r"[0-9a-f]{32}", value) else None
+
+
+def send(background: bool) -> tuple[int, str]:
+    """Send the closed days now: the exit code and a line for the user. Consent is checked from a fresh policy load
+    after taking send.lock and again just before connecting, so a `telemetry off` that ran meanwhile wins. On a 2xx
+    the files sent are deleted; on anything else they stay, and the next day's send carries them again (up to seven
+    days), which the endpoint treats as the same report."""
+    cfg = C.load()
+    on, why = usage.consent(os.environ, cfg)
+    if not on:
+        return 0, f"telemetry is off ({why}): nothing was sent"
+    if background and os.getsid(0) != os.getpid():
+        os.setsid()  # spawned by a Python that couldn't start it in a session of its own
+    path = usage.folder(cfg)
+    try:
+        lock = os.open(os.path.join(path, "send.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    except FileNotFoundError:  # no folder: no hook has counted anything yet
+        return 0, "nothing to send"
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0, "another send is running"
+        os.ftruncate(lock, 0)
+        os.write(lock, f"{os.getpid()}\n".encode())  # for `telemetry off`, which names the send it waits for
+        cfg = C.load()
+        if not usage.consent(os.environ, cfg)[0]:  # check 1
+            return 0, "telemetry is off: nothing was sent"
+        signal.alarm(SEND_LIMIT)
+        try:
+            return _send(path, cfg)
+        finally:
+            signal.alarm(0)
+    finally:
+        os.close(lock)
+
+
+def _send(path: str, cfg: dict) -> tuple[int, str]:
+    rotate(path)
+    files, old = closed_files(path, taken_only=True)
+    today = usage.today()
+    for name in os.listdir(path):
+        if name.startswith("claim-") and name[len("claim-"):] < today:
+            old.append(os.path.join(path, name))
+    for stale in old:
+        os.unlink(stale)
+    if not files:
+        return 0, "nothing to send"
+    usage.make_folder(cfg)
+    report, body, bad = build(cfg, read_id(path), files)
+    skipped = f"{bad} bad spool line(s) skipped" if bad else None
+    error = f"the report is {len(body)} bytes, over {BODY_MAX}" if len(body) > BODY_MAX else None
+    if not error:
+        if not usage.consent(os.environ, C.load())[0]:  # check 2, just before connecting
+            return 0, "telemetry is off: nothing was sent"
+        error = post(body)
+    if error:
+        write_state(path, last_error="; ".join(filter(None, [error, skipped]))[:200])
+        return 1, f"not sent: {error}; the days stay queued for the next send"
+    for sent in files:
+        os.unlink(sent)
+    write_state(path, last_sent=_dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"), last_error=skipped)
+    return 0, f"sent {len(report['days'])} day(s) to {ENDPOINT}"
+
+
+def main(args) -> int:
+    """`agent-guard telemetry ...`"""
+    code, message = send(args.background)
+    if not args.background:
+        print(message)
+    return 0 if args.background else code

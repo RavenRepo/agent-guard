@@ -11,7 +11,7 @@ import re
 import subprocess
 import sys
 
-from . import VERSION, mcp
+from . import VERSION, mcp, telemetry
 from . import config as C
 from . import files as F
 from . import rules as R
@@ -296,6 +296,9 @@ def main(argv=None) -> int:
     pv.add_argument("--client", action="append", choices=["claude", "codex"])
     pv.add_argument("--probe-parent", help="where to create the probe repository (default: the first enforce path)")
     pv.add_argument("--allow-missing", action="store_true", help="skip a client that is not installed; at least one client must still be proved")
+    tm = sub.add_parser("telemetry", help="the opt-in usage report (docs/TELEMETRY.md)")
+    tm.add_argument("action", choices=["send"])
+    tm.add_argument("--background", action="store_true", help=argparse.SUPPRESS)  # how the hook starts it: prints nothing
     sub.add_parser("version")
     args = p.parse_args(argv)
     if args.cmd == "hook":
@@ -305,6 +308,8 @@ def main(argv=None) -> int:
     if args.cmd == "version":
         print(VERSION)
         return 0
+    if args.cmd == "telemetry":
+        return telemetry.main(args)
     if args.cmd in ("serve", "run", "verify"):
         try:
             return {"serve": mcp.serve_main, "run": mcp.launch, "verify": mcp.verify}[args.cmd](args)
