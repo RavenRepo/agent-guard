@@ -54,6 +54,9 @@ DAYS_MAX = 7            # days kept and sent; older closed days are deleted unse
 BODY_MAX = 32 * 1024    # bytes; the endpoint refuses more too
 SPOOL_RE = re.compile(r"spool-([0-9]{4}-[0-9]{2}-[0-9]{2})\.jsonl")  # ASCII digits: a file name's day is sent
 TAKEN_RE = re.compile(r"spool-([0-9]{4}-[0-9]{2}-[0-9]{2})\.jsonl\.[0-9]+\.taken")
+# The report server's answers to a report it can't take. Sent again it would be refused again, so its days are deleted;
+# any other failure (429, 5xx, no connection, no answer) keeps them for the next day's send.
+MALFORMED = ("HTTP 400", "HTTP 411", "HTTP 413", "HTTP 415")
 VERSION_RE = re.compile(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}")  # the report server's limit; anything else is "other"
 
 
@@ -284,6 +287,12 @@ def _send(path: str, cfg: dict) -> tuple[int, str]:
         if not usage.consent(os.environ, C.load())[0]:  # check 2, just before connecting
             return 0, "telemetry is off: nothing was sent"
         error = post(body)
+    if error in MALFORMED:
+        for sent in files:
+            os.unlink(sent)
+        error = f"{error}: the report server called the report malformed; its {len(report['days'])} day(s) were deleted"
+        write_state(path, last_error="; ".join(filter(None, [error, skipped]))[:200])
+        return 1, f"not sent: {error}"
     if error:
         write_state(path, last_error="; ".join(filter(None, [error, skipped]))[:200])
         return 1, f"not sent: {error}; the days stay queued for the next send"

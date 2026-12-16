@@ -786,9 +786,9 @@ class Sending(unittest.TestCase):
     def test_only_rule_ids_the_server_knows_can_be_sent(self):
         self.assertEqual(BUILTIN, SERVER_IDS, "a built-in rule was added or removed: the report server must learn it first")
 
-    def test_11_rejected_and_retryable_answers_keep_the_days(self):
+    def test_11_retryable_answers_keep_the_days(self):
         box = self.seeded()
-        for status in (400, 411, 413, 415, 429, 500, 503):
+        for status in (429, 500, 502, 503, 504):
             with self.subTest(status=status):
                 server = Server(self, status=status)
                 self.assertEqual(box.send(server.url), (0, ""), "the background sender prints nothing")
@@ -798,6 +798,28 @@ class Sending(unittest.TestCase):
         server = Server(self)
         self.assertEqual(box.send(server.url, background=False), (0, f"sent 1 day(s) to {server.url}\n"))
         self.assertEqual(box.taken(), [])
+
+    def test_11_a_report_the_server_calls_malformed_is_dropped(self):
+        for status in (400, 411, 413, 415):
+            with self.subTest(status=status):
+                box = self.seeded()
+                box.seed(days_ago(2))
+                server = Server(self, status=status)
+                self.assertEqual(box.send(server.url), (0, ""), "the background sender prints nothing")
+                self.assertEqual(len(server.requests), 1)
+                self.assertEqual(box.taken(), [], "a report the server can't take is never sent again")
+                error = f"HTTP {status}: the report server called the report malformed; its 2 day(s) were deleted"
+                self.assertEqual(box.sender_state()["last_error"], error)
+                self.assertNotIn("last_sent", box.sender_state())
+                self.assertIn(f"last error: {error}\n", box.cli("status")[1])
+                self.assertEqual(box.send(server.url, background=False), (0, "nothing to send\n"))
+                self.assertEqual(len(server.requests), 1)
+
+    def test_11_a_malformed_answer_in_the_foreground_says_the_days_were_deleted(self):
+        box = self.seeded()
+        server = Server(self, status=400)
+        self.assertEqual(box.send(server.url, background=False),
+                         (1, "not sent: HTTP 400: the report server called the report malformed; its 1 day(s) were deleted\n"))
 
     def test_11_no_connection_a_redirect_or_no_answer_keep_the_days(self):
         box = self.seeded()
