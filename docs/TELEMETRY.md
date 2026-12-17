@@ -116,7 +116,7 @@ At most once a day. The first hook call or feature use of a UTC day starts a bac
 
 It is 32 random hexadecimal characters, created the first time telemetry counts something, or by `agent-guard telemetry on`. It identifies one telemetry folder: one per agent user on a system install. Copies that share a state folder share the id, and so does a machine image built with telemetry on, so build images with it off.
 
-`agent-guard telemetry off` deletes the id, and the next yes creates a new one. A new id doesn't make your old and new reports unlinkable to someone who compares them; the maintainer doesn't try. If you may want your reports deleted, keep the id that `off` prints: it can't be recovered afterwards.
+`agent-guard telemetry off` deletes the id, and the next yes creates a new one. A new id doesn't make your old and new reports unlinkable to someone who compares them; the maintainer doesn't try. If you may want your reports deleted, keep the id that `off` prints: it can't be recovered afterwards. Send it to privacy@technobic.com.
 
 ## Where it goes and for how long
 
@@ -131,3 +131,4 @@ It is 32 random hexadecimal characters, created the first time telemetry counts 
 - The controller is Amit, agent-guard's maintainer, as an individual.
 - The basis for processing is your consent, which you can withdraw at any time by turning the report off.
 - You have the right to access your reports, to have them deleted, to withdraw your consent, and to complain to a data protection authority. Requests are answered within one month. Include your install id: without it, nothing can be found.
+- To access your reports or have them deleted, email privacy@technobic.com with your install id. Turn the report off first, so nothing new arrives after the deletion.

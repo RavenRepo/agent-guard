@@ -175,6 +175,16 @@ class Docs(unittest.TestCase):
         self.assertEqual(leaves(example), set(telemetry.FIELDS))
         self.assertIn(telemetry.ENDPOINT, text)
 
+    def test_the_usage_report_page_says_where_to_ask_for_deletion(self):
+        # The address `telemetry off` prints is the one the rights section gives, and so is the install id paragraph's.
+        text = doc("docs/TELEMETRY.md")
+        rights = text[text.index("## Who is responsible, and your rights"):]
+        rights = rights[:rights.find("\n## ", 1)] if "\n## " in rights[1:] else rights
+        install_id = text[text.index("## Your install id"):text.index("## Where it goes")]
+        self.assertEqual(telemetry.CONTACT, "privacy@technobic.com")
+        for section in (rights, install_id):
+            self.assertIn(telemetry.CONTACT, section)
+
     def test_every_policy_setting_is_documented(self):
         documented = set(re.findall(r"^\| `([a-z_]+)` \|", doc("docs/DEPLOY.md"), re.M))
         self.assertEqual(sorted(set(C.DEFAULTS) - documented), [], "settings missing from docs/DEPLOY.md")

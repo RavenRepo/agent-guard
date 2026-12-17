@@ -25,6 +25,7 @@ from . import rules as R
 
 # The one address reports go to. Nothing in the environment changes it: no override, no proxy, no redirect.
 ENDPOINT = "https://canontel.technobic.com/v1/report"
+CONTACT = "privacy@technobic.com"  # where to ask for a report's deletion; docs/TELEMETRY.md gives the same address
 TIMEOUT = 10            # seconds for the connection and the response
 SEND_LIMIT = 20         # seconds for a whole send (SIGALRM)
 OFF_WAIT = 25           # seconds `telemetry off` waits for a send that started earlier: the send's limit and a margin
@@ -473,8 +474,8 @@ def turn_off() -> int:
         return 0
     install_id = read_id(folder)
     if install_id:
-        print(f"install id: {install_id}. To have its reports deleted, send it to the address in docs/TELEMETRY.md; "
-              "keep it now, it can't be recovered after this.")
+        print(f"install id: {install_id}. To have its reports deleted, send it to {CONTACT}, as docs/TELEMETRY.md "
+              "describes; keep it now, it can't be recovered after this.")
     lock = os.open(os.path.join(folder, "send.lock"), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         while True:

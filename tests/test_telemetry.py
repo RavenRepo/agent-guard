@@ -1035,7 +1035,8 @@ class Commands(unittest.TestCase):
             self.assertGreater(time.monotonic() - started, 0.5, "off waited for the send")
             sender.wait(10)
         self.assertEqual((code, err), (0, ""), out)
-        self.assertIn(f"install id: {install_id}. To have its reports deleted", out)
+        self.assertIn(f"install id: {install_id}. To have its reports deleted, send it to privacy@technobic.com, as "
+                      "docs/TELEMETRY.md describes; keep it now, it can't be recovered after this.\n", out)
         self.assertTrue(out.endswith(f"telemetry is off; deleted {box.folder}\n"))
         self.assertEqual((box.policy_says(), box.folder.exists()), (False, False))
         seen = server.connections
