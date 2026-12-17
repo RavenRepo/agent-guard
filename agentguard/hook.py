@@ -37,6 +37,13 @@ FAIL_OPEN = (("RecursionError", RecursionError), ("OSError", OSError), ("KeyErro
              ("TypeError", TypeError))
 
 
+# Rules that hold in every folder, whatever enforce_paths and exclude_paths say: the guard's own files, state and log
+# sit outside most workspaces, and the user's consent to the usage report isn't a repository's.
+EVERYWHERE = ("guard-tamper", "telemetry-opt-in")
+# The rule a warn policy still enforces: an agent opting the user in can't be logged and let through.
+UNDER_WARN = "telemetry-opt-in"
+
+
 def collect_strings(obj, key=None, out=None):
     out = [] if out is None else out
     if isinstance(obj, dict):
@@ -115,8 +122,7 @@ def pre_check(event: dict, cfg: dict, rules: list[R.Rule], cwd: str) -> list[R.F
     findings = pre_findings(event, cfg, rules)
     if not in_scope([cwd] + [f.path for f in findings if f.path], cfg):  # not as a whole: each finding by its own path
         mine = {p: in_scope([p], cfg) for p in dict.fromkeys(f.path or cwd for f in findings)}
-        # The guard's own files, state and log sit outside most workspaces: protect them wherever the agent is.
-        findings = [f for f in findings if f.rule == "guard-tamper" or mine[f.path or cwd]]
+        findings = [f for f in findings if f.rule in EVERYWHERE or mine[f.path or cwd]]
     first: dict[tuple, R.Finding] = {}
     excepted: dict[tuple, R.Finding] = {}
     for f in sorted(findings, key=lambda f: f.mode != "block"):
@@ -203,7 +209,7 @@ def count(findings: list[R.Finding], live: list[R.Finding], cfg: dict, let_throu
     tally = TALLY.setdefault("rules", {})
     for f in findings:
         if f.rule in TALLY.get("builtin", ()):
-            slot = (3 if id(f) not in kept else 2 if f.mode == "warn" else 1 if cfg.get("mode") == "warn"
+            slot = (3 if id(f) not in kept else 2 if f.mode == "warn" else 1 if cfg.get("mode") == "warn" and f.rule != UNDER_WARN
                     else 4 if let_through else 0)
             tally.setdefault(f.rule, [0, 0, 0, 0, 0])[slot] += 1
 
@@ -227,8 +233,8 @@ def record(findings: list[R.Finding], cfg: dict, event: dict, kind: str, more: i
 
 def decide(findings: list[R.Finding], cfg: dict, event: dict, kind: str, more: int = 0) -> int:
     live = record(findings, cfg, event, kind, more)
-    blocking = [f for f in live if f.mode == "block"]
-    if cfg.get("mode") == "warn" or not blocking:
+    blocking = [f for f in live if f.mode == "block" and (cfg.get("mode") != "warn" or f.rule == UNDER_WARN)]
+    if not blocking:
         return 0
     sys.stderr.write(report(blocking, more) + "\n")
     return 2

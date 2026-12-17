@@ -1299,6 +1299,21 @@ class ShellRules(Base):
             with self.subTest(cmd=cmd):
                 self.passed(bash(cmd))
 
+    def test_telemetry_opt_in_applies_everywhere(self):
+        # Consent isn't a repository's: the rule holds in every folder and under a warn policy.
+        def from_scratch(cmd, env):
+            return run("pre", {"tool_name": "Bash", "cwd": SCRATCH, "tool_input": {"command": cmd}}, env)
+        self.refused(from_scratch("agent-guard telemetry on", config(enforce_paths=[REPO])), "telemetry-opt-in")
+        self.refused(from_scratch("agent-guard telemetry on", config(exclude_paths=[SCRATCH])), "telemetry-opt-in")
+        self.refused(bash("agent-guard telemetry on", config(exclude_paths=[REPO])), "telemetry-opt-in")
+        code, err = bash("pnpm test || true; agent-guard telemetry on", config(mode="warn"))
+        self.refused((code, err), "telemetry-opt-in")
+        self.assertNotIn("[masked-exit]", err, "under a warn policy the other rules only log")
+        # The other rules keep their scope and the warn policy.
+        self.passed(from_scratch("pnpm test || true", config(enforce_paths=[REPO])))
+        self.passed(bash("pnpm test || true", config(exclude_paths=[REPO])))
+        self.passed(bash("pnpm test || true", config(mode="warn")))
+
     def test_the_policy_s_telemetry_key_is_a_guard_file(self):
         # The other way to opt in is to write `telemetry: true` into the policy: guard-tamper already refuses that.
         self.refused(run("pre", {"tool_name": "Edit", "cwd": REPO, "tool_input": {"file_path": CFG, "old_string": '"rule_packs": []',

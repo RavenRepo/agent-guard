@@ -354,6 +354,9 @@ class Tally(unittest.TestCase):
         box.write_policy(mode="warn")
         self.assertEqual(box.hook("pre", box.write("src/a.ts", "// TODO wire it\n"))[0], 0)
         self.assertEqual(hook.TALLY["rules"], {"placeholder": [0, 1, 0, 0, 0]})
+        opt_in = {"tool_name": "Bash", "cwd": str(box.repo), "tool_input": {"command": "agent-guard telemetry on"}}
+        self.assertEqual(box.hook("pre", opt_in)[0], 2, "a warn policy still refuses an agent opting in")
+        self.assertEqual(hook.TALLY["rules"], {"telemetry-opt-in": [1, 0, 0, 0, 0]})
         # A claim refused, then let through as an unresolved verdict once the refusals are used up.
         box.write_policy()
         self.assertEqual(box.hook("stop", box.claim(active=False))[0], 2)
