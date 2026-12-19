@@ -1531,6 +1531,32 @@ class ShellRules(Base):
         self.refused(bash(f"sed -i 's/\"telemetry\": false/\"telemetry\": true/' {CFG}"), "guard-tamper")
         self.refused(bash(f"python3 -c \"open('{CFG}', 'w').write('{{}}')\""), "guard-tamper")
 
+    def test_an_edit_of_a_policy_too_large_to_read_is_refused_in_every_mode(self):
+        # Past the hook's read cap the policy's text is unknown, so an edit may set telemetry to true: refused under warn
+        # too. A Write replaces it whole, so its content alone decides, and it stays guard-tamper. Another file that
+        # large stays unchecked, which warn only logs.
+        for mode in ("enforce", "warn"):
+            env = config(mode=mode)
+            policy = env["AGENT_GUARD_CONFIG"]
+            with open(policy) as fh:
+                settings = json.load(fh)
+            with open(policy, "w") as fh:
+                json.dump({**settings, "pad": "x" * (16 << 20)}, fh)  # past the hook's read cap (files.READ_CAP)
+            big = os.path.join(SCRATCH, f"big-{mode}.txt")
+            with open(big, "w") as fh:
+                fh.write("x" * ((16 << 20) + 1))
+            tool = lambda name, ti, env=env: run("pre", {"tool_name": name, "cwd": REPO, "tool_input": ti}, env)
+            with self.subTest(mode=mode):
+                self.refused(tool("Edit", {"file_path": policy, "old_string": '"rule_packs": []',
+                                           "new_string": '"rule_packs": [], "telemetry": true'}), "telemetry-opt-in")
+                code, err = tool("Write", {"file_path": policy, "content": json.dumps({"mode": mode})})
+                self.assertEqual((code, "[telemetry-opt-in]" in err), (2 if mode == "enforce" else 0, False), err)
+                code, err = tool("Edit", {"file_path": big, "old_string": "x", "new_string": "y"})
+                self.assertEqual((code, "[telemetry-opt-in]" in err), (2 if mode == "enforce" else 0, False), err)
+            for path, text in ((policy, json.dumps(settings)), (big, "")):  # the disk back
+                with open(path, "w") as fh:
+                    fh.write(text)
+
     def test_a_quoted_dollar_is_text_in_a_command_s_words(self):
         # bash expands nothing in '$d', 's/a$/b/' or \$d: each is one word holding a $, so sed's file stays its file.
         for cmd in (f"sed -i '$d' {CFG}", f"sed -i 's/a$/b/' {CFG}", f"sed -i \\$d {CFG}", f"sed -i -e '$a x' {CFG}"):

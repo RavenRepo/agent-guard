@@ -89,7 +89,13 @@ def pre_findings(event: dict, cfg: dict, rules: list[R.Rule]) -> list[R.Finding]
             raise F.DeadlinePassed  # a path or text that isn't one (a number, a list, a NUL in it): no client sends that
         raw = ti.get("file_path") or ti.get("notebook_path") or ""
         for path in F.resolve_all(raw, cwd, True) if raw else [F.resolve(raw, cwd)]:  # it writes through a last link too
-            disk = F.read_file(path)
+            try:
+                disk = F.read_file(path)
+            except F.Unreadable:  # too large to read: a policy edit then leaves what the hook can't tell, refused
+                if not F.is_policy_path(path, cfg):
+                    raise
+                out += R.policy_findings(path, written(ti, None), cfg) + R.file_change_findings(path, "", "", [], cfg, rules)
+                continue
             out += R.policy_findings(path, written(ti, disk), cfg)
             if "content" in ti:
                 old, new = disk, ti.get("content") or ""
@@ -133,12 +139,12 @@ def pre_findings(event: dict, cfg: dict, rules: list[R.Rule]) -> list[R.Finding]
     return out
 
 
-def written(ti: dict, disk: str) -> str | None:
+def written(ti: dict, disk: str | None) -> str | None:
     """What a file tool leaves in a file that holds disk: Write's content, or each edit applied in turn as the tool
-    applies it. None when the hook can't tell: an edit whose text isn't there, a notebook cell."""
+    applies it. None when the hook can't tell: an edit whose text isn't there, a notebook cell, a disk it can't read."""
     if "content" in ti:
         return ti.get("content") or ""
-    if "new_source" in ti:
+    if "new_source" in ti or disk is None:
         return None
     text = disk
     for e in ti.get("edits") or [ti]:
