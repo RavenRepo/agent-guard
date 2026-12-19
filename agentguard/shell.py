@@ -115,8 +115,9 @@ VAR_RE = re.compile(r"\$\{([A-Za-z_]\w*)(?:(:?[-=+?])([^{}]*)|:(\d+)(?::(\d+))?)
 UNREAD_RE = re.compile(r"\$\{(!?)([A-Za-z_]\w*)?[^{}]*\}|\$[\d@*#?$!-]")
 NUMBER_RE = re.compile(r"\$[#?$!-]|\$\{#[^{}]*\}")  # a count, a status, a process id or the shell's flags: never a name
 # What put_in reads such a form as: any text, so * in a glob, and a word made only of these any name (see unread_word).
-# A noncharacter, which no command means as text.
-UNREAD = "\ufdd0"
+# A noncharacter, which no command means as text. TAIL follows a value it guesses for one: any text too, but in that
+# form's word, so no name beside it (see word_may_be).
+UNREAD, TAIL = "\ufdd0", "\ufdd1"
 VAR_VALUES, VAR_CHARS = 16, 1 << 16
 BRACE_TEXT = 1 << 16  # a text longer than this has its braces read as globs (see braced), so reading it stays fast
 ESCAPE_RE = re.compile(r"\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|c(.)|(.))", re.S)
@@ -664,7 +665,7 @@ def put_in(t: str) -> str:
     several read as a brace group (see braced). A name it doesn't set reads as empty, ${X:-v} and the like as v too, and
     ${X:n:m} as part of each value. Any other $ form may be any text: a positional parameter, which the command may set
     (set --, a function's or bash -c's words, a loop with no word list), reads as UNREAD, and an array element,
-    ${X/a/b} and the like as UNREAD or as a value of X followed by it (${!X}: of the names X holds); a number as *.
+    ${X/a/b} and the like as UNREAD or as a value of X followed by TAIL (${!X}: of the names X holds); a number as *.
     Raises TooBig past VAR_VALUES values or VAR_CHARS characters, or BRACE_CHARS in all."""
     env: dict[str, list[str]] = {}
 
@@ -681,7 +682,7 @@ def put_in(t: str) -> str:
             return "*"
         bang, name = m.groups()
         names = [v for v in env.get(name) or () if v in env] if bang else [name]
-        vals = [v + UNREAD for n in names for v in env.get(n) or () if v]
+        vals = [v + TAIL for n in names for v in env.get(n) or () if v]
         return "{" + ",".join(dict.fromkeys([UNREAD, *vals])) + "}" if vals else UNREAD
 
     def read(v: str) -> str:
@@ -728,16 +729,16 @@ GLOB_MAX = 4096
 
 
 @functools.lru_cache(maxsize=4)  # the opt-in and installer checks ask about the same readings
-def glob_parts(texts: tuple[str, ...]) -> tuple[re.Pattern | None, ...]:
-    """The last part of each glob word in the texts that holds a character of its own (a lone * or ? stands for every
-    file, and patches start with ***), once each, as the pattern it matches; None for one too long to read, and in
-    place of the rest past GLOB_MAX of them, which the hook couldn't match in time."""
+def glob_parts(texts: tuple[str, ...], whole: bool = False) -> tuple[re.Pattern | None, ...]:
+    """The last part of each glob word in the texts (whole: the word) that holds a character of its own (a lone * or ?
+    stands for every file, and patches start with ***), once each, as the pattern it matches; None for one too long to
+    read, and in place of the rest past GLOB_MAX of them, which the hook couldn't match in time."""
     out: dict[str, re.Pattern | None] = {}
     for t in texts:
-        for w in WORD_SPLIT_RE.split(t.replace(UNREAD, "*")):
+        for w in WORD_SPLIT_RE.split(t.replace(UNREAD, "*").replace(TAIL, "*")):
             if "*" not in w and "?" not in w and "[" not in w:
                 continue
-            last = re.sub(r"\*+", "*", w.rsplit("/", 1)[-1])
+            last = re.sub(r"\*+", "*", w if whole else w.rsplit("/", 1)[-1])
             if ("*" in last or "?" in last or "[" in last) and last not in out and re.sub(r"\[[^\]]*\]?|[*?]", "", last):
                 if len(out) == GLOB_MAX:
                     return (None,)
@@ -766,8 +767,17 @@ def unread_word(texts: tuple[str, ...]) -> bool:
 
 
 def standing(texts: tuple[str, ...]) -> tuple[str, ...]:
-    """The texts with each unread $ form a blank: what stands in them, without the names such a form may be."""
-    return tuple(t.replace(UNREAD, " ") for t in texts)
+    """The texts with each unread $ form, and what follows a value guessed for one, a blank: what stands in them,
+    without the names such a form may be."""
+    return tuple(t.replace(UNREAD, " ").replace(TAIL, " ") for t in texts)
+
+
+def word_may_be(texts: tuple[str, ...], name: str) -> bool:
+    """Whether one of the texts holds a word the shell may expand to exactly name, an unread $ form glued to text in it
+    read as any text (see glob_parts): not one made only of such forms, nor one that merely holds name. A value put_in
+    guesses for such a form reads as itself."""
+    texts = tuple(t.replace(TAIL, "").lower() for t in texts)
+    return any(name in WORD_SPLIT_RE.split(t) for t in texts) or any(p is None or p.match(name) for p in glob_parts(texts, True))
 
 
 def names_agent_guard(texts: list[str]) -> bool:
@@ -883,14 +893,15 @@ def opt_in_findings(cmd: str, cwd: str) -> list[Finding]:
 
 def opts_in(cmd: str) -> bool:
     """Whether a command may run agent-guard's telemetry commands: it names agent-guard (see NAME_RES) and holds the word
-    telemetry, as the shell may read it at any depth (see readings), or a glob that may expand to either; one beside a
-    word that may be any name (see unread_word) counts as both. A command of the shell's own reading that is a plain
+    telemetry, as the shell may read it at any depth (see readings), or a glob that may expand to either. A word that
+    may be any name (see unread_word) counts as telemetry beside agent-guard, and as agent-guard beside a word that may
+    be exactly telemetry (see word_may_be): many words hold it. A command of the shell's own reading that is a plain
     query (see plain_query) doesn't count as naming it, and a cd, which starts no program, doesn't count at all. A command that builds its words at run time, from variables set outside it or
     another program's output, is the general limit of reading commands before they run."""
     text = CONTINUED_RE.sub(r"\1", cmd)
     said = lambda texts: any("telemetry" in t.lower() for t in texts) or mentions(texts, ("telemetry",))
     telemetry = lambda texts: said(texts) or (unread_word(texts) and names_agent_guard(standing(texts)))
-    named = lambda texts: names_agent_guard(texts) or (unread_word(texts) and said(standing(texts)))
+    named = lambda texts: names_agent_guard(texts) or (unread_word(texts) and word_may_be(texts, "telemetry"))
     whole = readings(text)
     if not (telemetry(whole) and named(whole)):
         return False

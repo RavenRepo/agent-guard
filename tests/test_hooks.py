@@ -1619,6 +1619,25 @@ class ShellRules(Base):
                     self.refused(bash(cmd, env), "telemetry-opt-in")
                     self.refused(argv(cmd, env), "telemetry-opt-in")
 
+    def test_an_unread_word_counts_as_agent_guard_only_beside_telemetry_as_a_word(self):
+        # Many words hold telemetry, so an unread word counts as agent-guard only beside a word the shell may expand to
+        # exactly telemetry: itself, a glob, quotes, braces, pieces or text glued to an unread form. What a word may be
+        # (t* for an array's t) doesn't spell it. Through the Bash tool and a Codex list, in enforce and in warn.
+        twins = ('pip install opentelemetry-sdk "$@"', 'DOTNET_CLI_TELEMETRY_OPTOUT=1 dotnet build "$1"',
+                 'NEXT_TELEMETRY_DISABLED=1 npm run build -- "$1"', 'A=(t u); echo "${A[0]}"')
+        refused = ('"$1" telemetry on', '"$1" tele$2 on', '"$1" tele* on', "\"$1\" 'tele'metry on", '"$1" tele{metry,x} on',
+                   'A=tele; "$1" ${A}metry on')
+        argv = lambda cmd, env: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": ["bash", "-c", cmd]}}, env)
+        for policy, env in (("enforce", None), ("warn", config(mode="warn"))):
+            for cmd in twins:
+                with self.subTest(twin=cmd, policy=policy):
+                    self.passed(bash(cmd, env))
+                    self.passed(argv(cmd, env))
+            for cmd in refused:
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+                    self.refused(argv(cmd, env), "telemetry-opt-in")
+
     def test_the_policy_s_telemetry_key_is_a_guard_file(self):
         # The other way to opt in is to write `telemetry: true` into the policy: guard-tamper already refuses that.
         self.refused(run("pre", {"tool_name": "Edit", "cwd": REPO, "tool_input": {"file_path": CFG, "old_string": '"rule_packs": []',
