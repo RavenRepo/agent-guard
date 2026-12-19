@@ -4,6 +4,7 @@ heredocs or patches."""
 from __future__ import annotations
 
 import bisect
+import contextlib
 import fnmatch
 import functools
 import glob
@@ -96,6 +97,11 @@ NAME_RES = (re.compile(r"(?<![.-])agent[-_.]guard(?![\w/-])", re.I),
 SPLIT_AT_RE = re.compile(r"\bxargs\b[^;&|\n]*\s-(?:[A-Za-z]*[d0]|-delimiter|-null)|\bIFS=")
 ANY_NAME_RE = re.compile(r"agent[-_.]?guard", re.I)
 ANSI_C_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
+# A shell word, its quotes kept; and what makes {...} a sequence ({1..9}, {01..10..2}, {a..z}) rather than a list.
+WORD_RE = re.compile(r"""(?:[^\s;&|()<>'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+""", re.S)
+SEQ_RE = re.compile(r"(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?|([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?")
+BRACE_MAX, BRACE_CHARS = 4096, 1 << 20  # the words one word's braces may expand to, and the characters of all of them
+BRACE_TEXT = 1 << 16  # a text longer than this has its braces read as globs (see braced), so reading it stays fast
 ESCAPE_RE = re.compile(r"\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|c(.)|(.))", re.S)
 C_ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
 WORD_SPLIT_RE = re.compile(r"[\s;&|()<>`]+")
@@ -529,18 +535,123 @@ def decode_escapes(text: str) -> str:
     return ESCAPE_RE.sub(one, text)
 
 
+class TooBig(Exception):
+    """Braces that expand past BRACE_MAX words or BRACE_CHARS characters."""
+
+
+def brace_groups(word: str) -> dict[int, tuple[int, list[int]]]:
+    """The braces of a word as the shell pairs them: each { -> (its }, the commas at its own depth). A quoted or escaped
+    character doesn't count, and ${...} is no group, nor are commas in it."""
+    stack: list[tuple[int, list[int] | None]] = []
+    found, quote, k = {}, "", 0
+    while k < len(word):
+        c = word[k]
+        if quote:
+            quote = "" if c == quote else quote
+            k += c == "\\" and quote == '"'
+        elif c == "\\":
+            k += 1
+        elif c in "'\"":
+            quote = c
+        elif c == "{":
+            stack.append((k, None if word[k - 1:k] == "$" else []))
+        elif c == "," and stack and stack[-1][1] is not None:
+            stack[-1][1].append(k)
+        elif c == "}" and stack:
+            i, commas = stack.pop()
+            if commas is not None:
+                found[i] = (k, commas)
+        k += 1
+    return found
+
+
+def sequence(m: re.Match, room: int) -> list[str]:
+    """The words {x..y[..step]} expands to: numbers, zero-padded when an end is, or letters. Raises TooBig past
+    BRACE_MAX words or room characters, as none is longer than the braces' text."""
+    if m[4]:
+        a, b, step, width = ord(m[4]), ord(m[5]), int(m[6] or 1), 0
+    else:
+        a, b, step = int(m[1]), int(m[2]), int(m[3] or 1)
+        width = max(len(m[1]), len(m[2])) if re.match(r"-?0\d", m[1]) or re.match(r"-?0\d", m[2]) else 0
+    step = abs(step) or 1
+    if abs(b - a) // step >= BRACE_MAX or (abs(b - a) // step + 1) * len(m[0]) > room:
+        raise TooBig
+    values = range(a, b + 1, step) if a <= b else range(a, b - 1, -step)
+    return [chr(v) for v in values] if m[4] else [f"{v:0{width}d}" for v in values]
+
+
+def brace_words(word: str, a: int, b: int, groups: dict, starts: list[int], budget: list[int]) -> list[str]:
+    """The words word[a:b] expands to, groups and starts from brace_groups. A brace with no comma that is no sequence
+    stays, and the groups in it expand. Raises TooBig past the limits, budget holding the characters left."""
+    out, k, i = [""], a, bisect.bisect_left(starts, a)
+    while i < len(starts) and starts[i] < b:
+        s = starts[i]
+        i += 1
+        j, commas = groups[s]
+        seq = None if commas else SEQ_RE.fullmatch(word, s + 1, j)
+        if s < k or not (commas or seq):  # in a group already expanded, or no group
+            continue
+        edges = [s, *commas, j]
+        options = [w for x, y in itertools.pairwise(edges) for w in brace_words(word, x + 1, y, groups, starts, budget)] \
+            if commas else sequence(seq, budget[0])
+        lead = word[k:s]
+        size = sum(map(len, out)) * len(options) + len(out) * (sum(map(len, options)) + len(options) * len(lead))
+        if len(out) * len(options) > BRACE_MAX or size > budget[0]:
+            raise TooBig
+        budget[0] -= size
+        out, k = [o + lead + x for o in out for x in options], j + 1
+    return [o + word[k:b] for o in out]
+
+
+def as_glob(word: str) -> str:
+    """word with each brace group as *, inner groups first; past 8 levels, all from its first { to its last }."""
+    for _ in range(8):
+        word, n = re.subn(r"\{[^{}]*\}", "*", word)
+        if not n:
+            return word
+    i, j = word.find("{"), word.rfind("}")
+    return word[:i] + "*" + word[j + 1:] if 0 <= i < j else word
+
+
+def braced(text: str) -> str:
+    """text with each word's braces expanded, {a,b} and {x..y}, as the shell does before anything else. A word past the
+    limits (see brace_words), or any word with a comma or .. in braces in a text longer than BRACE_TEXT, reads as a glob
+    (see as_glob), and the text then counts as naming agent-guard: the check fails closed."""
+    if "{" not in text:
+        return text
+    budget, over = [BRACE_CHARS], []
+
+    def one(m: re.Match) -> str:
+        word = m.group()
+        if "{" not in word or "}" not in word:
+            return word
+        if len(text) <= BRACE_TEXT:
+            groups = brace_groups(word)
+            with contextlib.suppress(TooBig, RecursionError):  # past the limits: read as a glob, below
+                return " ".join(brace_words(word, 0, len(word), groups, sorted(groups), budget)) if groups else word
+        elif "," not in word and ".." not in word:
+            return word
+        over.append(word)
+        return as_glob(word)
+    out = WORD_RE.sub(one, text)
+    return out + " agent-guard" if over else out
+
+
 def readings(text: str) -> list[str]:
     """text as the shell may read it once its quotes are gone, at any depth at once: as written and with each run of
     backslashes as one (a quote inside a quote), each with $'...' decoded or every escape decoded, then quotes and
-    backslashes dropped; and each with the variables the command itself sets put in."""
+    backslashes dropped; each with the variables the command itself sets put in; and each with its braces expanded
+    (see braced), with its quotes and with none."""
     def put_in(t: str) -> str:
         env = dict(ASSIGN_RE.findall(t))
         return re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: env.get(m.group(1), m.group()), t)
     out: list[str] = []
     for base in dict.fromkeys((text, re.sub(r"\\+", r"\\", text))):
-        for t in (ANSI_C_RE.sub(lambda m: decode_escapes(m.group(1)), base), decode_escapes(base)):
-            t = re.sub(r"\$(?=[\"'])|[\\'\"]", "", t)
-            out += [t, put_in(t)]
+        for t in dict.fromkeys((ANSI_C_RE.sub(lambda m: decode_escapes(m.group(1)), base), decode_escapes(base))):
+            bare = re.sub(r"\$(?=[\"'])|[\\'\"]", "", t)
+            out += [bare, put_in(bare), braced(bare)]
+            if bare != t:  # the quotes keep their blanks and commas in a word
+                out.append(re.sub(r"\$(?=[\"'])|[\\'\"]", "", braced(t)))
     return list(dict.fromkeys(out))
 
 

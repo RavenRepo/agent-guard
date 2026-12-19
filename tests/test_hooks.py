@@ -1451,6 +1451,42 @@ class ShellRules(Base):
                 with self.subTest(cmd=cmd, policy=policy):
                     self.passed(hook(cmd))
 
+    def test_telemetry_opt_in_reads_braces(self):
+        # The shell expands braces before anything else: a word that may expand to agent-guard or to telemetry counts,
+        # nested, quoted or in a shell's code, in enforce, in warn and outside enforce_paths. Each twin expands to
+        # another program, and passes.
+        pairs = (("agent-guard tele{m..m}etry on", "echo tele{m..m}etry on"),
+                 ("agent-{g..g}uard telemetry on", "ec{h..h}o telemetry on"),
+                 ("/usr/local/bin/agent-guar{d,d} telemetry on", "/usr/local/bin/ech{o,o} telemetry on"),
+                 ("agent-gu{a{r,x},y}d telemetry on", "ec{h{o,x},y} telemetry on"),
+                 ("agent-{guard,'x y'} telemetry on", "ec{ho,'x y'} telemetry on"),
+                 ("agent-guard tele{m..z..13}etry on", "echo tele{m..z..13}etry on"),
+                 ("uvx agent-gu{a,b}rd@0.4.0 telemetry on", "uvx cows{a,b}y@6.1 telemetry on"),
+                 ("sh -c 'agent-{g,x}uard telemetry on'", "sh -c 'ec{h,x}o telemetry on'"),
+                 ("echo y | script -qc \"agent-guard tele{m,x}etry on\" /dev/null",
+                  "echo y | script -qc \"echo tele{m,x}etry on\" /dev/null"))
+        policies = {"enforce": lambda cmd: bash(cmd), "warn": lambda cmd: bash(cmd, config(mode="warn")),
+                    "outside enforce_paths": lambda cmd: run("pre", {"tool_name": "Bash", "cwd": SCRATCH, "tool_input": {"command": cmd}},
+                                                             config(enforce_paths=[REPO]))}
+        for cmd, twin in pairs:
+            for policy, hook in policies.items():
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.refused(hook(cmd), "telemetry-opt-in")
+                    self.passed(hook(twin))
+        # Braces too many to expand count as naming agent-guard, and each group as a glob: the check fails closed, but
+        # only for a command that holds the word telemetry.
+        for cmd in ("agent-{g,h}" + "{,1}" * 12 + "uard telemetry on", "agent-guard tele" + "{,1}" * 13 + "metry on"):
+            with self.subTest(cmd=cmd):
+                self.refused(bash(cmd), "telemetry-opt-in")
+                self.refused(bash(cmd, config(mode="warn")), "telemetry-opt-in")
+        # So do braces in a command too long to expand them all quickly.
+        long = "; echo " + "y " * 40000
+        self.refused(bash("agent-{g,x}uard telemetry on" + long, config(mode="warn")), "telemetry-opt-in")
+        for cmd in ("echo {1..5000}", "printf '%s\\n' {a..z}{a..z}{a..z} | head -n 3", "sed -n 1,20p agentguard/{telemetry,usage}.py",
+                    "ls agent-{g,x}uard" + long):
+            with self.subTest(cmd=cmd[:60]):
+                self.passed(bash(cmd))
+
     def test_the_policy_s_telemetry_key_is_a_guard_file(self):
         # The other way to opt in is to write `telemetry: true` into the policy: guard-tamper already refuses that.
         self.refused(run("pre", {"tool_name": "Edit", "cwd": REPO, "tool_input": {"file_path": CFG, "old_string": '"rule_packs": []',
