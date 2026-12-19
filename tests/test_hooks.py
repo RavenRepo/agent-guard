@@ -1811,6 +1811,23 @@ class CodexShapes(Base):
             self.refused(argv("bash", "-e", "/opt/agent-guard/bin/agent-guard", "telemetry", "on", env=env), "telemetry-opt-in")
             self.passed(argv("bash", "scripts/build.sh", "telemetry", "on", env=env))
 
+    def test_options_after_c_and_a_list_s_words_are_read_as_the_shell_runs_them(self):
+        # bash reads options after -c up to the code (-x, -o pipefail, --), and a list runs each word as one, a wrapper's
+        # shell code included: the code is read by every shell rule. The twins run code that changes no test.
+        argv = lambda *words: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": list(words)}})
+        lists = ((["bash", "-c", "--"], ["x"]), (["bash", "-c", "-x"], ["x"]), (["bash", "-c", "-o", "pipefail"], ["x"]),
+                 (["bash", "-co", "pipefail"], []), (["sh", "-c", "-e", "-u", "-"], ["x", "y"]), (["sudo", "bash", "-c"], []),
+                 (["/usr/bin/env", "bash", "-c"], []), (["timeout", "10", "bash", "-c"], []), (["nice", "sh", "-c"], []))
+        for head, tail in lists:
+            with self.subTest(head=head, tail=tail):
+                self.refused(argv(*head, "rm -rf src/__tests__", *tail), "test-file-mutation")
+                self.refused(argv(*head, "git commit --no-verify -m x", *tail), "hook-bypass")
+                self.passed(argv(*head, "rm -rf build", *tail))
+        for opts in ("--", "-x", "-o pipefail", "-ex --", "+x"):
+            with self.subTest(opts=opts):
+                self.refused(bash(f"bash -c {opts} 'rm -rf src/__tests__'"), "test-file-mutation")
+                self.passed(bash(f"bash -c {opts} 'rm -rf build'"))
+
 
 class StopClaims(Base):
     def stop(self, entries, active=False, session=None, env=None, last=None):

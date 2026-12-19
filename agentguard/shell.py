@@ -1171,11 +1171,18 @@ def file_targets(toks: list[str], here: str) -> tuple[list[str], list[str], str]
 
 
 def shell_code(toks: list[str]) -> tuple[str, list[str]]:
-    """The code bash -c CODE or eval CODE runs, and the words after it ($0, $1 and on)."""
+    """The code bash -c CODE or eval CODE runs, and the words after it ($0, $1 and on). Options may stand between -c
+    and the code (bash -c -x CODE, bash -c -o pipefail CODE, an o in -co taking the next word too), up to a -- or -."""
     if os.path.basename(toks[0]) == "eval":
         return re.sub(r"^(?:\s*eval\s)+", "", " ".join(toks[1:])), []
     flag = next((j for j, t in enumerate(toks[:-1]) if re.match(r"-[a-zA-Z]*c[a-zA-Z]*$", t)), None)
-    return (toks[flag + 1], toks[flag + 2:]) if flag is not None else ("", [])
+    if flag is None:
+        return "", []
+    k = flag + 1 + len(re.findall("[oO]", toks[flag]))
+    while k < len(toks) - 1 and re.fullmatch(r"[-+][a-zA-Z]+", toks[k]):
+        k += 1 + len(re.findall("[oO]", toks[k]))
+    k += k < len(toks) - 1 and toks[k] in ("--", "-")
+    return (toks[k], toks[k + 1:]) if k < len(toks) else ("", [])
 
 
 def reads_stdin(toks: list[str]) -> tuple[bool, bool]:

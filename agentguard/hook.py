@@ -12,6 +12,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import shlex
 import sys
 
 from . import config as C
@@ -60,7 +61,8 @@ def collect_strings(obj, key=None, out=None):
             else:
                 shell = len(obj) >= 3 and obj[0].endswith(("sh", "bash", "zsh"))
                 code, rest = shell_code(obj) if shell else ("", [])
-                out.append((key, obj[-1] if code or rest else " ".join(obj)))  # with no -c code: a script and its words
+                # With no -c code: a program, a script and its words, each word one, as it runs.
+                out.append((key, obj[-1] if code or rest else shlex.join(obj) if len(obj) > 1 else obj[0]))
                 if rest:  # words after a shell's -c code, its $0, $1 and on: the code is read, and all the words for the opt-in
                     out += [(key, code), ("words", " ".join(obj))]
         else:

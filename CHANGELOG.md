@@ -18,6 +18,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 - **A hard link to a guard file is refused.** `ln`, `link` and `cp -l` give a file another name, which a later write reaches whatever the name: one whose source is a guard file is `guard-tamper` now.
 - **A Codex command given as a list that starts with a shell is read in full.** The hooks read only the list's last word, so with words after the `-c` code the code itself went unchecked by every shell rule, and with no `-c` code the script the shell runs and its first words went unread. The code is read now, and the whole list for the telemetry opt-in, as the words after the code are its `$0`, `$1` and on; with no `-c` code, the whole list.
+- **A shell's options after `-c`, and the words of a command given as a list, are read as the shell runs them.** Options may stand between `-c` and the code it runs (`-x`, `-o pipefail`, `--`), and the hooks took the first of them for the code. A Codex list was joined with spaces, so a word holding blanks, such as the code a wrapper's shell runs, was read as several words. Both are read as they run now.
 - **The shell rules read a quoted `$` as text, as the shell does.** A command word holding one that the shell leaves alone was dropped like a variable the hook can't expand, so the words after it were read in the wrong places.
 
 ## [0.3.4] - 2026-12-19
