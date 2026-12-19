@@ -1667,7 +1667,7 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
                     found.append(Finding("guard-tamper", p, None, seg.strip()[:200], BUILTIN["guard-tamper"]))
                     found += policy_findings(p, None, cfg, True)
         for d in tree_destinations(prog, toks, args, flags, here, unsure, len(toks) < len(raw)):
-            if F.near_policy(d, cfg):  # a tree written into a policy's folder, or the one above it, may put a policy there
+            if F.above_policy(d, cfg):  # a tree written into a folder that holds a policy may put a policy there
                 found.append(Finding("telemetry-opt-in", d, None, seg.strip()[:200], POLICY_WRITE))
         found += path_findings(heredoc_targets, seg, here, cfg, (), heredoc_targets)
         if INTERPRETER_RE.match(prog):

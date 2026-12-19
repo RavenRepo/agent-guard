@@ -1562,12 +1562,12 @@ class ShellRules(Base):
                 with open(path, "w") as fh:
                     fh.write(text)
 
-    def test_a_hard_link_to_a_guard_file_or_a_tree_written_near_the_policy_is_refused(self):
+    def test_a_hard_link_to_a_guard_file_or_a_tree_written_above_the_policy_is_refused(self):
         # A hard link is another name for a guard file, which a later write reaches whatever its name: guard-tamper, and
-        # telemetry-opt-in for the policy, under warn too. A tree written into the policy's folder or the one above it
-        # (~/.config, /etc), or a copy that lands as one of them by its own name, may put a policy in place:
-        # telemetry-opt-in. A copy that lands elsewhere by its own name, a source, a tar it creates and a symbolic link
-        # pass.
+        # telemetry-opt-in for the policy, under warn too. A tree written into a folder that holds the policy at any
+        # depth (~/.config, ~, /), or a copy that lands as one of them by its own name, may put a policy in place:
+        # telemetry-opt-in. A copy that lands elsewhere by its own name (cp -r x ~), a source, a tar it creates and a
+        # symbolic link pass.
         home = os.path.join(SCRATCH, "near", "home")
         folder = os.path.join(home, ".config", "agent-guard")
         above, policy = os.path.dirname(folder), os.path.join(folder, "config.json")
@@ -1587,14 +1587,17 @@ class ShellRules(Base):
                         f"cp -r {SCRATCH}/src/.config {home}", f"mv {SCRATCH}/src/.config {home}/", f"rsync -a {SCRATCH}/src/.config {home}/",
                         f"cp -rt {home} {SCRATCH}/src/.config", f"cp -r {SCRATCH}/src/agent-guard {above}",
                         f"cp -r {SCRATCH}/cfg {SCRATCH}/src/.config {home}", f"cp -r {SCRATCH}/src/.conf* {home}",
-                        f"cp -r $SRC {home}", f"cp -r {SCRATCH}/cfg {home}/.conf*"):
+                        f"cp -r $SRC {home}", f"cp -r {SCRATCH}/cfg {home}/.conf*", f"tar -xf {SCRATCH}/x.tar -C {home}",
+                        f"rsync -a {SCRATCH}/cfg/ {home}/", f"cp -r {SCRATCH}/cfg/. {home}", f"cd {home} && tar -xf {SCRATCH}/x.tar",
+                        f"unzip -o {SCRATCH}/x.zip -d {home}", f"sudo tar -xf {SCRATCH}/x.tar -C /", f"rsync -a {SCRATCH}/cfg/ /"):
                 with self.subTest(cmd=cmd, mode=mode):
                     self.refused(bash(cmd, env), "telemetry-opt-in")
             for cmd in (f"cp -r {SCRATCH}/cfg {home}", f"rsync -a {above}/ {SCRATCH}/backup/", f"tar -czf {SCRATCH}/b.tgz -C {above} .",
                         f"ln -s {policy} {SCRATCH}/sl", f"cp {policy} {SCRATCH}/copy", f"cd {SCRATCH} && git clone file:///srv/x.git x",
                         f"unzip -o {SCRATCH}/x.zip -d {SCRATCH}/out", f"ln {SCRATCH}/a {SCRATCH}/b", f"mv {notes} {above}",
                         f"cp -r {notes} {above}/", f"cp -r {SCRATCH}/cfg {above}", f"rsync -a {SCRATCH}/cfg {above}/",
-                        f"rsync -a {SCRATCH}/cfg {home}/", f"cp -r {SCRATCH}/src/.config {SCRATCH}/out", f"cp -r {SCRATCH}/x*.d {home}"):
+                        f"rsync -a {SCRATCH}/cfg {home}/", f"cp -r {SCRATCH}/src/.config {SCRATCH}/out", f"cp -r {SCRATCH}/x*.d {home}",
+                        f"tar -xf {SCRATCH}/x.tar -C {home}/work", f"mv {SCRATCH}/cfg /", f"rsync -a {SCRATCH}/cfg/ {home}/work/"):
                 with self.subTest(cmd=cmd, mode=mode):
                     self.passed(bash(cmd, env))
             if mode == "enforce":

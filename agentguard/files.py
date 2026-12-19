@@ -148,16 +148,14 @@ def is_policy_path(path: str, cfg: dict, whole: bool = False) -> bool:
     return real in policies or (whole and any(p.startswith(real.rstrip(os.sep) + os.sep) for p in policies))
 
 
-def near_policy(path: str, cfg: dict) -> bool:
-    """path is a policy's folder or the folder above that (~/.config, /etc), where it leads: a tree written there may put
-    a policy in place. A folder further up, ~ or /, holds too much else to count. A glob in path's last part counts for
-    each folder it may match."""
-    folders = {f for p in policy_files(cfg) for f in (os.path.dirname(p), os.path.dirname(os.path.dirname(p)))}
+def above_policy(path: str, cfg: dict) -> bool:
+    """path is a folder that holds a policy file at any depth (its folder, ~/.config, ~, /), or the file, where it leads:
+    a tree written there may put a policy in place. A glob in path's last part counts for each name it may match."""
     head, tail = os.path.split(os.path.expanduser(path).rstrip(os.sep))
-    if re.search(r"[*?\[]", tail):
-        real = os.path.realpath(head or os.sep)
-        return any(os.path.dirname(f) == real and fnmatch.fnmatchcase(os.path.basename(f), tail) for f in folders)
-    return os.path.realpath(os.path.expanduser(path)) in folders
+    if not re.search(r"[*?\[]", tail):
+        return is_policy_path(path, cfg, whole=True)
+    top = os.path.realpath(head or os.sep).rstrip(os.sep) + os.sep
+    return any(p.startswith(top) and fnmatch.fnmatchcase(p[len(top):].split(os.sep)[0], tail) for p in policy_files(cfg))
 
 
 def is_guard_path(path: str, cfg: dict, follow: bool = True) -> bool:
