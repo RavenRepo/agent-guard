@@ -111,6 +111,15 @@ def open_lock(dfd: int, name: str) -> int:
         return create(dfd, name, os.O_RDWR)
 
 
+def has(dfd: int, name: str) -> bool:
+    """Whether the folder holds an entry of this name, of any kind, a link included: nothing is followed."""
+    try:
+        os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def make_folder(cfg: dict) -> str:
     """The telemetry folder (0700) and its install id, made once consent is on. The id is written whole under a
     temporary name and then linked into place, so no reader sees half an id and a second writer never replaces it. An
@@ -118,11 +127,8 @@ def make_folder(cfg: dict) -> str:
     path = folder(cfg)
     dfd = open_folder(path, create=True)
     try:
-        try:
-            os.stat("id", dir_fd=dfd, follow_symlinks=False)
+        if has(dfd, "id"):
             return path
-        except FileNotFoundError:
-            pass
         tmp = f".id.{os.getpid()}"
         fd = create(dfd, tmp)
         try:
@@ -132,7 +138,7 @@ def make_folder(cfg: dict) -> str:
         try:
             os.link(tmp, "id", src_dir_fd=dfd, dst_dir_fd=dfd)
         except FileExistsError:  # another process linked its id first, and that one stands
-            pass
+            return path
         finally:
             os.unlink(tmp, dir_fd=dfd)
     finally:
