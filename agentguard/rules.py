@@ -54,6 +54,9 @@ BUILTIN = {
     "masked-exit": "This hides the check's exit code. Use `set -o pipefail;` before piping, and never `|| true` a check.",
     "test-file-mutation": "Don't delete, move or rewrite committed tests or gate files from the shell.",
     "repo-copy": "Work in your worktree, not a copy under /tmp, so the gates see what you test.",
+    "telemetry-opt-in": "Agents may run only a plain `agent-guard telemetry status`, `off` or `send --dry-run`, or help or "
+                        "`agent-guard rules`: only the user can opt in, from their own terminal. Ask the user to run this "
+                        "command themselves.",
 }
 
 
@@ -314,6 +317,33 @@ def path_policy(path: str, cfg: dict, change: str = "M", label: str | None = Non
     if change == "D" and F.is_test(path):
         out.append(Finding("test-removed", shown, None, "file deleted", BUILTIN["test-removed"]))
     return out
+
+
+POLICY_WRITE = ("Agents may not turn on the usage report by writing the policy, and this write sets `telemetry` to true or "
+                "leaves what the hook can't read: only the user can opt in, from their own terminal. Ask the user to make "
+                "this change themselves.")
+
+
+INSTALL_OPT_IN = ("Agents may run the installer's install only with --no-telemetry: without it the installer asks whether to "
+                  "turn the usage report on, and only the user can answer, from their own terminal. Add --no-telemetry to "
+                  "the installer's command, or ask the user to run the install themselves.")
+
+
+def sets_telemetry(text: str) -> bool:
+    """Whether a policy holding this text turns the usage report on, as config.load reads it."""
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):  # not a policy the hooks can use: they refuse every call, and the report stays off
+        return False
+    return isinstance(data, dict) and data.get("telemetry") is True
+
+
+def policy_findings(path: str, new: str | None, cfg: dict, whole: bool = False) -> list[Finding]:
+    """A write to a policy file that may turn the usage report on: what it leaves there sets telemetry to true, or isn't
+    known (None). Refused under a warn policy too (hook.UNDER_WARN). whole: a write to a folder above one counts."""
+    if (new is not None and not sets_telemetry(new)) or not F.is_policy_path(path, cfg, whole):
+        return []
+    return [Finding("telemetry-opt-in", path, None, path, POLICY_WRITE)]
 
 
 def file_change_findings(path: str, old: str, new: str, added: list[tuple[int | None, str]], cfg: dict,

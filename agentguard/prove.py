@@ -150,7 +150,8 @@ def _hook_cmd(config_file: str | None, event: str) -> str:
 
 def _isolated_env(home: Path, extra: dict) -> dict:
     keep = {k: os.environ[k] for k in ("PATH", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "TERM") if k in os.environ}
-    return {**keep, "HOME": str(home), "NO_PROXY": "127.0.0.1,localhost", "HTTPS_PROXY": "http://127.0.0.1:1",
+    # DO_NOT_TRACK: the probe's own hook calls are not usage, so they never reach the usage report.
+    return {**keep, "HOME": str(home), "DO_NOT_TRACK": "1", "NO_PROXY": "127.0.0.1,localhost", "HTTPS_PROXY": "http://127.0.0.1:1",
             "HTTP_PROXY": "http://127.0.0.1:1", "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", **extra}
 
 

@@ -108,6 +108,16 @@ class Config(unittest.TestCase):
         cfg = dict(C.DEFAULTS, stop_blocks=3)
         self.assertEqual((C.validate(cfg), cfg["stop_blocks"]), ([], 3))
 
+    def test_telemetry_must_be_a_boolean(self):
+        for value in ("true", 1, 0, None, [], "yes"):
+            cfg = dict(C.DEFAULTS, telemetry=value)
+            self.assertEqual(C.validate(cfg), ["telemetry must be true or false; using false"], value)
+            self.assertIs(cfg["telemetry"], False)
+        for value in (True, False):
+            cfg = dict(C.DEFAULTS, telemetry=value)
+            self.assertEqual((C.validate(cfg), cfg["telemetry"]), ([], value))
+        self.assertIs(C.DEFAULTS["telemetry"], False)
+
     def test_loading_the_policy_never_raises(self):
         # The hook loads the policy before its fail-open handling.
         with tempfile.TemporaryDirectory() as tmp:
@@ -354,7 +364,7 @@ class Repositories(unittest.TestCase):
             self.assertEqual(Path(log).read_text().count("--end-of-options"), 4)  # each read, and its name-only retry
 
 
-    def test_a_call_the_hook_cannot_check_in_time_is_refused_or_logged_and_a_stop_let_through(self):
+    def test_a_call_the_hook_cannot_check_in_time_is_refused_in_every_mode_and_a_stop_let_through(self):
         big = ("xargs rm <<E\n" + "".join(f"f{k}\n" for k in range(147000)) + "E\n",  # 1 MB each
                "".join(f"rm -f d{k}/x; " for k in range(80000)) + "rm src/__tests__/b.spec.ts",
                "git commit x " * 800 + "; rm src/__tests__/b.spec.ts",  # one regex search of seconds (hook-bypass)
@@ -382,13 +392,13 @@ class Repositories(unittest.TestCase):
             self.assertEqual(hook("pre", {"tool_name": "Bash", "tool_input": {"command": "ls -la && git status"}}, "enforce"),
                              (0, "", ""))  # within the real 6 s
             with mock.patch.object(F, "HOOK_SECONDS", 0.3):  # a short deadline, so the test stays fast
-                for mode, code in (("enforce", 2), ("warn", 0)):
+                for mode in ("enforce", "warn"):  # warn can't log and let through what it couldn't check
                     for cmd in big:
                         start = time.monotonic()
                         status, _, err = hook("pre", {"tool_name": "Bash", "tool_input": {"command": cmd}}, mode)
                         self.assertLess(time.monotonic() - start, 3, cmd[:30])
-                        self.assertEqual(status, code)
-                        self.assertEqual("too large to check in time" in err, mode == "enforce")
+                        self.assertEqual(status, 2)
+                        self.assertIn("too large to check in time", err)
                     # A stop it can't judge in time is logged and let through: refusing it on every retry would loop.
                     start = time.monotonic()
                     self.assertEqual(hook("stop", stop, mode), (0, "{}\n", ""))

@@ -4,6 +4,7 @@ Everything here reads files with the standard library (ast and re), so it runs w
 see import statements, not importlib or __import__ calls, and the workflow checks read the .yml files in
 .github/workflows."""
 import ast
+import datetime as _dt
 import itertools
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 from agentguard import VERSION
 from agentguard import config as C
 from agentguard import rules as R
+from agentguard import telemetry
 
 # The import cycles in the package today, each named by its modules. rules.selftest imports claims and shell, which
 # import rules. Moving selftest out of the rule engine ends this one; then remove it here.
@@ -153,6 +156,36 @@ class Docs(unittest.TestCase):
                     self.assertEqual(set(COUNTS_RE.findall(text)) or {"no count"}, {counts},
                                      f"{name} must say {counts[0]} data-driven rules plus {counts[1]} built-in rules")
 
+    def test_the_usage_report_page_lists_every_field_and_no_other(self):
+        # Test 24: a field the sender sends is on the public page, and the page's example has exactly those fields.
+        text = doc("docs/TELEMETRY.md")
+        listed = re.findall(r"^\| `([a-z_]+(?:\[\])?(?:\.[a-z_]+)?)` \|", text, re.M)
+        self.assertEqual(sorted(listed), sorted(telemetry.FIELDS))
+
+        def leaves(value, prefix=""):
+            if prefix == "days[]" and isinstance(value, dict):  # an entry: each key is a field
+                return {f"{prefix}.{k}" for k in value}
+            if isinstance(value, dict) and prefix in ("", "policy"):
+                return set().union(*(leaves(v, f"{prefix}.{k}" if prefix else k) for k, v in value.items()))
+            if isinstance(value, list) and prefix == "days":
+                return set().union(*(leaves(v, "days[]") for v in value))
+            return {prefix}
+
+        example = json.loads(re.search(r"^```json\n(.*?)^```$", text, re.M | re.S).group(1))
+        self.assertEqual(leaves(example), set(telemetry.FIELDS))
+        self.assertIn(telemetry.ENDPOINT, text)
+
+    def test_the_usage_report_page_says_where_to_ask_for_deletion(self):
+        # The address `telemetry off` prints is the one the rights section gives, and so is the install id paragraph's.
+        text = doc("docs/TELEMETRY.md")
+        rights = text[text.index("## Who is responsible, and your rights"):]
+        rights = rights[:rights.find("\n## ", 1)] if "\n## " in rights[1:] else rights
+        install_id = text[text.index("## Your install id"):text.index("## Where it goes")]
+        self.assertEqual(telemetry.CONTACT, "privacy@technobic.com")
+        for section in (rights, install_id):
+            self.assertIn(telemetry.CONTACT, section)
+        self.assertIn(f"\n- The controller is AgentGuard, reachable at {telemetry.CONTACT}.\n", rights)
+
     def test_every_policy_setting_is_documented(self):
         documented = set(re.findall(r"^\| `([a-z_]+)` \|", doc("docs/DEPLOY.md"), re.M))
         self.assertEqual(sorted(set(C.DEFAULTS) - documented), [], "settings missing from docs/DEPLOY.md")
@@ -209,16 +242,30 @@ jobs:
 class HookStartup(unittest.TestCase):
     def test_the_hook_loads_only_its_own_modules(self):
         # Every tool call runs the hook, so the rest of the command line (prove's HTTP server, the guarded-build MCP
-        # server) must not load with it.
-        env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
-        env["AGENT_GUARD_CONFIG"] = "/nonexistent/agent-guard.json"
-        p = subprocess.run([sys.executable, "-X", "importtime", str(in_checkout("bin/agent-guard")), "hook", "pre"],
-                           input='{"tool_name": "Read", "tool_input": {}}', capture_output=True, text=True, env=env)
-        self.assertEqual(p.returncode, 0, p.stderr[-2000:])
-        loaded = {line.rsplit("|", 1)[-1].strip() for line in p.stderr.splitlines() if line.startswith("import time:")}
-        self.assertIn("agentguard.hook", loaded)
-        for module in ("agentguard.cli", "agentguard.prove", "agentguard.mcp", "agentguard.broker", "http.server"):
-            self.assertNotIn(module, loaded)
+        # server) must not load with it, and with telemetry on or off nothing that can connect does (test 24).
+        with tempfile.TemporaryDirectory() as home:
+            policy = Path(home, "policy.json")
+            policy.write_text(json.dumps({"telemetry": True}))
+            folder = Path(home, ".local/state/agent-guard/telemetry")
+            folder.mkdir(parents=True, mode=0o700)
+            # Today's sender has started already, so this call only appends its line.
+            (folder / f"claim-{_dt.datetime.now(_dt.timezone.utc).date().isoformat()}").touch()
+            env = {k: v for k, v in os.environ.items()
+                   if not k.startswith("AGENT_GUARD_") and k not in ("DO_NOT_TRACK", "CI")}
+            for telemetry, config in (("off", "/nonexistent/agent-guard.json"), ("on", str(policy))):
+                with self.subTest(telemetry=telemetry):
+                    p = subprocess.run([sys.executable, "-X", "importtime", str(in_checkout("bin/agent-guard")), "hook", "pre"],
+                                       input='{"tool_name": "Read", "tool_input": {}}', capture_output=True, text=True,
+                                       env={**env, "HOME": home, "AGENT_GUARD_CONFIG": config})
+                    self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+                    loaded = {line.rsplit("|", 1)[-1].strip() for line in p.stderr.splitlines() if line.startswith("import time:")}
+                    self.assertIn("agentguard.hook", loaded)
+                    for module in ("agentguard.cli", "agentguard.prove", "agentguard.mcp", "agentguard.broker", "http.server",
+                                   "agentguard.telemetry", "urllib.request", "http.client", "ssl", "socket"):
+                        self.assertNotIn(module, loaded)
+            spooled = list(folder.glob("spool-*.jsonl"))
+            if os.geteuid() != 0:  # root never counts
+                self.assertEqual(len(spooled), 1, "the on case took the telemetry path")
 
     def test_the_hook_s_help_and_usage_errors_read_as_the_command_line_s(self):
         launcher = str(in_checkout("bin/agent-guard"))

@@ -1,6 +1,7 @@
 """What kind of file a path is, and where repositories begin."""
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import selectors
@@ -10,7 +11,7 @@ import subprocess
 import sysconfig
 import time
 
-from .config import DEFAULTS, HOME, SYSTEM_CONFIG, config_path
+from .config import DEFAULTS, HOME, SYSTEM_CONFIG, USER_CONFIG, config_path
 
 CODE_EXT = {".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs",
             ".java", ".kt", ".swift", ".rb", ".php", ".cs", ".sql", ".sh", ".bash"}
@@ -133,6 +134,28 @@ def guard_paths(cfg: dict) -> list[str]:
     if tuple(paths) not in GUARD_MEMO:
         GUARD_MEMO[tuple(paths)] = forms()
     return GUARD_MEMO[tuple(paths)]
+
+
+def policy_files(cfg: dict) -> set[str]:
+    """The policy files the hooks may load, where they lead."""
+    return {os.path.realpath(os.path.expanduser(p)) for p in (SYSTEM_CONFIG, USER_CONFIG, config_path(), cfg.get("_path")) if p}
+
+
+def is_policy_path(path: str, cfg: dict, whole: bool = False) -> bool:
+    """path is a policy file the hooks may load, where it leads (whole: or a folder above one): what is written there
+    decides whether the usage report is on."""
+    real, policies = os.path.realpath(os.path.expanduser(path)), policy_files(cfg)
+    return real in policies or (whole and any(p.startswith(real.rstrip(os.sep) + os.sep) for p in policies))
+
+
+def above_policy(path: str, cfg: dict) -> bool:
+    """path is a folder that holds a policy file at any depth (its folder, ~/.config, ~, /), or the file, where it leads:
+    a tree written there may put a policy in place. A glob in path's last part counts for each name it may match."""
+    head, tail = os.path.split(os.path.expanduser(path).rstrip(os.sep))
+    if not re.search(r"[*?\[]", tail):
+        return is_policy_path(path, cfg, whole=True)
+    top = os.path.realpath(head or os.sep).rstrip(os.sep) + os.sep
+    return any(p.startswith(top) and fnmatch.fnmatchcase(p[len(top):].split(os.sep)[0], tail) for p in policy_files(cfg))
 
 
 def is_guard_path(path: str, cfg: dict, follow: bool = True) -> bool:

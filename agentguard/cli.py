@@ -11,7 +11,7 @@ import re
 import subprocess
 import sys
 
-from . import VERSION, mcp
+from . import VERSION, mcp, telemetry, usage
 from . import config as C
 from . import files as F
 from . import rules as R
@@ -248,12 +248,17 @@ def cmd_replay(args) -> int:
     return 0
 
 
+# The commands the usage report counts, by the name it counts them under (docs/TELEMETRY.md).
+FEATURES = {"scan": "scan", "prove": "prove", "run": "build", "serve": "build", "verify": "build"}
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="agent-guard", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
     h = sub.add_parser("hook", help="harness hook: reads the event on stdin")
     h.add_argument("event", choices=["pre", "stop"])
     h.add_argument("--config", help="the policy file (registrations pin it; it overrides every other source)")
+    h.add_argument("--client", choices=["claude", "codex"], help="the client that runs the hook (registrations name it)")
     rl = sub.add_parser("rules", help="list the rules, or check rule packs")
     rl.add_argument("action", choices=["list", "check"], nargs="?", default="list")
     rl.add_argument("packs", nargs="*")
@@ -295,8 +300,16 @@ def main(argv=None) -> int:
     pv.add_argument("--client", action="append", choices=["claude", "codex"])
     pv.add_argument("--probe-parent", help="where to create the probe repository (default: the first enforce path)")
     pv.add_argument("--allow-missing", action="store_true", help="skip a client that is not installed; at least one client must still be proved")
+    tm = sub.add_parser("telemetry", help="the opt-in usage report (docs/TELEMETRY.md)")
+    tm.add_argument("action", choices=["status", "on", "off", "send"],
+                    help="status shows whether it is on and why; on asks first; off deletes this user's telemetry folder; "
+                         "send sends now")
+    tm.add_argument("--dry-run", action="store_true", help="send: print the exact report, and send nothing")
+    tm.add_argument("--background", action="store_true", help=argparse.SUPPRESS)  # how the hook starts it: prints nothing
     sub.add_parser("version")
     args = p.parse_args(argv)
+    if args.cmd in FEATURES:
+        usage.note_feature(C.load(), FEATURES[args.cmd])
     if args.cmd == "hook":
         return run_hook(args.event, args.config)
     if args.cmd == "prove":
@@ -304,6 +317,8 @@ def main(argv=None) -> int:
     if args.cmd == "version":
         print(VERSION)
         return 0
+    if args.cmd == "telemetry":
+        return telemetry.main(args)
     if args.cmd in ("serve", "run", "verify"):
         try:
             return {"serve": mcp.serve_main, "run": mcp.launch, "verify": mcp.verify}[args.cmd](args)

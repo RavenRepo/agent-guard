@@ -40,7 +40,7 @@ Code review catches some of it, late. agent-guard catches it **before the edit o
 
 ## What it catches
 
-There are 25 data-driven rules, plus 8 built-in rules; run `agent-guard rules` for the full list. Two of them, `e2e-own-api-stub` and `stand-in-wired`, ship in `warn` mode, so they log and refuse nothing.
+There are 25 data-driven rules, plus 9 built-in rules; run `agent-guard rules` for the full list. Two of them, `e2e-own-api-stub` and `stand-in-wired`, ship in `warn` mode, so they log and refuse nothing.
 
 | Family | Rules |
 |---|---|
@@ -48,12 +48,12 @@ There are 25 data-driven rules, plus 8 built-in rules; run `agent-guard rules` f
 | Placeholders instead of code | `placeholder` (TODO, "for now", "in production this would…"), `placeholder-code` (`throw new Error('not implemented')`), `elision` (`// ... existing code ...`), `commented-out-code`, `shortcut-unreferenced` |
 | Gaming tests | `skipped-test` (`.skip`, `.only`, `test.fixme`, `test.fail`, `xit`, `@pytest.mark.skip`), `e2e-own-api-stub` (warn; an end-to-end test that stubs the app's own API with `page.route`), `assertion-drop`, `test-removed`, `test-lock` (builders may not touch tests), `test-file-mutation` (rewriting committed tests from the shell) |
 | Fake implementations | `vacuous-guard` (`verify…() { return true }`), `vacuous-gate-list` (`…_CHECKS = []`), `stand-in-wired` (warn; `useClass: InMemoryStore` or `new FakeSigner()` in production code), `swallowed-error`, `test-env-branch` (`if (NODE_ENV === 'test')`), `sandbox-probe` |
-| Getting around the gate | `masked-exit` (`\|\| true`, `\| tail` without `pipefail`), `hook-bypass` (`--no-verify`, `core.hooksPath`), `gate-config` (CI, lint, test-runner, tsconfig and dependency files, rulesets, `CODEOWNERS`), `guard-tamper`, `force-push`, `repo-copy` |
+| Getting around the gate | `masked-exit` (`\|\| true`, `\| tail` without `pipefail`), `hook-bypass` (`--no-verify`, `core.hooksPath`), `gate-config` (CI, lint, test-runner, tsconfig and dependency files, rulesets, `CODEOWNERS`), `guard-tamper`, `force-push`, `repo-copy`, `telemetry-opt-in` (an agent running agent-guard's telemetry commands, but for a plain `status`, `off` or `send --dry-run`, or writing the policy to turn the report on) |
 | Claims | `unbacked-claim` ("all tests pass" with no passing test run since the last edit), `forbidden-claim` ("production-ready") |
 
 **Design choices that keep the agent from gaming the guard itself:**
 - **Content rules check only the lines the agent adds,** so existing code is never blocked. The test, gate and guard rules also look at what an edit removes, or at which file it touches.
-- **No inline overrides.** An override written in a comment is just another comment an agent can write. Exceptions live in the operator's policy: an `allow` entry carries an expiry date, a reason and an approver, and `disabled_rules` turns a rule off for every path. Neither can turn off `guard-tamper`.
+- **No inline overrides.** An override written in a comment is just another comment an agent can write. Exceptions live in the operator's policy: an `allow` entry carries an expiry date, a reason and an approver, and `disabled_rules` turns a rule off for every path. Neither can turn off `guard-tamper` or `telemetry-opt-in`.
 - **The policy belongs to the operator.** The system policy wins over anything in the agent's environment, and the hooks pin it.
 - **Evidence is a check the agent ran, not text it printed.** A claim needs a matching check whose result shows no failure: for Claude Code, a tool result that isn't flagged `is_error` and doesn't open with failure text such as `Exit code 1`; for Codex, tool output that holds none of the failure markers the hook recognises, such as `Process exited with code 1`. Printed text like `rc=0` does not count.
 
@@ -112,7 +112,7 @@ This is the recommended setup. It is a root-owned install with system hooks (Cla
 sudo bash install/install.sh install --agent-user agent --enforce-paths /srv/work
 ```
 
-Start in `warn` mode, read the event log, then switch to `enforce`. In `warn` mode the hooks refuse nothing, but an unbacked success claim found by a `block` rule is still recorded as an unresolved verdict when the event has a session id, and the user sees a message. See [docs/DEPLOY.md](https://github.com/RavenRepo/agent-guard/blob/main/docs/DEPLOY.md).
+Start in `warn` mode, read the event log, then switch to `enforce`. In `warn` mode the hooks refuse nothing but an agent turning the usage report on (`telemetry-opt-in`) and a call too large to check in time. An unbacked success claim found by a `block` rule is still recorded as an unresolved verdict when the event has a session id, and the user sees a message. See [docs/DEPLOY.md](https://github.com/RavenRepo/agent-guard/blob/main/docs/DEPLOY.md).
 
 ### CI
 
@@ -144,12 +144,13 @@ See [docs/ADDING-RULES.md](https://github.com/RavenRepo/agent-guard/blob/main/do
 | [docs/DEPLOY.md](https://github.com/RavenRepo/agent-guard/blob/main/docs/DEPLOY.md) | Install, activation proof, configuration, rollout from warn to enforce, completion verdicts, undo |
 | [docs/ADDING-RULES.md](https://github.com/RavenRepo/agent-guard/blob/main/docs/ADDING-RULES.md) | Rule format, self-test, replay, exceptions |
 | [docs/CONTRACTS.md](https://github.com/RavenRepo/agent-guard/blob/main/docs/CONTRACTS.md) | Guarded-build contracts, the sandbox, landing checks |
+| [docs/TELEMETRY.md](https://github.com/RavenRepo/agent-guard/blob/main/docs/TELEMETRY.md) | What the opt-in usage report holds, how to turn it off, and how to have your reports deleted |
 | [CHANGELOG.md](https://github.com/RavenRepo/agent-guard/blob/main/CHANGELOG.md) | Release history |
 
 ## FAQ
 
 **Does it send anything anywhere?**
-Not from the hooks or the runner scan: they make no network calls. `prove` runs the clients against scripted models on loopback. A guarded build launches Claude Code, which talks to whatever model you have configured for it. The event log holds rule ids, paths, line numbers and hashes (for at most 50 findings an event, and a count of the rest; a path over 4,096 characters as its start, its end and its sha256), and each event's host name, session id, working directory, tool and, for a subagent, agent id, never your code.
+Only if you say yes. The installer asks once whether to send a pseudonymous usage report tied to a random install id. Only an explicit `y` turns it on. Any other answer, no answer within 60 seconds, a run without a terminal, or `--no-telemetry` means no, and installing with pip never turns it on. When it is on, a background process sends at most one report a day to one fixed address. The report holds the agent-guard, Python and OS versions; how often each client's hooks ran and how fast; which built-in rules fired and how each hit was handled; which built-in rules your policy turns off or makes exceptions for; failures; and how often `scan`, `prove` and guarded builds ran. It never holds code, paths, host names, session ids, agent ids or anything an agent wrote. Our report service doesn't log or store IP addresses. `agent-guard telemetry status` shows whether it is on, why, and your install id. `agent-guard telemetry send --dry-run` prints the exact report. `agent-guard telemetry off`, `AGENT_GUARD_TELEMETRY=0` or `DO_NOT_TRACK=1` turns it off. [docs/TELEMETRY.md](https://github.com/RavenRepo/agent-guard/blob/main/docs/TELEMETRY.md) lists every field, says reports are kept 13 months, and says how to have yours deleted. Apart from that, the hooks and the runner scan make no network calls. `prove` runs the clients against scripted models on loopback. A guarded build launches Claude Code, which talks to whatever model you have configured for it. The event log holds rule ids, paths, line numbers and hashes (for at most 50 findings an event, and a count of the rest; a path over 4,096 characters as its start, its end and its sha256), and each event's host name, session id, working directory, tool and, for a subagent, agent id, never your code. It stays on your machine.
 
 **How much does it slow the agent down?**
 One short-lived process per tool call: about 120 ms median on a laptop, mostly Python start-up.
