@@ -240,24 +240,24 @@ def report(findings: list[R.Finding], more: int = 0) -> str:
     return "\n".join(lines)
 
 
-def count(findings: list[R.Finding], live: list[R.Finding], cfg: dict, let_through: bool) -> None:
+def count(findings: list[R.Finding], live: list[R.Finding], cfg: dict, let_through: bool, held: bool = False) -> None:
     """Add each built-in rule's hits to TALLY by what became of them: excepted (an allow entry or disabled_rules),
-    logged (a warn rule), would_refuse (a block rule under a warn policy), unresolved (a claim let through as an
-    unresolved verdict) or refused."""
+    logged (a warn rule), would_refuse (a block rule under a warn policy, unless held: see decide), unresolved (a claim
+    let through as an unresolved verdict) or refused."""
     kept = {id(f) for f in live}
     tally = TALLY.setdefault("rules", {})
     for f in findings:
         if f.rule in TALLY.get("builtin", ()):
             slot = (3 if id(f) not in kept else 2 if f.mode == "warn" else 1 if cfg.get("mode") == "warn" and f.rule != UNDER_WARN
-                    else 4 if let_through else 0)
+                    and not held else 4 if let_through else 0)
             tally.setdefault(f.rule, [0, 0, 0, 0, 0])[slot] += 1
 
 
 def record(findings: list[R.Finding], cfg: dict, event: dict, kind: str, more: int = 0,
-           let_through: bool = False) -> list[R.Finding]:
+           let_through: bool = False, held: bool = False) -> list[R.Finding]:
     """Log the findings that no exception covers, and how many more there are, and return them."""
     live = [f for f in findings if not allowed(f, cfg)]
-    count(findings, live, cfg, let_through)
+    count(findings, live, cfg, let_through, held)
     if live:
         log_event(cfg, {"ts": now(), "kind": kind, "mode": cfg.get("mode"), "tool": event.get("tool_name"),
                         "cwd": event.get("cwd"), "session": event.get("session_id"), "host": os.uname().nodename,
@@ -270,9 +270,11 @@ def record(findings: list[R.Finding], cfg: dict, event: dict, kind: str, more: i
     return live
 
 
-def decide(findings: list[R.Finding], cfg: dict, event: dict, kind: str, more: int = 0) -> int:
-    live = record(findings, cfg, event, kind, more)
-    blocking = [f for f in live if f.mode == "block" and (cfg.get("mode") != "warn" or f.rule == UNDER_WARN)]
+def decide(findings: list[R.Finding], cfg: dict, event: dict, kind: str, more: int = 0, held: bool = False) -> int:
+    """Refuse a call for its block findings: under a warn policy only for telemetry-opt-in, or for all when held, as for
+    a call the hook couldn't check, which a warn policy can't log and let through either: padding would carry anything."""
+    live = record(findings, cfg, event, kind, more, held=held)
+    blocking = [f for f in live if f.mode == "block" and (cfg.get("mode") != "warn" or held or f.rule == UNDER_WARN)]
     if not blocking:
         return 0
     sys.stderr.write(report(blocking, more) + "\n")
@@ -426,7 +428,8 @@ def run(kind: str, config_file: str | None = None) -> int:
             event = None
         except RecursionError:  # nested too deep to decode: a tool call is refused, like one too large to check
             if kind == "pre":
-                return decide([R.Finding("guard-tamper", os.getcwd(), None, "", R.BUILTIN["guard-tamper"] + TOO_LARGE)], cfg, {}, kind)
+                return decide([R.Finding("guard-tamper", os.getcwd(), None, "", R.BUILTIN["guard-tamper"] + TOO_LARGE)], cfg, {}, kind,
+                              held=True)
             event = None
         if cfg.get("_broken"):  # its settings and mode are unknown: every tool call is refused, in warn mode too
             return unchecked({**cfg, "mode": "enforce"}, kind, f"the policy file {cfg['_broken']}", message=(
@@ -444,6 +447,7 @@ def run(kind: str, config_file: str | None = None) -> int:
             log_event(cfg, {"ts": now(), "kind": "config-error", "errors": (cfg.get("_errors", []) + errors)[:20]})
         cwd = event.get("cwd") or os.getcwd()
         if kind == "pre":
+            held = False
             try:
                 dumped = json.dumps(event.get("tool_input"), ensure_ascii=False)
                 if len(dumped) > INPUT_SIZE or not isinstance(cwd, str) or "\x00" in cwd:
@@ -452,9 +456,9 @@ def run(kind: str, config_file: str | None = None) -> int:
                 findings = F.in_time(pre_check, event, cfg, rules, cwd)
             except (F.DeadlinePassed, RecursionError, UnicodeEncodeError) as exc:  # not internal errors (see unchecked): what
                 # can't be checked in time, or is nested too deep (a glob of 1,000 folders) or malformed, is refused as such
-                findings = [R.Finding("guard-tamper", str(cwd), None, "", R.BUILTIN["guard-tamper"] + (
-                    exc.args[0] if isinstance(exc, F.Unreadable) else TOO_LARGE))]
-            return decide(findings[:SHOWN], cfg, event, kind, len(findings) - SHOWN)
+                findings, held = [R.Finding("guard-tamper", str(cwd), None, "", R.BUILTIN["guard-tamper"] + (
+                    exc.args[0] if isinstance(exc, F.Unreadable) else TOO_LARGE))], True
+            return decide(findings[:SHOWN], cfg, event, kind, len(findings) - SHOWN, held)
         if kind == "stop":
             if not in_scope([cwd], cfg):
                 print("{}")

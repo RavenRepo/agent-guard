@@ -112,7 +112,7 @@ This is the recommended setup. It is a root-owned install with system hooks (Cla
 sudo bash install/install.sh install --agent-user agent --enforce-paths /srv/work
 ```
 
-Start in `warn` mode, read the event log, then switch to `enforce`. In `warn` mode the hooks refuse nothing but an agent turning the usage report on (`telemetry-opt-in`). An unbacked success claim found by a `block` rule is still recorded as an unresolved verdict when the event has a session id, and the user sees a message. See [docs/DEPLOY.md](https://github.com/RavenRepo/agent-guard/blob/main/docs/DEPLOY.md).
+Start in `warn` mode, read the event log, then switch to `enforce`. In `warn` mode the hooks refuse nothing but an agent turning the usage report on (`telemetry-opt-in`) and a call too large to check in time. An unbacked success claim found by a `block` rule is still recorded as an unresolved verdict when the event has a session id, and the user sees a message. See [docs/DEPLOY.md](https://github.com/RavenRepo/agent-guard/blob/main/docs/DEPLOY.md).
 
 ### CI
 

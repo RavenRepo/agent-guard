@@ -10,6 +10,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **`scripts/bench-hook.py`** measures the hook's start-up with telemetry off, on, and on the day it starts the sender.
 
 ### Changed
+- **A `warn` policy refuses a tool call the hook can't finish checking.** A call too large to check in time, over 1 MiB, or reading a file too large to read was logged and let through under `warn`, so padding could carry any command past the hook, an agent turning the usage report on included. It is refused in every mode now, with the same message. A stop the hook can't judge in time is still let through.
 - **The hook registrations name their client** (`hook pre --client codex`), so the report can tell Claude Code and Codex apart. Reinstall to update them; older registrations keep working and count as `unknown`.
 - **The installer writes its log only after the telemetry question is answered**, and on a new host writes the policy at that moment.
 - **CONTRIBUTING.md, AGENTS.md, the README and the website no longer say agent-guard never calls out.** They say exactly when it does: only with the usage report on, at most once a day, from a background process, to one fixed address.

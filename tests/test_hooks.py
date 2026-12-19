@@ -1152,6 +1152,11 @@ class ShellRules(Base):
         self.assertLess(time.monotonic() - start, 3.0)  # 1.0 failed on a CPU-capped runner
         self.assertEqual(code, 2)
         self.assertIn("too large to check in time", err)
+        # In warn mode too: what the hook can't check, it can't log and let through, or padding would carry anything past it.
+        for cmd in ("agent-guard telemetry on; #" + "x" * 1100000, "echo " + "x" * 5000000):
+            code, err = bash(cmd, config(mode="warn"))
+            self.assertEqual(code, 2, err[:200])
+            self.assertIn("too large to check in time", err)
 
     def test_a_call_the_hook_cannot_read_is_refused(self):
         # A lone surrogate, a path or text that isn't one, a NUL: each crashed the checks, which let the call through.
@@ -1533,8 +1538,8 @@ class ShellRules(Base):
 
     def test_an_edit_of_a_policy_too_large_to_read_is_refused_in_every_mode(self):
         # Past the hook's read cap the policy's text is unknown, so an edit may set telemetry to true: refused under warn
-        # too. A Write replaces it whole, so its content alone decides, and it stays guard-tamper. Another file that
-        # large stays unchecked, which warn only logs.
+        # too. A Write replaces it whole, so its content alone decides, and it stays guard-tamper. An edit of another
+        # file that large can't be checked, which no mode lets through, but it isn't telemetry-opt-in.
         for mode in ("enforce", "warn"):
             env = config(mode=mode)
             policy = env["AGENT_GUARD_CONFIG"]
@@ -1552,7 +1557,7 @@ class ShellRules(Base):
                 code, err = tool("Write", {"file_path": policy, "content": json.dumps({"mode": mode})})
                 self.assertEqual((code, "[telemetry-opt-in]" in err), (2 if mode == "enforce" else 0, False), err)
                 code, err = tool("Edit", {"file_path": big, "old_string": "x", "new_string": "y"})
-                self.assertEqual((code, "[telemetry-opt-in]" in err), (2 if mode == "enforce" else 0, False), err)
+                self.assertEqual((code, "[telemetry-opt-in]" in err), (2, False), err)
             for path, text in ((policy, json.dumps(settings)), (big, "")):  # the disk back
                 with open(path, "w") as fh:
                     fh.write(text)
