@@ -27,6 +27,8 @@ SPEC.loader.exec_module(installer)
 from agentguard import VERSION, telemetry, usage
 
 SWITCHES = ("DO_NOT_TRACK", "AGENT_GUARD_TELEMETRY", "CI")
+AGENT_VARIABLES = ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
+                   "CODEX_TOOL_CALL_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED")
 WRAPPER = "import os, sys; os.close(os.open(sys.argv[1], os.O_RDWR)); os.execv(sys.argv[2], sys.argv[2:])"
 
 
@@ -181,7 +183,7 @@ class Question(unittest.TestCase):
         self.root = Path(temp.name) / "root"
         self.root.mkdir()
         self.config = self.root / "etc/agent-guard/config.json"
-        self.env = {k: v for k, v in os.environ.items() if k not in SWITCHES}
+        self.env = {k: v for k, v in os.environ.items() if k not in SWITCHES and k not in AGENT_VARIABLES}
 
     def install(self, keys=None, *extra, env=None, while_asked=None):
         argv = [str(INSTALLER), "install", "--root", str(self.root), "--agent-user", USER, "--skip-prove", "--prompt-timeout", "1", *extra]
@@ -209,6 +211,18 @@ class Question(unittest.TestCase):
                 for value in ("", "0", "1", "false", "False", "off", "no", "true", "yes", " 0 "):
                     with self.subTest(name=name, value=value):
                         self.assertEqual(installer.not_asked({name: value}) is None, usage.consent({name: value}, cfg)[0])
+
+    def test_an_agent_session_is_never_asked(self):
+        for name in AGENT_VARIABLES:
+            with self.subTest(name=name):
+                empty(self.root)
+                code, out, asked = self.install(b"y\n", env={**self.env, name: "1"})
+                self.assertEqual((code, asked), (0, False), out)
+                self.assertNotIn("telemetry", self.policy())
+                self.assertEqual(self.first_log_line(), f"telemetry: not asked ({name} is set, so this runs inside an agent session: "
+                                                        "run the installer from your own terminal, outside the agent, to be asked)")
+        self.assertEqual(installer.AGENT_SESSION, telemetry.AGENT_SESSION)
+        self.assertEqual(telemetry.AGENT_SESSION, AGENT_VARIABLES)
 
     def test_an_existing_policy_is_asked_once(self):
         cases = {b"y\n": True, b"YES\n": True, b" y \n": True, b"n\n": False, b"\n": False, b"maybe\n": False, b"\x04": False,

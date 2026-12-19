@@ -41,6 +41,9 @@ HOOK_EVENTS = {
     "claude": [("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit|Bash", "pre"), ("Stop", None, "stop"), ("SubagentStop", None, "stop")],
     "codex": [("PreToolUse", "*", "pre"), ("Stop", None, "stop")],
 }
+# agentguard/telemetry.py's AGENT_SESSION, which this installer can't import (it runs isolated); a test keeps them equal.
+AGENT_SESSION = ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
+                 "CODEX_TOOL_CALL_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED")
 # agentguard/telemetry.py's QUESTION, which this installer can't import (it runs isolated); a test keeps them equal.
 QUESTION = """agent-guard can send its maintainer one usage report a day. It is pseudonymous:
 it is tied to a random install id (shown by `agent-guard telemetry status`),
@@ -252,13 +255,18 @@ def prepare_install(args, paths: Paths) -> argparse.Namespace:
 
 
 def not_asked(env) -> str | None:
-    """Why the question isn't shown here: the switches usage.consent reads, apart from root (this runs as root)."""
+    """Why the question isn't shown here: the switches usage.consent reads, apart from root (this runs as root), or an
+    agent's session, which `agent-guard telemetry on` refuses too."""
     if env.get("DO_NOT_TRACK", "") not in ("", "0"):
         return "DO_NOT_TRACK is set"
     if env.get("AGENT_GUARD_TELEMETRY", "").strip().lower() in ("0", "false", "off", "no"):
         return "AGENT_GUARD_TELEMETRY turns it off"
     if env.get("CI", "").strip().lower() not in ("", "0", "false"):
         return "CI is set"
+    agent = next((name for name in AGENT_SESSION if env.get(name)), None)
+    if agent:
+        return (f"{agent} is set, so this runs inside an agent session: run the installer from your own terminal, outside the "
+                "agent, to be asked")
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return "no terminal"
     return None

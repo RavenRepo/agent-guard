@@ -143,6 +143,9 @@ def reap(pid):
 
 # The off switches a host or CI may set: removed wherever a test needs the report on.
 SWITCHES = ("DO_NOT_TRACK", "AGENT_GUARD_TELEMETRY", "CI")
+# The variables Claude Code and Codex set on the commands their agents run: removed too, as these tests may run in one.
+AGENT_VARIABLES = ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
+                   "CODEX_TOOL_CALL_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED")
 CUSTOM_PACK = {"rules": [{"id": "custom-no-console", "kind": "line", "part": "code", "files": "nontest", "pattern": r"\bconsole\.log\(",
                           "help": "Use the logger.", "examples": {"refuse": ["console.log(x);"], "allow": ["logger.info(x);"]}}]}
 
@@ -235,8 +238,8 @@ class Sandbox:
 
     def env(self, **extra):
         """The environment for a hook or command run by this sandbox: the report on unless a test sets a switch."""
-        env = {k: v for k, v in os.environ.items()
-               if k not in SWITCHES and not k.startswith("AGENT_GUARD_") and not k.lower().endswith("_proxy")}
+        env = {k: v for k, v in os.environ.items() if k not in SWITCHES and k not in AGENT_VARIABLES
+               and not k.startswith("AGENT_GUARD_") and not k.lower().endswith("_proxy")}
         return {**env, "HOME": str(self.home), "AGENT_GUARD_CONFIG": str(self.policy), **extra}
 
     def hook(self, kind, event, client="claude", spawn=False, day=None, **env):
@@ -1227,6 +1230,31 @@ class Commands(unittest.TestCase):
         self.assertIn(f"install id: {new_id}", out)
         self.assertNotEqual(new_id, install_id)
         self.assertIs(box.policy_says(), True)
+
+    def test_on_refuses_inside_an_agent_session(self):
+        for name, value in zip(AGENT_VARIABLES, ("1", "1", "cli", "0198c0de-0000-7000-8000-000000000001", "0198c0de-0000-7000-8000-000000000002",
+                                                 "call_1", "seatbelt", "1"), strict=True):
+            with self.subTest(name=name):
+                box = Sandbox(self, telemetry=False)
+                code, out = on_a_terminal([sys.executable, str(box.package()), "telemetry", "on"], {**box.env(), name: value}, b"y\n")
+                self.assertEqual((code, box.policy_says(), box.folder.exists()), (1, False, False), out)
+                self.assertIn(f"{name} is set", out)
+                self.assertIn("run it from your own terminal, outside the agent", out)
+                self.assertNotIn(telemetry.QUESTION.splitlines()[0], out, "it never asks")
+        box = Sandbox(self, telemetry=False)
+        code, out = on_a_terminal([sys.executable, str(box.package()), "telemetry", "on"], {**box.env(), "CLAUDECODE": ""}, b"y\n")
+        self.assertEqual((code, box.policy_says()), (0, True), out)
+
+    def test_status_off_and_a_dry_run_work_inside_an_agent_session(self):
+        agent = dict.fromkeys(AGENT_VARIABLES, "1")
+        box = Sandbox(self)
+        box.seed(days_ago(1))
+        self.assertEqual(box.cli("status", **agent)[0], 0)
+        code, out, err = box.cli("send", "--dry-run", **agent)
+        self.assertEqual(code, 0, err)
+        self.assertIn('"install_id"', out)
+        code, out, err = box.cli("off", **agent)
+        self.assertEqual((code, err, box.policy_says(), box.folder.exists()), (0, "", False, False), out)
 
     def test_on_takes_only_an_explicit_yes(self):
         for keys, expected in ((b"yes\n", True), (b"n\n", False), (b"\n", False), (b"maybe\n", False), (b"\x03", False), (b"\x04", False)):

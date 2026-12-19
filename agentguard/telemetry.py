@@ -33,6 +33,10 @@ SEND_LIMIT = 20         # seconds for a whole send (SIGALRM)
 OFF_WAIT = 25           # seconds `telemetry off` waits for a send that started earlier: the send's limit and a margin
 PROC = "/proc"
 FIELD_PAGE = f"https://github.com/RavenRepo/agent-guard/blob/v{VERSION}/docs/TELEMETRY.md"
+# Set on the commands an agent runs: by Claude Code (CLAUDECODE, CLAUDE_CODE_CHILD_SESSION, CLAUDE_CODE_ENTRYPOINT) and by
+# Codex (the rest). docs/TELEMETRY.md says why each. An agent can unset them: `on` refusing is defence in depth.
+AGENT_SESSION = ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
+                 "CODEX_TOOL_CALL_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED")
 # The installer asks the same question (install/installer.py; a test keeps the two equal).
 QUESTION = f"""agent-guard can send its maintainer one usage report a day. It is pseudonymous:
 it is tied to a random install id (shown by `agent-guard telemetry status`),
@@ -519,7 +523,17 @@ def ask(timeout: float = 60) -> bool:
     return False
 
 
+def agent_session(env) -> str | None:
+    """The first AGENT_SESSION variable env sets, if any: a sign this runs inside an agent's session."""
+    return next((name for name in AGENT_SESSION if env.get(name)), None)
+
+
 def turn_on() -> int:
+    agent = agent_session(os.environ)
+    if agent:
+        print(f"agent-guard telemetry on: {agent} is set, so this runs inside an agent session, and only you can opt in: "
+              "run it from your own terminal, outside the agent", file=sys.stderr)
+        return 1
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print("agent-guard telemetry on: it asks first, and needs a terminal to ask; an operator can set "
               '"telemetry": true in the policy instead', file=sys.stderr)
