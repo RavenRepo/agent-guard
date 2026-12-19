@@ -1492,6 +1492,30 @@ class ShellRules(Base):
             with self.subTest(cmd=cmd[:60]):
                 self.passed(bash(cmd))
 
+    def test_telemetry_opt_in_reads_the_command_s_own_variables(self):
+        # A variable the command doesn't set is empty; one it sets holds every value its assignments give it, += and
+        # assignments later in a loop too; ${X:-v} may be v and ${X:n:m} part of a value. In enforce and in warn; each
+        # twin puts in another program, and passes.
+        pairs = (("agent-guard tele${X}metry on", "echo tele${X}metry on"),
+                 ("agent${X}-guard telemetry on", "ech${X}o telemetry on"),
+                 ("A=agent; B=$A; ${B}-guard telemetry on", "A=ech; B=$A; ${B}o telemetry on"),
+                 ("A=agent; A+=-guard; $A telemetry on", "A=ech; A+=o; $A telemetry on"),
+                 ("A=agent-guardx; ${A:0:11} telemetry on", "A=echox; ${A:0:4} telemetry on"),
+                 ("A=agent; true || A=x; ${A}-guard telemetry on", "A=ech; true || A=x; ${A}o telemetry on"),
+                 ("${X:-agent}-guard telemetry on", "${X:-ech}o telemetry on"),
+                 ("for i in 1 2 3; do $B telemetry on; B=$A-guard; A=agent; done",
+                  "for i in 1 2 3; do $B telemetry on; B=$A-o; A=ech; done"),
+                 ("A=gu; sh -c \"agent-${A}ard telemetry on\"", "A=ch; sh -c \"e${A}o telemetry on\""))
+        for cmd, twin in pairs:
+            for policy, env in (("enforce", None), ("warn", config(mode="warn"))):
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+                    self.passed(bash(twin, env))
+        # Values past the limits count as naming agent-guard, but only in a command that holds the word telemetry.
+        grow = "A=agent; " + "A=$A$A$A$A; " * 12
+        self.refused(bash(grow + "${A}-guard telemetry on"), "telemetry-opt-in")
+        self.passed(bash(grow + "echo $A"))
+
     def test_the_policy_s_telemetry_key_is_a_guard_file(self):
         # The other way to opt in is to write `telemetry: true` into the policy: guard-tamper already refuses that.
         self.refused(run("pre", {"tool_name": "Edit", "cwd": REPO, "tool_input": {"file_path": CFG, "old_string": '"rule_packs": []',

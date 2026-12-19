@@ -101,6 +101,11 @@ ANSI_C_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
 WORD_RE = re.compile(r"""(?:[^\s;&|()<>'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+""", re.S)
 SEQ_RE = re.compile(r"(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?|([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?")
 BRACE_MAX, BRACE_CHARS = 4096, 1 << 20  # the words one word's braces may expand to, and the characters of all of them
+# An assignment (X=v, X+=v) and a variable ($X, ${X}, ${X:-v} and the like, ${X:n:m}), once quotes are gone; and the
+# values one name keeps, and the characters of each (see put_in).
+SET_RE = re.compile(r"(?:^|[\s;&|(])([A-Za-z_]\w*)(\+?)=([^\s;&|()`]*)")
+VAR_RE = re.compile(r"\$\{([A-Za-z_]\w*)(?:(:?[-=+?])([^{}]*)|:(\d+)(?::(\d+))?)?\}|\$([A-Za-z_]\w*)")
+VAR_VALUES, VAR_CHARS = 16, 1 << 16
 BRACE_TEXT = 1 << 16  # a text longer than this has its braces read as globs (see braced), so reading it stays fast
 ESCAPE_RE = re.compile(r"\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|c(.)|(.))", re.S)
 C_ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
@@ -637,19 +642,50 @@ def braced(text: str) -> str:
     return out + " agent-guard" if over else out
 
 
+def put_in(t: str) -> str:
+    """t with the variables the command sets put in. A name holds every value its assignments give it (X=v, X+=v), later
+    ones too, as a loop may run them first, read again until they settle; several read as a brace group (see braced). A
+    name it doesn't set reads as empty, ${X:-v} and the like as v too, ${X:n:m} as part of each value, and any other form
+    with ${X as its last value. Raises TooBig past VAR_VALUES values or VAR_CHARS characters, or BRACE_CHARS in all."""
+    env: dict[str, list[str]] = {}
+
+    def value(m: re.Match) -> str:
+        name, op, word, off, length, plain = m.groups()
+        vals = env.get(name or plain) or [""]
+        if off:
+            vals = [v[int(off):int(off) + int(length)] if length else v[int(off):] for v in vals]
+        vals = list(dict.fromkeys([*vals, word, ""] if op else vals))
+        return vals[0] if len(vals) == 1 else "{" + ",".join(vals) + "}"
+    for _ in range(4):
+        before = repr(env)
+        for name, plus, v in SET_RE.findall(t):
+            v = VAR_RE.sub(value, v)
+            env[name] = list(dict.fromkeys([*env.get(name, []), *([o + v for o in env.get(name) or [""]] if plus else [v])]))
+            if len(env[name]) > VAR_VALUES or any(len(x) > VAR_CHARS for x in env[name]):
+                raise TooBig
+        if repr(env) == before:
+            break
+    out = re.sub(r"\$\{([A-Za-z_]\w*)", lambda m: (env.get(m.group(1)) or [m.group()])[-1], VAR_RE.sub(value, t))
+    if len(out) > BRACE_CHARS:
+        raise TooBig
+    return out
+
+
 def readings(text: str) -> list[str]:
     """text as the shell may read it, at any depth at once: as written and with each run of backslashes as one (a quote
     inside a quote), each with $'...' decoded or every escape decoded, with its quotes (the module's name in code, as in
     ( 'agentguard' )) and with quotes and backslashes dropped; each with the variables the command itself sets put in;
-    and each with its braces expanded (see braced), with its quotes and with none."""
-    def put_in(t: str) -> str:
-        env = dict(ASSIGN_RE.findall(t))
-        return re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: env.get(m.group(1), m.group()), t)
+    and each with its braces expanded (see braced), with its quotes and with none. Variables past put_in's limits read
+    as *, and the text then counts as naming agent-guard: the check fails closed."""
     out: list[str] = []
     for base in dict.fromkeys((text, re.sub(r"\\+", r"\\", text))):
         for t in dict.fromkeys((ANSI_C_RE.sub(lambda m: decode_escapes(m.group(1)), base), decode_escapes(base))):
             bare = re.sub(r"\$(?=[\"'])|[\\'\"]", "", t)
-            out += [t, bare, put_in(bare), braced(bare)]
+            try:
+                set_in = put_in(bare)
+            except TooBig:
+                set_in = VAR_RE.sub("*", bare) + " agent-guard"
+            out += [t, bare, set_in, braced(bare), braced(set_in)]
             if bare != t:  # the quotes keep their blanks and commas in a word
                 out.append(re.sub(r"\$(?=[\"'])|[\\'\"]", "", braced(t)))
     return list(dict.fromkeys(out))
@@ -705,8 +741,8 @@ def opts_in(cmd: str) -> bool:
     """Whether a command may run agent-guard's telemetry commands: it names agent-guard (see NAME_RES) and holds the word
     telemetry, as the shell may read it at any depth (see readings), or a glob that may expand to either. A command of
     the shell's own reading that is a plain query (see plain_query) doesn't count as naming it, and a cd, which starts
-    no program, doesn't count at all. A command that builds its words at run time, from variables or another program's
-    output, is the general limit of reading commands before they run."""
+    no program, doesn't count at all. A command that builds its words at run time, from variables set outside it or
+    another program's output, is the general limit of reading commands before they run."""
     text = CONTINUED_RE.sub(r"\1", cmd)
     telemetry = lambda texts: any("telemetry" in t.lower() for t in texts) or mentions(texts, ("telemetry",))
     whole = readings(text)
