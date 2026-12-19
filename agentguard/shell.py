@@ -919,13 +919,15 @@ def hard_link(prog: str, flags: list[str]) -> bool:
     return prog == "link" or (prog == "cp" and any(f == "--link" or re.match(r"^-[a-zA-Z]*l", f) for f in flags))
 
 
-def tree_destinations(prog: str, toks: list[str], args: list[str], flags: list[str], here: str, stays) -> list[str]:
+def tree_destinations(prog: str, toks: list[str], args: list[str], flags: list[str], here: str, unsure,
+                      lost: bool) -> list[str]:
     """The folders a command writes a tree into, from here: tar's or unzip's extraction folder (-C, --directory, -d, or
-    here), the folder git clone or git worktree add makes (any of its words, or here and a word's last part), and the last
-    word of rsync, mv and cp -r, or the -t folder of the last two: when it merges what it copies into the folder (-T, a
-    source ending in /., or for rsync in /), or the folder isn't one that stays (stays: it exists and no earlier part
-    of the command may move it), as else each source lands in it by its own name (see the into check in shell_findings).
-    A source isn't one: copying from there writes nothing there."""
+    here), the folder git clone or git worktree add makes (any of its words, or here and a word's last part), and for
+    rsync, mv and cp -r their last word, or the -t folder of the last two: that folder when they merge what they copy into
+    it (-T, a source ending in /. or .., or for rsync in /), or when it isn't one that stays (it exists and no earlier part
+    of the command may move it, see unsure); else where each source lands in it, by its own name, a glob as written, or
+    any name (*) for one the shell expands or a word the hook couldn't expand (lost). A source isn't one: copying from
+    there writes nothing there."""
     def value_of(names: tuple[str, ...]) -> list[str]:  # an option's values: -C D, -xC D, -CD, --directory D or =D
         out = []
         for k, t in enumerate(toks[1:], 1):
@@ -952,8 +954,14 @@ def tree_destinations(prog: str, toks: list[str], args: list[str], flags: list[s
         named = value_of(("-t", "--target-directory")) if prog != "rsync" else []
         dests, sources = (named, [a for a in args if a not in named]) if named else (args[-1:], args[:-1])
         merges = any(f == "--no-target-directory" or re.match(r"^-[a-zA-Z]*T", f) for f in flags) or any(
-            re.search(r"(?:^|/)\.$", s.rstrip("/")) or (prog == "rsync" and s.endswith("/")) for s in sources)
-        return [F.resolve(d, here) for d in dests if merges or not stays(d)]
+            re.search(r"(?:^|/)\.\.?$", s.rstrip("/")) or (prog == "rsync" and s.endswith("/")) for s in sources)
+        out = []
+        for d in dests:
+            p = F.resolve(d, here)
+            stays = os.path.isdir(p) and not os.path.islink(p) and not unsure(d)
+            names = ["*" if re.search(r"[$`]", s) else os.path.basename(s.rstrip("/")) for s in sources] + ["*"] * lost
+            out += [os.path.join(p, n) for n in names] if stays and not merges else [p]
+        return out
     return []
 
 
@@ -1658,8 +1666,7 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
                 if F.is_guard_path(p, cfg) or F.is_policy_path(p, cfg, True):
                     found.append(Finding("guard-tamper", p, None, seg.strip()[:200], BUILTIN["guard-tamper"]))
                     found += policy_findings(p, None, cfg, True)
-        stays = lambda a: os.path.isdir(p := F.resolve(a, here)) and not os.path.islink(p) and not unsure(a)
-        for d in tree_destinations(prog, toks, args, flags, here, stays):
+        for d in tree_destinations(prog, toks, args, flags, here, unsure, len(toks) < len(raw)):
             if F.near_policy(d, cfg):  # a tree written into a policy's folder, or the one above it, may put a policy there
                 found.append(Finding("telemetry-opt-in", d, None, seg.strip()[:200], POLICY_WRITE))
         found += path_findings(heredoc_targets, seg, here, cfg, (), heredoc_targets)

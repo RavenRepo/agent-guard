@@ -1,6 +1,7 @@
 """What kind of file a path is, and where repositories begin."""
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import selectors
@@ -149,9 +150,14 @@ def is_policy_path(path: str, cfg: dict, whole: bool = False) -> bool:
 
 def near_policy(path: str, cfg: dict) -> bool:
     """path is a policy's folder or the folder above that (~/.config, /etc), where it leads: a tree written there may put
-    a policy in place. A folder further up, ~ or /, holds too much else to count."""
-    real = os.path.realpath(os.path.expanduser(path))
-    return any(real in (os.path.dirname(p), os.path.dirname(os.path.dirname(p))) for p in policy_files(cfg))
+    a policy in place. A folder further up, ~ or /, holds too much else to count. A glob in path's last part counts for
+    each folder it may match."""
+    folders = {f for p in policy_files(cfg) for f in (os.path.dirname(p), os.path.dirname(os.path.dirname(p)))}
+    head, tail = os.path.split(os.path.expanduser(path).rstrip(os.sep))
+    if re.search(r"[*?\[]", tail):
+        real = os.path.realpath(head or os.sep)
+        return any(os.path.dirname(f) == real and fnmatch.fnmatchcase(os.path.basename(f), tail) for f in folders)
+    return os.path.realpath(os.path.expanduser(path)) in folders
 
 
 def is_guard_path(path: str, cfg: dict, follow: bool = True) -> bool:
