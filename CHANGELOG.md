@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **CONTRIBUTING.md, AGENTS.md, the README and the website no longer say agent-guard never calls out.** They say exactly when it does: only with the usage report on, at most once a day, from a background process, to one fixed address.
 
 ### Fixed
+- **A Codex command given as a list with words after a shell's `-c` code is read.** The hooks read only the list's last word, so the code itself went unchecked by every shell rule. The code is read now, and the whole list for the telemetry opt-in, as the words after the code are its `$0`, `$1` and on.
 - **The shell rules read a quoted `$` as text, as the shell does.** A command word holding one that the shell leaves alone was dropped like a variable the hook can't expand, so the words after it were read in the wrong places.
 
 ## [0.3.4] - 2026-12-19

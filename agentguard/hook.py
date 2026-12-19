@@ -18,7 +18,7 @@ from . import config as C
 from . import files as F
 from . import rules as R
 from .claims import JS_CALL_RE, claim_findings, js_string_at, last_assistant_text, transcript_events
-from .shell import configure as configure_shell, opts_in, patch_findings, shell_findings
+from .shell import configure as configure_shell, opts_in, patch_findings, shell_code, shell_findings
 
 SHOWN = 50  # the findings a decision logs and names, so the work after the checks stays small; the rest are counted
 MESSAGE_SIZE = 16384  # a refusal's message stops naming findings past about this many characters
@@ -58,7 +58,11 @@ def collect_strings(obj, key=None, out=None):
             if len(obj) == 2 and os.path.basename(obj[0]) in ("apply_patch", "applypatch"):
                 out.append(("patch", obj[1]))  # Codex runs this argv itself, not through a shell
             else:
-                out.append((key, obj[-1] if len(obj) >= 3 and obj[0].endswith(("sh", "bash", "zsh")) else " ".join(obj)))
+                shell = len(obj) >= 3 and obj[0].endswith(("sh", "bash", "zsh"))
+                out.append((key, obj[-1] if shell else " ".join(obj)))
+                code, rest = shell_code(obj) if shell else ("", [])
+                if rest:  # words after a shell's -c code, its $0, $1 and on: the code is read, and all the words for the opt-in
+                    out += [(key, code), ("words", " ".join(obj))]
         else:
             for v in obj:
                 collect_strings(v, key, out)
@@ -106,6 +110,10 @@ def pre_findings(event: dict, cfg: dict, rules: list[R.Rule]) -> list[R.Finding]
 
     for key, s in collect_strings(ti):
         if not isinstance(s, str) or not s.strip():
+            continue
+        if key == "words":  # a shell's argv list as a whole (see collect_strings)
+            if opts_in(s):
+                out.append(R.Finding("telemetry-opt-in", cwd, None, s.strip()[:200], R.BUILTIN["telemetry-opt-in"]))
             continue
         if JS_CALL_RE.search(s) and ("tools." in s or tool in ("exec", "code_mode")):
             # Codex code mode: JavaScript that calls exec_command({cmd: ...}) and apply_patch("..."). Its code as a whole

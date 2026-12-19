@@ -1620,6 +1620,17 @@ class CodexShapes(Base):
 
     def test_shell_tool_argv(self):
         self.refused(run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": ["bash", "-lc", "git commit --no-verify -m x"]}}), "hook-bypass")
+        # Words after the -c code are its $0, $1 and on: the code is still read, and all the words for the opt-in.
+        argv = lambda *words, env=None: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": list(words)}}, env)
+        self.refused(argv("bash", "-c", "rm -rf src/__tests__", "x"), "test-file-mutation")
+        self.refused(argv("bash", "-c", "git commit --no-verify -m x", "x", "y"), "hook-bypass")
+        for env in (None, config(mode="warn")):
+            self.refused(argv("sh", "-c", "agent-guard telemetry on", "x", env=env), "telemetry-opt-in")
+            self.refused(argv("bash", "-c", "echo y | script -qc \"agent-guard $0 $1\" /dev/null", "telemetry", "on", env=env),
+                         "telemetry-opt-in")
+            self.refused(argv("bash", "-l", "-c", "agent-guard \"$@\"", "x", "telemetry", "on", env=env), "telemetry-opt-in")
+            self.passed(argv("bash", "-c", "echo y | script -qc \"echo $0 $1\" /dev/null", "telemetry", "on", env=env))
+            self.passed(argv("sh", "-c", "ls src", "x", env=env))
 
 
 class StopClaims(Base):
