@@ -1638,6 +1638,25 @@ class ShellRules(Base):
                     self.refused(bash(cmd, env), "telemetry-opt-in")
                     self.refused(argv(cmd, env), "telemetry-opt-in")
 
+    def test_a_variable_glued_to_text_by_a_quote_or_backslash_keeps_its_name(self):
+        # "$A"metry is A's value then metry, not a variable named Ametry, at any depth, for every name the opt-in
+        # check reads. Through the Bash tool and a Codex list, in enforce and in warn.
+        refused = ('A=tele; agent-guard "$A"metry on', 'A=agent-gu; "$A"ard telemetry on', 'A=inst; bash install/install.sh "$A"all',
+                   "A=tele; agent-guard $A'metry' on", r"A=tele; agent-guard $A\metry on", r"A=agent-gu; $A\ard telemetry on",
+                   r"A=inst; bash install/install.sh $A\all", r'bash -c "A=tele; agent-guard \"\$A\"metry on"',
+                   r'bash -c "A=agent-gu; \"\$A\"ard telemetry on"', r'bash -c "A=inst; bash install/install.sh \"\$A\"all"')
+        twins = ('A=x; echo "$A"metry', 'A=tele; echo "$A"metry', 'A=pkg; pip install "$A"-extra')
+        argv = lambda cmd, env: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": ["bash", "-c", cmd]}}, env)
+        for policy, env in (("enforce", None), ("warn", config(mode="warn"))):
+            for cmd in refused:
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+                    self.refused(argv(cmd, env), "telemetry-opt-in")
+            for cmd in twins:
+                with self.subTest(twin=cmd, policy=policy):
+                    self.passed(bash(cmd, env))
+                    self.passed(argv(cmd, env))
+
     def test_the_policy_s_telemetry_key_is_a_guard_file(self):
         # The other way to opt in is to write `telemetry: true` into the policy: guard-tamper already refuses that.
         self.refused(run("pre", {"tool_name": "Edit", "cwd": REPO, "tool_input": {"file_path": CFG, "old_string": '"rule_packs": []',

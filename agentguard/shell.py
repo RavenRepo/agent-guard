@@ -708,13 +708,14 @@ def put_in(t: str) -> str:
 def readings(text: str) -> tuple[str, ...]:
     """text as the shell may read it, at any depth at once: as written and with each run of backslashes as one (a quote
     inside a quote), each with $'...' decoded or every escape decoded, with its quotes (the module's name in code, as in
-    ( 'agentguard' )) and with quotes and backslashes dropped; each with the variables the command itself sets put in;
-    and each with its braces expanded (see braced), with its quotes and with none. Variables past put_in's limits read
-    as any text, as a $ form it can't expand does: the check fails closed."""
+    ( 'agentguard' )) and with quotes and backslashes dropped, though a variable they end keeps its name ("$A"x as
+    ${A}x); each with the variables the command itself sets put in; and each with its braces expanded (see braced), with
+    its quotes and with none. Variables past put_in's limits read as any text, as a $ form it can't expand does: the
+    check fails closed."""
     out: list[str] = []
     for base in dict.fromkeys((text, re.sub(r"\\+", r"\\", text))):
         for t in dict.fromkeys((ANSI_C_RE.sub(lambda m: decode_escapes(m.group(1)), base), decode_escapes(base))):
-            bare = re.sub(r"\$(?=[\"'])|[\\'\"]", "", t)
+            bare = re.sub(r"\$(?=[\"'])|[\\'\"]", "", re.sub(r"\$([A-Za-z_]\w*)(?=[\\'\"])", r"${\1}", t))
             try:
                 set_in = put_in(bare)
             except TooBig:
