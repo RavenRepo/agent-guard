@@ -850,6 +850,63 @@ class Sending(unittest.TestCase):
         self.assertEqual(box.cli("off")[0], 0)
         self.assertEqual((outside.read_text(), box.folder.exists()), ("not the lock\n", False))
 
+    def test_a_folder_planted_at_a_lock_claim_or_taken_name_never_breaks_a_send_or_off(self):
+        for name in ("send.lock", "spool.lock", f"claim-{days_ago(3)}", f"spool-{days_ago(2)}.jsonl.1.taken"):
+            for full in (False, True):
+                with self.subTest(name=name, full=full):
+                    box = self.seeded()
+                    server = Server(self)
+                    planted = box.folder / name
+
+                    def plant(planted=planted, full=full):
+                        planted.unlink(missing_ok=True)
+                        planted.mkdir()
+                        if full:
+                            (planted / "inner").mkdir()
+                            (planted / "inner" / "x").write_text("x\n")
+                    plant()
+                    self.assertEqual(box.send(server.url, background=False), (0, f"sent 1 day(s) to {server.url}\n"))
+                    self.assertEqual(box.send(server.url, background=False), (0, "nothing to send\n"))
+                    self.assertEqual(len(server.requests), 1, "no line goes out twice")
+                    self.assertFalse(planted.is_dir())
+                    plant()
+                    self.assertEqual(box.cli("off")[0], 0)
+                    self.assertFalse(box.folder.exists())
+
+    def test_a_lock_is_made_again_only_when_it_is_not_safe_to_open(self):
+        box = self.seeded()
+        dfd = usage.open_folder(str(box.folder))
+        self.addCleanup(os.close, dfd)
+        for name, plant in (("fifo.lock", os.mkfifo), ("dir.lock", os.mkdir), ("open.lock", lambda p: (p.write_text(""), p.chmod(0o666)))):
+            plant(box.folder / name)
+            os.close(usage.open_lock(dfd, name))
+            info = (box.folder / name).lstat()
+            self.assertEqual(((box.folder / name).is_file(), oct(info.st_mode & 0o777)), (True, "0o600"), name)
+        lock = box.folder / "spool.lock"
+        held, real_open = lock.stat().st_ino, os.open
+
+        def denied(name, flags, *args, **kwargs):
+            if name == "spool.lock" and not flags & os.O_EXCL:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real_open(name, flags, *args, **kwargs)
+        with mock.patch.object(usage.os, "open", denied), self.assertRaises(PermissionError):
+            usage.open_lock(dfd, "spool.lock")
+        self.assertEqual(lock.stat().st_ino, held, "a lock another process may hold is never replaced")
+
+    def test_every_file_and_the_folder_keep_their_modes_whatever_the_umask(self):
+        box = Sandbox(self)
+        self.addCleanup(os.umask, os.umask(0))
+
+        def modes():
+            return {p.name: oct(p.lstat().st_mode & 0o777) for p in box.folder.iterdir()}
+        box.seed(days_ago(1))
+        seen = modes()
+        self.assertEqual(box.send(Server(self).url), (0, ""))
+        seen.update(modes())
+        self.assertLessEqual({"id", "spool.lock", "send.lock", "state.json", f"spool-{days_ago(1)}.jsonl"}, set(seen))
+        self.assertEqual(seen, dict.fromkeys(seen, "0o600"))
+        self.assertEqual(oct(box.folder.stat().st_mode & 0o777), "0o700")
+
     def test_a_linked_state_temporary_file_never_redirects_the_sender(self):
         box = self.seeded()
         server = Server(self)
@@ -1195,6 +1252,52 @@ class Commands(unittest.TestCase):
             code = telemetry.turn_on()
         self.assertEqual((code, ask.called, box.policy_says()), (1, False, False))
         self.assertIn("run it with sudo", err.getvalue())
+
+    def test_off_keeps_a_folder_whose_install_id_it_cannot_read_safely(self):
+        box = Sandbox(self)
+        usage.make_folder(box.cfg())
+        (box.folder / "id").chmod(0o666)
+        code, out, err = box.cli("off")
+        self.assertEqual((code, box.policy_says(), box.folder.exists()), (1, False, True), out)
+        self.assertIn(f"{box.folder}/id can't be read safely", err)
+        (box.folder / "id").unlink()
+        self.assertEqual(box.cli("off"), (0, f"telemetry is off; deleted {box.folder}\n", ""))
+
+    def test_on_says_when_the_install_id_cannot_be_read_safely(self):
+        box = Sandbox(self)  # already on, so on keeps the folder
+        usage.make_folder(box.cfg())
+        (box.folder / "id").chmod(0o666)
+        code, out = on_a_terminal([sys.executable, str(box.package()), "telemetry", "on"], box.env(), b"y\n")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("install id: None", out)
+        self.assertIn(f"{box.folder}/id can't be read safely", out)
+
+    def test_off_never_deletes_a_folder_swapped_in_while_it_waits(self):
+        box = Sandbox(self)
+        usage.make_folder(box.cfg())
+        real_flock, calls = fcntl.flock, []
+
+        def swap(fd, op):
+            calls.append(op)
+            if len(calls) == 2:  # off holds send.lock and takes spool.lock: the folder is replaced meanwhile
+                box.folder.rename(box.folder.with_name("moved"))
+                box.folder.mkdir(mode=0o700)
+                (box.folder / "keep.txt").write_text("not the telemetry folder\n")
+            return real_flock(fd, op)
+        with mock.patch.object(telemetry.fcntl, "flock", swap):
+            code, out, err = box.cli("off")
+        self.assertEqual(code, 1, out)
+        self.assertIn("was replaced", err)
+        self.assertEqual((box.folder / "keep.txt").read_text(), "not the telemetry folder\n")
+
+    def test_status_never_follows_a_linked_folder(self):
+        box = Sandbox(self, telemetry=False)
+        (box.root / "elsewhere").mkdir()
+        box.state.mkdir(parents=True)
+        box.folder.symlink_to(box.root / "elsewhere")
+        out = box.cli("status")[1]
+        self.assertIn(f"folder: {box.folder} (not a folder: it isn't used; `agent-guard telemetry off` deletes it)\n", out)
+        self.assertNotIn("the folder is left from when telemetry was on", out)
 
     def test_on_starts_from_an_empty_folder(self):
         box = Sandbox(self, telemetry=False)

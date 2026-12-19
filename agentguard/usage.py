@@ -2,6 +2,7 @@
 modules the hook has already loaded, and it never connects: agentguard/telemetry.py sends, in a process of its own."""
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import os
@@ -90,25 +91,44 @@ def open_entry(dfd: int, name: str, flags: int) -> int:
     return checked(os.open(name, flags | SAFE, 0o600, dir_fd=dfd), stat.S_ISREG, name)
 
 
+def clear(dfd: int, name: str, depth: int = 0) -> None:
+    """Remove whatever stands at a name of the folder, never following a link: a file, a link, or a folder planted there
+    with what it holds."""
+    try:
+        os.unlink(name, dir_fd=dfd)
+        return
+    except OSError:
+        if depth > 8 or not stat.S_ISDIR(os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mode):
+            raise
+    sub = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dfd)
+    try:
+        for entry in os.listdir(sub):
+            clear(sub, entry, depth + 1)
+    finally:
+        os.close(sub)
+    os.rmdir(name, dir_fd=dfd)
+
+
 def create(dfd: int, name: str, flags: int = os.O_WRONLY) -> int:
-    """A new file of the folder (0600), created exclusively: whatever stands at its name, a stale temporary file or a
-    planted link, is removed first, never followed."""
+    """A new file of the folder (0600), created exclusively: whatever stands at its name, a stale temporary file, a
+    planted link or folder, is removed first, never followed."""
     try:
         return os.open(name, flags | os.O_CREAT | os.O_EXCL | SAFE, 0o600, dir_fd=dfd)
     except FileExistsError:
-        os.unlink(name, dir_fd=dfd)
+        clear(dfd, name)
         return os.open(name, flags | os.O_CREAT | os.O_EXCL | SAFE, 0o600, dir_fd=dfd)
 
 
 def open_lock(dfd: int, name: str) -> int:
-    """A lock file of the folder, for reading and writing. One that isn't safe to open (see open_entry) is removed and
-    made again: no process holds it, as each opens it with the same checks."""
+    """A lock file of the folder, for reading and writing. One that isn't safe to open, a link, a FIFO, a folder or a file
+    not this user's alone (see open_entry), is removed and made again: no process holds it, as each opens it with the same
+    checks. Any other error is raised, and the lock stays: another process may hold it."""
     try:
         return open_entry(dfd, name, os.O_RDWR | os.O_CREAT)
-    except FileNotFoundError:  # the folder itself is gone
-        raise
-    except OSError:
-        return create(dfd, name, os.O_RDWR)
+    except OSError as e:
+        if not isinstance(e, Unsafe) and e.errno not in (errno.ELOOP, errno.ENXIO, errno.EISDIR):
+            raise
+    return create(dfd, name, os.O_RDWR)
 
 
 def has(dfd: int, name: str) -> bool:

@@ -15,6 +15,7 @@ import re
 import select
 import shutil
 import signal
+import stat
 import sys
 import time
 import urllib.error
@@ -78,10 +79,11 @@ def listing(path: str) -> list[str]:
 
 
 def remove(path: str) -> None:
-    """Delete one entry of the telemetry folder, relative to the folder opened safely: a link is removed, not followed."""
+    """Delete one entry of the telemetry folder, relative to the folder opened safely: a link is removed, not followed,
+    and a folder planted there goes with what it holds (usage.clear)."""
     dfd = usage.open_folder(os.path.dirname(path))
     try:
-        os.unlink(os.path.basename(path), dir_fd=dfd)
+        usage.clear(dfd, os.path.basename(path))
     finally:
         os.close(dfd)
 
@@ -107,7 +109,8 @@ def rotate(path: str) -> None:
             for name in sorted(os.listdir(dfd)):
                 m = SPOOL_RE.fullmatch(name)
                 if m and m.group(1) < day:
-                    os.rename(name, f"{name}.{os.getpid()}.taken", src_dir_fd=dfd, dst_dir_fd=dfd)
+                    with contextlib.suppress(OSError):  # something planted at the new name: the day waits for the next send
+                        os.rename(name, f"{name}.{os.getpid()}.taken", src_dir_fd=dfd, dst_dir_fd=dfd)
         finally:
             os.close(lock)
     finally:
@@ -227,30 +230,36 @@ def aggregate(files: list[str], builtin: set[str]) -> tuple[list[dict], int]:
 def settle(files: list[str], sent: list[dict]) -> None:
     """Delete what a report carried: from each file the lines of the (day, version) entries it held, and the bad lines,
     which were counted as skipped. A file left empty is deleted, and one that isn't safe to read too (aggregate skipped
-    it). The lines of an entry the report had no room for stay for the next send."""
+    it). The lines of an entry the report had no room for stay for the next send. A file that can't be settled stays as
+    it is, and the files after it are settled all the same."""
     carried = {(d["day"], d["version"]) for d in sent}
     for path in files:
-        day, total, keep = day_of(path), 0, []
+        with contextlib.suppress(OSError):
+            settle_file(path, carried)
+
+
+def settle_file(path: str, carried: set) -> None:
+    day, total, keep = day_of(path), 0, []
+    try:
+        with os.fdopen(open_read(path), "rb") as fh:
+            for raw in fh:
+                total += 1
+                line = parse(raw)
+                if line is not None and (day, version_of(line)) not in carried:
+                    keep.append(raw)
+    except OSError:
+        keep = []
+    if not keep:
+        remove(path)
+    elif len(keep) < total:
+        dfd = usage.open_folder(os.path.dirname(path))
         try:
-            with os.fdopen(open_read(path), "rb") as fh:
-                for raw in fh:
-                    total += 1
-                    line = parse(raw)
-                    if line is not None and (day, version_of(line)) not in carried:
-                        keep.append(raw)
-        except OSError:
-            keep = []
-        if not keep:
-            remove(path)
-        elif len(keep) < total:
-            dfd = usage.open_folder(os.path.dirname(path))
-            try:
-                tmp = f".settle.{os.getpid()}.tmp"
-                with os.fdopen(usage.create(dfd, tmp), "wb") as fh:
-                    fh.writelines(keep)
-                os.replace(tmp, os.path.basename(path), src_dir_fd=dfd, dst_dir_fd=dfd)
-            finally:
-                os.close(dfd)
+            tmp = f".settle.{os.getpid()}.tmp"
+            with os.fdopen(usage.create(dfd, tmp), "wb") as fh:
+                fh.writelines(keep)
+            os.replace(tmp, os.path.basename(path), src_dir_fd=dfd, dst_dir_fd=dfd)
+        finally:
+            os.close(dfd)
 
 
 def policy_fields(cfg: dict, builtin: set[str]) -> dict:
@@ -362,6 +371,8 @@ def send() -> tuple[int, str]:
         return 1, f"not sent: {path} can't be used ({e})"
     try:
         lock = usage.open_lock(dfd, "send.lock")
+    except OSError as e:
+        return 1, f"not sent: {path}/send.lock can't be used ({e})"
     finally:
         os.close(dfd)
     try:
@@ -384,14 +395,18 @@ def send() -> tuple[int, str]:
 
 
 def _send(path: str, cfg: dict) -> tuple[int, str]:
-    rotate(path)
+    try:
+        rotate(path)
+    except OSError as e:
+        return 1, f"not sent: {path}/spool.lock can't be used ({e})"
     files, old = closed_files(path, taken_only=True)
     today = usage.today()
     for name in listing(path):
         if name.startswith("claim-") and name[len("claim-"):] < today:
             old.append(os.path.join(path, name))
     for stale in old:
-        remove(stale)
+        with contextlib.suppress(OSError):  # it is tried again at the next send
+            remove(stale)
     if not files:
         return 0, "nothing to send"
     usage.make_folder(cfg)
@@ -474,12 +489,18 @@ def status() -> int:
     except (OSError, ValueError) as e:
         setting = f"can't be read: {e}"
     path = usage.folder(cfg)
-    state = read_state(path) if os.path.isdir(path) else {}
+    try:
+        kind = os.lstat(path).st_mode
+    except OSError:
+        kind = None
+    made = kind is not None and stat.S_ISDIR(kind)
+    state = read_state(path) if made else {}
     print(f"telemetry: {'on' if on else 'off'} ({why})")
     print(f"policy: {cfg['_path']} (telemetry: {setting})")
     print(f"install id: {read_id(path) or 'none yet'}")
-    print(f"folder: {path}" + ("" if os.path.isdir(path) else " (not created)"))
-    if not on and os.path.isdir(path):
+    print(f"folder: {path}" + ("" if made else " (not created)" if kind is None else
+                               " (not a folder: it isn't used; `agent-guard telemetry off` deletes it)"))
+    if not on and made:
         print("  the folder is left from when telemetry was on; `agent-guard telemetry off` deletes it")
     print(f"last sent: {state.get('last_sent') or 'never'}")
     print(f"last error: {state.get('last_error') or 'none'}")
@@ -536,7 +557,9 @@ def turn_on() -> int:
                 remove_folder(folder)
         try:
             usage.make_folder(cfg)
-            print(f"install id: {read_id(folder)}")
+            install_id = read_id(folder)
+            print(f"install id: {install_id}" if install_id else f"note: {folder}/id can't be read safely, so nothing is "
+                  "sent: delete it, and the next send makes a new one")
         except OSError as e:
             print(f"note: {folder} can't be used ({e}); `agent-guard telemetry off` deletes it")
     on, why = usage.consent(os.environ, C.load())
@@ -563,7 +586,7 @@ def senders() -> list[int]:
 
 def turn_off() -> int:
     """Exit 0 means no telemetry byte will leave for this policy; exit 1 means telemetry is off but that couldn't be
-    confirmed, or the policy couldn't be changed. It never contacts the server."""
+    confirmed or the folder stays, or the policy couldn't be changed. It never contacts the server."""
     cfg = C.load()
     path = cfg["_path"]
     try:
@@ -598,23 +621,22 @@ def turn_off() -> int:
         print("telemetry is off; there is no telemetry folder to delete")
         return 0
     except OSError:  # a link, or a folder not this user's alone: no hook or sender uses it, so nothing to wait for
-        try:
-            remove_folder(folder)
-        except OSError as e:
-            print(f"telemetry is off, but {folder} couldn't be deleted ({e.strerror}). Run `agent-guard telemetry off` again "
-                  "to delete it.", file=sys.stderr)
-            return 1
-        print(f"telemetry is off; deleted {folder}")
-        return 0
+        return remove_unused(folder)
     install_id = read_id(folder)
     if install_id:
         print(f"install id: {install_id}. To have its reports deleted, send it to {CONTACT}, as docs/TELEMETRY.md "
               "describes; keep it now, it can't be recovered after this.")
+    elif usage.has(dfd, "id"):
+        os.close(dfd)
+        print(f"telemetry is off, but {folder}/id can't be read safely (a link, a file others can write, or not 32 "
+              "hexadecimal characters), so the folder stays: if you may want your reports deleted, copy the install id "
+              f"from it first. Then delete {folder}/id and run `agent-guard telemetry off` again.", file=sys.stderr)
+        return 1
     try:
         lock = usage.open_lock(dfd, "send.lock")
-    except OSError:
+    except OSError:  # no sender can open it either: nothing to wait for
         os.close(dfd)
-        raise
+        return remove_unused(folder)
     try:
         while True:
             try:
@@ -627,7 +649,10 @@ def turn_off() -> int:
                           "lock); one report may still leave. Run `agent-guard telemetry off` again to confirm.", file=sys.stderr)
                     return 1
                 time.sleep(0.1)
-        spool = usage.open_lock(dfd, "spool.lock")
+        try:
+            spool = usage.open_lock(dfd, "spool.lock")
+        except OSError:  # no hook can open it either: nothing to wait for
+            return remove_unused(folder)
         try:
             while True:  # a hook holds it only for one append; a stopped one must not hang off
                 try:
@@ -641,6 +666,10 @@ def turn_off() -> int:
                     time.sleep(0.1)
             for attempt in (1, 2):  # a hook that loaded the policy before off may add a file while it is deleted
                 try:
+                    if not os.path.samestat(os.fstat(dfd), os.lstat(folder)):
+                        print(f"telemetry is off and no send is running, but {folder} was replaced while off ran, so it "
+                              "stays. Run `agent-guard telemetry off` again to delete it.", file=sys.stderr)
+                        return 1
                     shutil.rmtree(folder)
                     break
                 except OSError as e:
@@ -653,6 +682,18 @@ def turn_off() -> int:
     finally:
         os.close(lock)
         os.close(dfd)
+    print(f"telemetry is off; deleted {folder}")
+    return 0
+
+
+def remove_unused(folder: str) -> int:
+    """`telemetry off`'s end for a folder no hook or sender can use: delete it as it stands (remove_folder)."""
+    try:
+        remove_folder(folder)
+    except OSError as e:
+        print(f"telemetry is off, but {folder} couldn't be deleted ({e.strerror}). Run `agent-guard telemetry off` again "
+              "to delete it.", file=sys.stderr)
+        return 1
     print(f"telemetry is off; deleted {folder}")
     return 0
 

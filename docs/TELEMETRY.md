@@ -116,7 +116,7 @@ At most once a day. The first hook call or feature use of a UTC day starts a bac
 
 It is 32 random hexadecimal characters, created the first time telemetry counts something, or by `agent-guard telemetry on`. It identifies one telemetry folder: one per agent user on a system install. Copies that share a state folder share the id, and so does a machine image built with telemetry on, so build images with it off.
 
-agent-guard reads the id only from a regular file you own that no one else can write, never through a link, as it does every file in the telemetry folder. If the id isn't such a file, or isn't 32 hexadecimal characters, nothing is sent and `agent-guard telemetry status` shows why; `agent-guard telemetry off` and a new yes replace it.
+agent-guard reads the id only from a regular file you own that no one else can write, never through a link, as it does every file in the telemetry folder. If the id isn't such a file, or isn't 32 hexadecimal characters, nothing is sent, and after the next send `agent-guard telemetry status` shows why. `agent-guard telemetry off` then keeps the folder and says so, rather than delete an id it can't show you: copy the id if you need it, delete the file, and the next send makes a new one.
 
 `agent-guard telemetry off` deletes the id, and the next yes creates a new one. A new id doesn't make your old and new reports unlinkable to someone who compares them; the maintainer doesn't try. If you may want your reports deleted, keep the id that `off` prints: it can't be recovered afterwards. Send it to privacy@technobic.com.
 
