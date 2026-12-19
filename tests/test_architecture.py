@@ -184,6 +184,7 @@ class Docs(unittest.TestCase):
         self.assertEqual(telemetry.CONTACT, "privacy@technobic.com")
         for section in (rights, install_id):
             self.assertIn(telemetry.CONTACT, section)
+        self.assertIn(f"\n- The controller is AgentGuard, reachable at {telemetry.CONTACT}.\n", rights)
 
     def test_every_policy_setting_is_documented(self):
         documented = set(re.findall(r"^\| `([a-z_]+)` \|", doc("docs/DEPLOY.md"), re.M))

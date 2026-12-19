@@ -128,7 +128,7 @@ It is 32 random hexadecimal characters, created the first time telemetry counts 
 
 ## Who is responsible, and your rights
 
-- The controller is Amit, agent-guard's maintainer, as an individual.
+- The controller is AgentGuard, reachable at privacy@technobic.com.
 - The basis for processing is your consent, which you can withdraw at any time by turning the report off.
 - You have the right to access your reports, to have them deleted, to withdraw your consent, and to complain to a data protection authority. Requests are answered within one month. Include your install id: without it, nothing can be found.
 - To access your reports or have them deleted, email privacy@technobic.com with your install id. Turn the report off first, so nothing new arrives after the deletion.
