@@ -876,6 +876,22 @@ class Sending(unittest.TestCase):
                     self.assertEqual(box.cli("off")[0], 0)
                     self.assertFalse(box.folder.exists())
 
+    def test_a_folder_at_the_state_name_or_a_taken_name_it_cannot_remove_never_breaks_a_send(self):
+        # A folder at state.json is removed before the state is written, as at the other names: the send records it.
+        box = self.seeded()
+        server = Server(self)
+        (box.folder / "state.json").mkdir()
+        (box.folder / "state.json" / "x").write_text("x\n")
+        self.assertEqual(box.send(server.url, background=False), (0, f"sent 1 day(s) to {server.url}\n"))
+        self.assertTrue((box.folder / "state.json").is_file())
+        self.assertIn("last_sent", box.sender_state())
+        self.assertEqual([n for n in os.listdir(box.folder) if n.startswith(".state.")], [])
+        # A taken name holding folders deeper than usage.clear reaches carries no day: no empty report is posted.
+        (box.folder / f"spool-{days_ago(2)}.jsonl.1.taken" / ("d/" * 10)).mkdir(parents=True)
+        for _ in range(2):
+            self.assertEqual(box.send(server.url, background=False), (0, "nothing to send\n"))
+        self.assertEqual(len(server.requests), 1)
+
     def test_a_lock_is_made_again_only_when_it_is_not_safe_to_open(self):
         box = self.seeded()
         dfd = usage.open_folder(str(box.folder))

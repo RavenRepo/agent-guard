@@ -345,7 +345,11 @@ def write_state(path: str, **changes) -> None:
     try:
         with os.fdopen(usage.create(dfd, tmp), "w", encoding="utf-8") as fh:
             json.dump(state, fh)
-        os.replace(tmp, "state.json", src_dir_fd=dfd, dst_dir_fd=dfd)
+        try:
+            os.replace(tmp, "state.json", src_dir_fd=dfd, dst_dir_fd=dfd)
+        except IsADirectoryError:  # a folder planted at its name: removed first, never followed, as usage.create does
+            usage.clear(dfd, "state.json")
+            os.replace(tmp, "state.json", src_dir_fd=dfd, dst_dir_fd=dfd)
     finally:
         os.close(dfd)
 
@@ -417,6 +421,9 @@ def _send(path: str, cfg: dict) -> tuple[int, str]:
     install_id = read_id(path)
     report, body, bad = build(cfg, install_id, files)
     skipped = f"{bad} bad spool line(s) skipped" if bad else None
+    if not report["days"]:  # only bad lines, or files it can't read: they are settled, and no empty report is posted
+        settle(files, [])
+        return 0, "nothing to send"
     error = (f"the report is {len(body)} bytes, over {BODY_MAX}" if len(body) > BODY_MAX
              else None if install_id else "the install id is missing, not this user's own file, or not 32 hex characters")
     if not error:
