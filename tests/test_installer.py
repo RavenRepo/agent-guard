@@ -315,6 +315,19 @@ class Question(unittest.TestCase):
         code, out, asked = self.install(None, "--no-telemetry")
         self.assertEqual((code, asked, self.policy()["telemetry"]), (0, False, False))
 
+    def test_no_telemetry_keeps_an_answer_already_given(self):
+        # --no-telemetry answers the question for a run without one; a policy already holding an answer isn't asked, so
+        # an agent's reinstall, which the hook makes pass --no-telemetry, can't turn the user's yes off.
+        for answer in (True, False):
+            with self.subTest(answer=answer):
+                empty(self.root)
+                self.config.parent.mkdir(parents=True)
+                self.config.write_text(json.dumps({"mode": "warn", "telemetry": answer}))
+                code, out, asked = self.install(None, "--no-telemetry")
+                self.assertEqual((code, asked), (0, False), out)
+                self.assertEqual(self.policy(), {"mode": "warn", "telemetry": answer})
+                self.assertEqual(self.first_log_line(), f"telemetry: not asked (the policy says {json.dumps(answer)})")
+
     def test_status_says_whether_it_is_on(self):
         for policy, line in (({}, "telemetry: off (policy: not asked)"), ({"telemetry": False}, "telemetry: off (policy: false)"),
                              ({"telemetry": True}, "telemetry: on (policy: true)")):

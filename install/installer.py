@@ -274,10 +274,10 @@ def not_asked(env) -> str | None:
 
 def ask_telemetry(args, prep) -> tuple[bool | None, str]:
     """The answer to store (None: store nothing) and the log's first line. Ctrl-C reaches the caller as KeyboardInterrupt."""
+    if prep.policy is not None and "telemetry" in prep.policy:  # --no-telemetry answers only a question still open
+        return None, f"telemetry: not asked (the policy says {json.dumps(prep.policy['telemetry'])})"
     if args.no_telemetry:
         return False, "telemetry: no (--no-telemetry)"
-    if prep.policy is not None and "telemetry" in prep.policy:
-        return None, f"telemetry: not asked (the policy says {json.dumps(prep.policy['telemetry'])})"
     reason = not_asked(os.environ)
     if reason:
         return None, f"telemetry: not asked ({reason})"
@@ -373,7 +373,8 @@ def main() -> int:
     p.add_argument("--mode", choices=["warn", "enforce"], help="set the policy mode (default: warn for a new config, else unchanged)")
     p.add_argument("--purge", action="store_true", help="undo: also remove the package, policy and state")
     p.add_argument("--no-telemetry", action="store_true",
-                   help="install: answer no to the usage report without asking (for scripted and fleet installs)")
+                   help="install: answer no to the usage report without asking, unless the policy holds an answer "
+                        "(for scripted and fleet installs)")
     p.add_argument("--root", default="/", help=argparse.SUPPRESS)
     p.add_argument("--skip-prove", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--prompt-timeout", type=float, help=argparse.SUPPRESS)
