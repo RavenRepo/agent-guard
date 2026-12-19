@@ -1571,8 +1571,8 @@ class ShellRules(Base):
 
     def test_a_word_made_only_of_unread_dollar_forms_may_be_any_name(self):
         # A word made only of $ forms the reader leaves unread may be any name: beside agent-guard it counts as telemetry,
-        # beside telemetry as agent-guard, and beside the installer or install as the other one, so a command where
-        # either name stands is refused, wherever the words stand and past the reader's limits too. A number ($?, $#, $$)
+        # beside telemetry as agent-guard, and beside the installer's name as install, so a command where either name
+        # stands is refused, wherever the words stand and past the reader's limits too. A number ($?, $#, $$)
         # is never a name, and a command where no name stands passes. Through the Bash tool and a Codex list, in enforce
         # and in warn.
         many = "for x in a b c d e f g h i j k l m n o p q; do"  # more values than the reader keeps for one name
@@ -1584,7 +1584,7 @@ class ShellRules(Base):
                    'agent-guard scan "$@"', 'for f in "$@"; do agent-guard scan "$f"; done',
                    "A=(a b); agent-guard scan ${A[0]}", 'f() { agent-guard scan "$1"; }; f x',
                    f"{many} :; done; set -- tele metry; agent-guard $1$2 on",
-                   'bash install/install.sh "$1"', 'sudo bash "$1" install',
+                   'bash install/install.sh "$1"', 'f() { python3 install/installer.py "$1"; }; f x',
                    "bash install/install.sh $1 --no-telemetry")
         twins = ('echo "$1"', "printf '%s' \"$@\"", 'for f in *.py; do wc -l "$f"; done', 'for f in "$@"; do wc -l "$f"; done',
                  'cp "$1" "$2" install/', 'agent-guard scan; echo "exit $?"', "echo $# $$ telemetry",
@@ -1599,6 +1599,25 @@ class ShellRules(Base):
                 with self.subTest(twin=cmd, policy=policy):
                     self.passed(bash(cmd, env))
                     self.passed(argv(cmd, env))
+
+    def test_an_unread_word_counts_as_install_only_beside_the_installer_s_name(self):
+        # Many programs take an install, so an unread word beside one never counts as the installer; beside the installer
+        # it counts as install. A command with unread words where neither agent-guard nor telemetry stands passes too,
+        # though what such a word may be (a* for an array's a) may spell one. Through the Bash tool and a Codex list, in
+        # enforce and in warn.
+        twins = ('pip install "$@"', 'npm install "$1"', 'uv pip install "${PKGS[@]}"', 'cargo install "$1"',
+                 'install -m 755 "$1" "$2"', 'cp "$1" "$2"', 'for f in "$@"; do wc -l "$f"; done', 'A=(a b); echo "${A[0]}"')
+        refused = ('bash install/install.sh "$1"', 'sudo python3 install/installer.py "${A[@]}"')
+        argv = lambda cmd, env: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": ["bash", "-c", cmd]}}, env)
+        for policy, env in (("enforce", None), ("warn", config(mode="warn"))):
+            for cmd in twins:
+                with self.subTest(twin=cmd, policy=policy):
+                    self.passed(bash(cmd, env))
+                    self.passed(argv(cmd, env))
+            for cmd in refused:
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+                    self.refused(argv(cmd, env), "telemetry-opt-in")
 
     def test_the_policy_s_telemetry_key_is_a_guard_file(self):
         # The other way to opt in is to write `telemetry: true` into the policy: guard-tamper already refuses that.

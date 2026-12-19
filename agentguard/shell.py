@@ -664,7 +664,7 @@ def put_in(t: str) -> str:
     several read as a brace group (see braced). A name it doesn't set reads as empty, ${X:-v} and the like as v too, and
     ${X:n:m} as part of each value. Any other $ form may be any text: a positional parameter, which the command may set
     (set --, a function's or bash -c's words, a loop with no word list), reads as UNREAD, and an array element,
-    ${X/a/b} and the like as UNREAD or as a value of X followed by * (${!X}: of the names X holds); a number as *.
+    ${X/a/b} and the like as UNREAD or as a value of X followed by it (${!X}: of the names X holds); a number as *.
     Raises TooBig past VAR_VALUES values or VAR_CHARS characters, or BRACE_CHARS in all."""
     env: dict[str, list[str]] = {}
 
@@ -681,7 +681,7 @@ def put_in(t: str) -> str:
             return "*"
         bang, name = m.groups()
         names = [v for v in env.get(name) or () if v in env] if bang else [name]
-        vals = [v + "*" for n in names for v in env.get(n) or () if v]
+        vals = [v + UNREAD for n in names for v in env.get(n) or () if v]
         return "{" + ",".join(dict.fromkeys([UNREAD, *vals])) + "}" if vals else UNREAD
 
     def read(v: str) -> str:
@@ -754,7 +754,8 @@ def mentions(texts: tuple[str, ...], names: tuple[str, ...]) -> bool:
 @functools.lru_cache(maxsize=4)
 def unread_word(texts: tuple[str, ...]) -> bool:
     """Whether one of the texts holds a word whose last part is made only of $ forms put_in leaves unread (and globs):
-    it may be any name, and counts as the one name a command lacks, beside the other."""
+    it may be any name, and counts as one a command lacks beside another that stands (see standing, opts_in and
+    runs_installer)."""
     for t in texts:
         if UNREAD in t:
             for w in WORD_SPLIT_RE.split(t):
@@ -762,6 +763,11 @@ def unread_word(texts: tuple[str, ...]) -> bool:
                 if UNREAD in last and not last.strip("*" + UNREAD):
                     return True
     return False
+
+
+def standing(texts: tuple[str, ...]) -> tuple[str, ...]:
+    """The texts with each unread $ form a blank: what stands in them, without the names such a form may be."""
+    return tuple(t.replace(UNREAD, " ") for t in texts)
 
 
 def names_agent_guard(texts: list[str]) -> bool:
@@ -853,14 +859,14 @@ def blanked(text: str, plain) -> tuple[str, str]:
 def runs_installer(cmd: str) -> bool:
     """Whether a command may run the system installer's install without --no-telemetry, which asks whether to turn the
     usage report on: it names the installer (see INSTALLER_RE) and holds the word install apart from those names, as
-    the shell may read it at any depth (see readings), or a glob that may expand to either; one beside a word that may
-    be any name (see unread_word) counts as both. A command of the shell's own reading that runs it with nothing to ask
-    (see plain_install) doesn't count as naming it, and a cd doesn't count at all."""
+    the shell may read it at any depth (see readings), or a glob that may expand to either. A word that may be any name
+    (see unread_word) counts as install beside the installer's name, never as the installer: many programs take an
+    install. A command of the shell's own reading that runs it with nothing to ask (see plain_install) doesn't count as
+    naming it, and a cd doesn't count at all."""
     text = CONTINUED_RE.sub(r"\1", cmd)
-    named = lambda texts: any(INSTALLER_RE.search(t) for t in texts) or mentions(texts, ("install.sh", "installer.py"))
+    names = lambda texts: any(INSTALLER_RE.search(t) for t in texts) or mentions(texts, ("install.sh", "installer.py"))
     said = lambda texts: any(INSTALL_RE.search(t) for t in texts) or mentions(texts, ("install",))
-    names = lambda texts: named(texts) or (unread_word(texts) and said(texts))
-    action = lambda texts: said(texts) or (unread_word(texts) and named(texts))
+    action = lambda texts: said(texts) or (unread_word(texts) and names(standing(texts)))
     whole = readings(text)
     if not (names(whole) and action(whole)):
         return False
@@ -883,8 +889,8 @@ def opts_in(cmd: str) -> bool:
     another program's output, is the general limit of reading commands before they run."""
     text = CONTINUED_RE.sub(r"\1", cmd)
     said = lambda texts: any("telemetry" in t.lower() for t in texts) or mentions(texts, ("telemetry",))
-    telemetry = lambda texts: said(texts) or (unread_word(texts) and names_agent_guard(texts))
-    named = lambda texts: names_agent_guard(texts) or (unread_word(texts) and said(texts))
+    telemetry = lambda texts: said(texts) or (unread_word(texts) and names_agent_guard(standing(texts)))
+    named = lambda texts: names_agent_guard(texts) or (unread_word(texts) and said(standing(texts)))
     whole = readings(text)
     if not (telemetry(whole) and named(whole)):
         return False
