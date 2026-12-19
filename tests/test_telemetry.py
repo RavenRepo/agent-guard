@@ -153,6 +153,9 @@ class Sandbox:
     def __init__(self, test: unittest.TestCase, **policy):
         temp = tempfile.TemporaryDirectory(prefix="agent-guard-telemetry-")
         test.addCleanup(temp.cleanup)
+        # The files a test makes in the telemetry folder are this user's alone, as the package makes its own whatever the
+        # umask: the sender reads no file others can write.
+        test.addCleanup(os.umask, os.umask(0o077))
         self.root = Path(temp.name)
         self.home, self.repo = self.root / "home", self.root / "home" / "repo"
         (self.repo / "src").mkdir(parents=True)
@@ -483,7 +486,13 @@ class Spool(unittest.TestCase):
         finally:
             os.close(reader)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (expected.returncode, expected.stdout, expected.stderr))
-        self.assertEqual(box.errors()[-1], "spool not a regular file")
+        self.assertEqual(box.errors()[-1], "spool unsafe")
+        spool.unlink()
+        spool.write_text("")
+        spool.chmod(0o666)  # a spool others can write isn't this user's alone
+        p = box.run_hook("pre", event, timeout=5)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (expected.returncode, expected.stdout, expected.stderr))
+        self.assertEqual((spool.read_text(), box.errors()[-1]), ("", "spool unsafe"))
         spool.unlink()
         outside = box.root / "outside.txt"
         outside.write_text("not the spool\n")
@@ -492,6 +501,20 @@ class Spool(unittest.TestCase):
         self.assertEqual((p.returncode, p.stdout, p.stderr), (expected.returncode, expected.stdout, expected.stderr))
         self.assertEqual(outside.read_text(), "not the spool\n")
         self.assertEqual(box.errors()[-1], "OSError")
+
+    def test_a_linked_telemetry_folder_is_never_written_through(self):
+        box = Sandbox(self)
+        event = box.write("src/a.ts", "// TODO wire it\n")
+        expected = box.run_hook("pre", event, DO_NOT_TRACK="1")
+        elsewhere = box.root / "elsewhere"
+        elsewhere.mkdir(mode=0o700)
+        box.state.mkdir(parents=True, exist_ok=True)
+        box.folder.symlink_to(elsewhere, target_is_directory=True)
+        p = box.run_hook("pre", event, timeout=5)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (expected.returncode, expected.stdout, expected.stderr))
+        self.assertEqual((os.listdir(elsewhere), len(box.errors())), ([], 1))  # ENOTDIR or ELOOP, as the kernel reports it
+        self.assertEqual(box.cli("off")[0], 0)
+        self.assertEqual((box.folder.is_symlink(), elsewhere.is_dir()), (False, True), "off removes the link, not what it names")
 
     def test_21_parallel_hooks_and_a_rotating_sender_lose_no_line_silently(self):
         box = Sandbox(self)
@@ -788,7 +811,56 @@ class Sending(unittest.TestCase):
         (box.folder / "id").write_text("not an id\n")
         self.assertEqual(box.send(server.url), (0, ""))
         self.assertEqual((server.connections, len(box.taken())), (0, 1))
-        self.assertEqual(box.sender_state()["last_error"], "the install id is missing or not 32 hex characters")
+        self.assertEqual(box.sender_state()["last_error"], "the install id is missing, not this user's own file, or not 32 hex characters")
+
+    def test_a_linked_or_shared_install_id_is_never_sent(self):
+        box = self.seeded()
+        server = Server(self)
+        host_id = box.root / "machine-id"
+        host_id.write_text("0123456789abcdef0123456789abcdef\n")  # shaped like a host's machine id
+        ident = box.folder / "id"
+        ident.unlink()
+        ident.symlink_to(host_id)
+        self.assertEqual(box.send(server.url), (0, ""))
+        self.assertEqual((server.connections, len(box.taken())), (0, 1))
+        self.assertEqual(box.sender_state()["last_error"], "the install id is missing, not this user's own file, or not 32 hex characters")
+        self.assertEqual(json.loads(box.cli("send", "--dry-run")[1])["install_id"], None)
+        self.assertIn("install id: none yet", box.cli("status")[1])
+        ident.unlink()
+        ident.write_text(host_id.read_text())
+        ident.chmod(0o666)  # a regular file others can write isn't this user's alone either
+        self.assertEqual(box.send(server.url), (0, ""))
+        self.assertEqual((server.connections, len(box.taken())), (0, 1))
+        self.assertEqual(host_id.read_text(), "0123456789abcdef0123456789abcdef\n")
+
+    def test_a_linked_send_lock_never_redirects_the_sender_or_off(self):
+        box = self.seeded()
+        server = Server(self)
+        outside = box.root / "outside.txt"
+        outside.write_text("not the lock\n")
+        lock = box.folder / "send.lock"
+        lock.unlink(missing_ok=True)
+        lock.symlink_to(outside)
+        self.assertEqual(box.send(server.url), (0, ""))
+        self.assertEqual(outside.read_text(), "not the lock\n")
+        self.assertTrue(lock.is_file() and not lock.is_symlink(), "no process can hold a linked lock: it is made again")
+        self.assertEqual(len(server.requests), 1)
+        lock.unlink()
+        lock.symlink_to(outside)
+        self.assertEqual(box.cli("off")[0], 0)
+        self.assertEqual((outside.read_text(), box.folder.exists()), ("not the lock\n", False))
+
+    def test_a_linked_state_temporary_file_never_redirects_the_sender(self):
+        box = self.seeded()
+        server = Server(self)
+        outside = box.root / "outside.txt"
+        outside.write_text("not the state\n")
+        (box.folder / f".state.{os.getpid()}.tmp").symlink_to(outside)  # the sender's own temporary name, planted
+        self.assertEqual(box.send(server.url), (0, ""))
+        self.assertEqual(outside.read_text(), "not the state\n")
+        self.assertFalse((box.folder / "state.json").is_symlink())
+        self.assertIn("last_sent", box.sender_state())
+        self.assertEqual([n for n in os.listdir(box.folder) if n.startswith(".state.")], [])
 
     def test_only_rule_ids_the_server_knows_can_be_sent(self):
         self.assertEqual(BUILTIN, SERVER_IDS, "a built-in rule was added or removed: the report server must learn it first")
@@ -876,10 +948,10 @@ class Sending(unittest.TestCase):
         server = Server(self)
         real_unlink = os.unlink
 
-        def crash_on_sent_days(path):  # the sender dies after the server's answer, before it deletes what it sent
+        def crash_on_sent_days(path, **kw):  # the sender dies after the server's answer, before it deletes what it sent
             if str(path).endswith(".taken"):
                 raise SystemExit("crash")
-            real_unlink(path)
+            real_unlink(path, **kw)
 
         with mock.patch.object(telemetry.os, "unlink", crash_on_sent_days), self.assertRaises(SystemExit):
             box.send(server.url)

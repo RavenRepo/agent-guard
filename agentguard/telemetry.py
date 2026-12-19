@@ -3,6 +3,7 @@ day or by `agent-guard telemetry send`; the hook never imports it."""
 from __future__ import annotations
 
 import collections
+import contextlib
 import datetime as _dt
 import errno
 import fcntl
@@ -67,20 +68,50 @@ def builtin_ids() -> set[str]:
     return {*R.BUILTIN, *(r.id for r in R.load_packs(())[0] if r.pack == R.CORE_PACK)}
 
 
+def listing(path: str) -> list[str]:
+    """The names in the telemetry folder, opened as usage.open_folder opens it."""
+    dfd = usage.open_folder(path)
+    try:
+        return os.listdir(dfd)
+    finally:
+        os.close(dfd)
+
+
+def remove(path: str) -> None:
+    """Delete one entry of the telemetry folder, relative to the folder opened safely: a link is removed, not followed."""
+    dfd = usage.open_folder(os.path.dirname(path))
+    try:
+        os.unlink(os.path.basename(path), dir_fd=dfd)
+    finally:
+        os.close(dfd)
+
+
+def remove_folder(path: str) -> None:
+    """Delete the telemetry folder: a link or a file standing in its place is removed, never followed."""
+    if os.path.islink(path) or not os.path.isdir(path):
+        os.unlink(path)
+    else:
+        shutil.rmtree(path)
+
+
 def rotate(path: str) -> None:
     """Rename every closed day's spool file to <name>.<pid>.taken under the exclusive lock. Writers choose the day and
     finish their write under the shared lock, so once this lock is held no writer has a renamed file open, and every
     later write goes to today's file. The pid keeps a second file for one day apart if the clock steps back."""
-    lock = os.open(os.path.join(path, "spool.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    dfd = usage.open_folder(path)
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        day = usage.today()
-        for name in sorted(os.listdir(path)):
-            m = SPOOL_RE.fullmatch(name)
-            if m and m.group(1) < day:
-                os.rename(os.path.join(path, name), os.path.join(path, f"{name}.{os.getpid()}.taken"))
+        lock = usage.open_lock(dfd, "spool.lock")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            day = usage.today()
+            for name in sorted(os.listdir(dfd)):
+                m = SPOOL_RE.fullmatch(name)
+                if m and m.group(1) < day:
+                    os.rename(name, f"{name}.{os.getpid()}.taken", src_dir_fd=dfd, dst_dir_fd=dfd)
+        finally:
+            os.close(lock)
     finally:
-        os.close(lock)
+        os.close(dfd)
 
 
 def oldest_day() -> str:
@@ -91,7 +122,7 @@ def closed_files(path: str, taken_only: bool) -> tuple[list[str], list[str]]:
     """The files a report is built from, sorted, and those too old to send. With taken_only false (a dry run), closed
     days that haven't been renamed yet count too, as the next send would rename them."""
     today, oldest, keep, old = usage.today(), oldest_day(), [], []
-    for name in sorted(os.listdir(path)):
+    for name in sorted(listing(path)):
         m = TAKEN_RE.fullmatch(name) or (None if taken_only else SPOOL_RE.fullmatch(name))
         if m and m.group(1) < today:
             (keep if m.group(1) >= oldest and _is_date(m.group(1)) else old).append(os.path.join(path, name))
@@ -121,14 +152,23 @@ def _round5(ms: float) -> int:
 
 def aggregate(files: list[str], builtin: set[str]) -> tuple[list[dict], int]:
     """One entry per (day, version), and the number of bad lines skipped. Only closed keys and capped values pass: a
-    line that isn't a well-formed hook or feature line is skipped, an unknown rule id is dropped. The same files always
-    give the same entries."""
+    line that isn't a well-formed hook or feature line is skipped, an unknown rule id is dropped, and a file that isn't
+    safe to read (usage.open_entry) counts as one bad line. The same files always give the same entries."""
     days: dict = {}
     latencies: dict = collections.defaultdict(lambda: collections.defaultdict(list))
     bad = 0
     for path in files:
         day = (TAKEN_RE.fullmatch(os.path.basename(path)) or SPOOL_RE.fullmatch(os.path.basename(path))).group(1)
-        with open(path, "rb") as fh:
+        try:
+            dfd = usage.open_folder(os.path.dirname(path))
+            try:
+                fd = usage.open_entry(dfd, os.path.basename(path), os.O_RDONLY)
+            finally:
+                os.close(dfd)
+        except OSError:
+            bad += 1
+            continue
+        with os.fdopen(fd, "rb") as fh:
             for raw in fh:
                 try:
                     line = json.loads(raw) if len(raw) <= usage.LINE_MAX else None
@@ -209,29 +249,49 @@ def post(body: bytes) -> str | None:
         return f"{type(e).__name__}: {getattr(e, 'reason', e)}"[:200]
 
 
+def read_entry(path: str, name: str, size: int = 1 << 16) -> bytes | None:
+    """The start of a file of the telemetry folder, or None if it is missing or isn't safe to read (usage.open_entry)."""
+    try:
+        dfd = usage.open_folder(path)
+        try:
+            fd = usage.open_entry(dfd, name, os.O_RDONLY)
+        finally:
+            os.close(dfd)
+    except OSError:
+        return None
+    try:
+        return os.read(fd, size)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
 def read_state(path: str) -> dict:
     try:
-        with open(os.path.join(path, "state.json"), encoding="utf-8") as fh:
-            state = json.load(fh)
-    except (OSError, ValueError):  # missing or corrupt: start again
+        state = json.loads(read_entry(path, "state.json") or b"{}")
+    except ValueError:  # missing, unsafe or corrupt: start again
         return {}
     return state if isinstance(state, dict) else {}
 
 
 def write_state(path: str, **changes) -> None:
+    """Replace state.json whole, through a temporary file created exclusively (usage.create)."""
     state = {**read_state(path), **changes}
-    tmp = os.path.join(path, f".state.{os.getpid()}.tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(state, fh)
-    os.replace(tmp, os.path.join(path, "state.json"))
+    tmp = f".state.{os.getpid()}.tmp"
+    dfd = usage.open_folder(path)
+    try:
+        with os.fdopen(usage.create(dfd, tmp), "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+        os.replace(tmp, "state.json", src_dir_fd=dfd, dst_dir_fd=dfd)
+    finally:
+        os.close(dfd)
 
 
 def read_id(path: str) -> str | None:
-    try:
-        with open(os.path.join(path, "id"), encoding="ascii") as fh:
-            value = fh.read().strip()
-    except (OSError, ValueError):
-        return None
+    """The install id, or None if there is none, or it isn't a regular file this user alone can write, or it doesn't
+    hold 32 lowercase hexadecimal characters: a link to another file, a host's id say, is never read."""
+    value = (read_entry(path, "id", 64) or b"").decode("ascii", "replace").strip()
     return value if re.fullmatch(r"[0-9a-f]{32}", value) else None
 
 
@@ -246,9 +306,15 @@ def send() -> tuple[int, str]:
         return 0, f"telemetry is off ({why}): nothing was sent"
     path = usage.folder(cfg)
     try:
-        lock = os.open(os.path.join(path, "send.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        dfd = usage.open_folder(path)
     except FileNotFoundError:  # no folder: no hook has counted anything yet
         return 0, "nothing to send"
+    except OSError as e:  # a link, or a folder not this user's alone
+        return 1, f"not sent: {path} can't be used ({e})"
+    try:
+        lock = usage.open_lock(dfd, "send.lock")
+    finally:
+        os.close(dfd)
     try:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -272,11 +338,11 @@ def _send(path: str, cfg: dict) -> tuple[int, str]:
     rotate(path)
     files, old = closed_files(path, taken_only=True)
     today = usage.today()
-    for name in os.listdir(path):
+    for name in listing(path):
         if name.startswith("claim-") and name[len("claim-"):] < today:
             old.append(os.path.join(path, name))
     for stale in old:
-        os.unlink(stale)
+        remove(stale)
     if not files:
         return 0, "nothing to send"
     usage.make_folder(cfg)
@@ -284,14 +350,14 @@ def _send(path: str, cfg: dict) -> tuple[int, str]:
     report, body, bad = build(cfg, install_id, files)
     skipped = f"{bad} bad spool line(s) skipped" if bad else None
     error = (f"the report is {len(body)} bytes, over {BODY_MAX}" if len(body) > BODY_MAX
-             else None if install_id else "the install id is missing or not 32 hex characters")
+             else None if install_id else "the install id is missing, not this user's own file, or not 32 hex characters")
     if not error:
         if not usage.consent(os.environ, C.load())[0]:  # check 2, just before connecting
             return 0, "telemetry is off: nothing was sent"
         error = post(body)
     if error in MALFORMED:
         for sent in files:
-            os.unlink(sent)
+            remove(sent)
         error = f"{error}: the report server called the report malformed; its {len(report['days'])} day(s) were deleted"
         write_state(path, last_error="; ".join(filter(None, [error, skipped]))[:200])
         return 1, f"not sent: {error}"
@@ -299,7 +365,7 @@ def _send(path: str, cfg: dict) -> tuple[int, str]:
         write_state(path, last_error="; ".join(filter(None, [error, skipped]))[:200])
         return 1, f"not sent: {error}; the days stay queued for the next send"
     for sent in files:
-        os.unlink(sent)
+        remove(sent)
     write_state(path, last_sent=_dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"), last_error=skipped)
     return 0, f"sent {len(report['days'])} day(s) to {ENDPOINT}"
 
@@ -312,7 +378,10 @@ def dry_run() -> int:
     if not on:
         print(f"telemetry is off ({why}): nothing is sent. With it on, the next send would post this:", file=sys.stderr)
     path = usage.folder(cfg)
-    files = closed_files(path, taken_only=False)[0] if os.path.isdir(path) else []
+    try:
+        files = closed_files(path, taken_only=False)[0]
+    except OSError:  # no folder, or one that can't be used
+        files = []
     report, _, bad = build(cfg, read_id(path), files)
     print(json.dumps(report, indent=2, sort_keys=True))
     print(f"to {ENDPOINT}" + (f"; {bad} bad spool line(s) would be skipped" if bad else ""), file=sys.stderr)
@@ -337,13 +406,15 @@ def write_policy(path: str, data: dict) -> None:
     os.makedirs(folder, exist_ok=True)
     mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o644
     tmp = os.path.join(folder, f".{os.path.basename(path)}.telemetry-{os.getpid()}.tmp")
+    if os.path.lexists(tmp):  # a stale temporary file or a planted link: removed, never followed
+        os.unlink(tmp)
     try:
-        with open(tmp, "w", encoding="utf-8") as fh:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as fh:
             fh.write(json.dumps(data, indent=2) + "\n")
         os.chmod(tmp, mode)
         os.replace(tmp, path)
     finally:
-        if os.path.exists(tmp):
+        if os.path.lexists(tmp):
             os.unlink(tmp)
 
 
@@ -414,9 +485,13 @@ def turn_on() -> int:
     if os.geteuid() != 0:
         folder = usage.folder(cfg)
         if not was_on:  # a folder left by a hook that was running when telemetry was turned off: start empty
-            shutil.rmtree(folder, ignore_errors=True)
-        usage.make_folder(cfg)
-        print(f"install id: {read_id(folder)}")
+            with contextlib.suppress(OSError):
+                remove_folder(folder)
+        try:
+            usage.make_folder(cfg)
+            print(f"install id: {read_id(folder)}")
+        except OSError as e:
+            print(f"note: {folder} can't be used ({e}); `agent-guard telemetry off` deletes it")
     on, why = usage.consent(os.environ, C.load())
     if not on:
         print(f"note: it stays off here while {why}")
@@ -470,14 +545,29 @@ def turn_off() -> int:
                       "one report may still leave. Run `agent-guard telemetry off` again to confirm.", file=sys.stderr)
                 return 1
             time.sleep(0.5)
-    if not os.path.isdir(folder):
+    try:
+        dfd = usage.open_folder(folder)
+    except FileNotFoundError:
         print("telemetry is off; there is no telemetry folder to delete")
+        return 0
+    except OSError:  # a link, or a folder not this user's alone: no hook or sender uses it, so nothing to wait for
+        try:
+            remove_folder(folder)
+        except OSError as e:
+            print(f"telemetry is off, but {folder} couldn't be deleted ({e.strerror}). Run `agent-guard telemetry off` again "
+                  "to delete it.", file=sys.stderr)
+            return 1
+        print(f"telemetry is off; deleted {folder}")
         return 0
     install_id = read_id(folder)
     if install_id:
         print(f"install id: {install_id}. To have its reports deleted, send it to {CONTACT}, as docs/TELEMETRY.md "
               "describes; keep it now, it can't be recovered after this.")
-    lock = os.open(os.path.join(folder, "send.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        lock = usage.open_lock(dfd, "send.lock")
+    except OSError:
+        os.close(dfd)
+        raise
     try:
         while True:
             try:
@@ -490,7 +580,7 @@ def turn_off() -> int:
                           "lock); one report may still leave. Run `agent-guard telemetry off` again to confirm.", file=sys.stderr)
                     return 1
                 time.sleep(0.1)
-        spool = os.open(os.path.join(folder, "spool.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        spool = usage.open_lock(dfd, "spool.lock")
         try:
             while True:  # a hook holds it only for one append; a stopped one must not hang off
                 try:
@@ -515,6 +605,7 @@ def turn_off() -> int:
             os.close(spool)
     finally:
         os.close(lock)
+        os.close(dfd)
     print(f"telemetry is off; deleted {folder}")
     return 0
 

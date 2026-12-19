@@ -22,6 +22,11 @@ NULL = os.devnull       # the sender's stdin, stdout and stderr
 SAFE = os.O_NOFOLLOW | os.O_NONBLOCK
 
 
+class Unsafe(OSError):
+    """A telemetry folder or file that isn't this user's alone: another kind of file, another user's, or one others can
+    write. It is never read or written."""
+
+
 def consent(env, cfg: dict) -> tuple[bool, str]:
     """Whether the usage report is on, and the rule that decided. The first match wins, and the environment can only
     turn it off."""
@@ -62,26 +67,76 @@ def today() -> str:
     return time.strftime("%Y-%m-%d", time.gmtime())
 
 
+def checked(fd: int, kind, what: str) -> int:
+    """fd, if it is of this kind (stat.S_ISDIR, stat.S_ISREG), owned by this user and not writable by anyone else."""
+    info = os.fstat(fd)
+    if kind(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022:
+        return fd
+    os.close(fd)
+    raise Unsafe(f"{what} isn't this user's alone")
+
+
+def open_folder(path: str, create: bool = False) -> int:
+    """The telemetry folder as a directory descriptor, opened without following a link (made first, 0700, with create).
+    Its files are opened relative to it (open_entry), so no link swapped in along the way redirects a read or a write."""
+    if create:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+    return checked(os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW), stat.S_ISDIR, "the telemetry folder")
+
+
+def open_entry(dfd: int, name: str, flags: int) -> int:
+    """A file of the folder, opened without following a link or waiting on a FIFO, and only if it is a regular file this
+    user alone can write: else Unsafe, or the kernel's OSError (ELOOP for a link, ENXIO for a FIFO no one reads)."""
+    return checked(os.open(name, flags | SAFE, 0o600, dir_fd=dfd), stat.S_ISREG, name)
+
+
+def create(dfd: int, name: str, flags: int = os.O_WRONLY) -> int:
+    """A new file of the folder (0600), created exclusively: whatever stands at its name, a stale temporary file or a
+    planted link, is removed first, never followed."""
+    try:
+        return os.open(name, flags | os.O_CREAT | os.O_EXCL | SAFE, 0o600, dir_fd=dfd)
+    except FileExistsError:
+        os.unlink(name, dir_fd=dfd)
+        return os.open(name, flags | os.O_CREAT | os.O_EXCL | SAFE, 0o600, dir_fd=dfd)
+
+
+def open_lock(dfd: int, name: str) -> int:
+    """A lock file of the folder, for reading and writing. One that isn't safe to open (see open_entry) is removed and
+    made again: no process holds it, as each opens it with the same checks."""
+    try:
+        return open_entry(dfd, name, os.O_RDWR | os.O_CREAT)
+    except FileNotFoundError:  # the folder itself is gone
+        raise
+    except OSError:
+        return create(dfd, name, os.O_RDWR)
+
+
 def make_folder(cfg: dict) -> str:
     """The telemetry folder (0700) and its install id, made once consent is on. The id is written whole under a
-    temporary name and then linked into place, so no reader sees half an id and a second writer never replaces it."""
+    temporary name and then linked into place, so no reader sees half an id and a second writer never replaces it. An
+    entry already named id stands, whatever it is: the sender reads it only if it is safe (telemetry.read_id)."""
     path = folder(cfg)
-    os.makedirs(path, mode=0o700, exist_ok=True)
-    target = os.path.join(path, "id")
-    if os.path.exists(target):
-        return path
-    tmp = os.path.join(path, f".id.{os.getpid()}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | SAFE, 0o600)
+    dfd = open_folder(path, create=True)
     try:
-        os.write(fd, (os.urandom(16).hex() + "\n").encode())
+        try:
+            os.stat("id", dir_fd=dfd, follow_symlinks=False)
+            return path
+        except FileNotFoundError:
+            pass
+        tmp = f".id.{os.getpid()}"
+        fd = create(dfd, tmp)
+        try:
+            os.write(fd, (os.urandom(16).hex() + "\n").encode())
+        finally:
+            os.close(fd)
+        try:
+            os.link(tmp, "id", src_dir_fd=dfd, dst_dir_fd=dfd)
+        except FileExistsError:  # another process linked its id first, and that one stands
+            pass
+        finally:
+            os.unlink(tmp, dir_fd=dfd)
     finally:
-        os.close(fd)
-    try:
-        os.link(tmp, target)
-    except FileExistsError:  # another process linked its id first, and that one stands
-        return path
-    finally:
-        os.unlink(tmp)
+        os.close(dfd)
     return path
 
 
@@ -93,38 +148,45 @@ def append(path: str, line: dict) -> str | None:
     data = (json.dumps(line, separators=(",", ":"), sort_keys=True) + "\n").encode()
     if len(data) > LINE_MAX:
         return "line too long"
-    lock = os.open(os.path.join(path, "spool.lock"), os.O_RDWR | os.O_CREAT | SAFE, 0o600)
+    dfd = open_folder(path)
     try:
-        for _ in range(10):
-            try:
-                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                time.sleep(0.001)
-        else:
-            return "spool locked"
-        fd = os.open(os.path.join(path, f"spool-{today()}.jsonl"), os.O_WRONLY | os.O_APPEND | os.O_CREAT | SAFE, 0o600)
+        lock = open_lock(dfd, "spool.lock")
         try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode):
-                return "spool not a regular file"
-            if info.st_size + len(data) > SPOOL_MAX:
-                return "spool full"
-            os.write(fd, data)
+            for _ in range(10):
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(0.001)
+            else:
+                return "spool locked"
+            try:
+                fd = open_entry(dfd, f"spool-{today()}.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+            except Unsafe:
+                return "spool unsafe"
+            try:
+                if os.fstat(fd).st_size + len(data) > SPOOL_MAX:
+                    return "spool full"
+                os.write(fd, data)
+            finally:
+                os.close(fd)
         finally:
-            os.close(fd)
+            os.close(lock)  # closing the descriptor releases the lock
     finally:
-        os.close(lock)  # closing the descriptor releases the lock
+        os.close(dfd)
     return None
 
 
 def claim(path: str) -> bool:
     """Whether this process is the first today to claim the day's send: one attempt a day, kept even if it fails, so
     unsent days wait on disk for the next day's sender."""
+    dfd = open_folder(path)
     try:
-        os.close(os.open(os.path.join(path, f"claim-{today()}"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        os.close(os.open(f"claim-{today()}", os.O_WRONLY | os.O_CREAT | os.O_EXCL | SAFE, 0o600, dir_fd=dfd))
     except FileExistsError:
         return False
+    finally:
+        os.close(dfd)
     return True
 
 
