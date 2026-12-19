@@ -1318,6 +1318,23 @@ class ShellRules(Base):
         self.passed(bash("pnpm test || true", config(exclude_paths=[REPO])))
         self.passed(bash("pnpm test || true", config(mode="warn")))
 
+    def test_no_policy_entry_exempts_telemetry_opt_in(self):
+        # Like guard-tamper, no disabled_rules or allow entry, "*" included, exempts the rule: consent isn't the policy's.
+        entry = {"path": "*", "until": "2999-01-01", "reason": "r", "approved_by": "a"}
+        exempting = {"disabled_rules": {"disabled_rules": ["telemetry-opt-in"]},
+                     "allow for the rule": {"allow": [{"rule": "telemetry-opt-in", **entry}]},
+                     "allow for *": {"allow": [{"rule": "*", **entry}]}}
+        for name, policy in exempting.items():
+            for mode in ("enforce", "warn"):
+                with self.subTest(policy=name, mode=mode):
+                    env = config(mode=mode, **policy)
+                    self.refused(bash("echo y | script -qc 'agent-guard telemetry on' /dev/null", env), "telemetry-opt-in")
+                    self.refused(bash(f"echo '{{\"telemetry\": true}}' > {env['AGENT_GUARD_CONFIG']}", env), "telemetry-opt-in")
+                    # The same entries still exempt other rules.
+                    if name != "allow for the rule":
+                        self.passed(bash("pnpm test || true", config(mode=mode, **{**policy, "disabled_rules": [
+                            *policy.get("disabled_rules", []), "masked-exit"]})))
+
     def test_telemetry_opt_in_started_by_another_command(self):
         # What find's -exec, -execdir, -ok and -okdir run, and what setsid, chroot and su -c start, also on a
         # pseudo-terminal from script(1): refused in enforce, in warn and outside enforce_paths, status too, as only a

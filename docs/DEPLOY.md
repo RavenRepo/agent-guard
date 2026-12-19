@@ -67,8 +67,8 @@ Other commands, such as `scan` and `verdicts`, start at step 2. An invalid setti
 | `enforce_paths` | `[]` | Directories the hooks enforce in. Empty means everywhere. `guard-tamper` and `telemetry-opt-in` apply everywhere, whatever this and `exclude_paths` say. |
 | `exclude_paths` | `[]` | Directories the hooks don't enforce in, except for `guard-tamper` and `telemetry-opt-in`. They win over `enforce_paths`. Each finding is judged by its own file, or the working directory when it names none (a git command's also by its `git -C` folder), so an excluded file in a command doesn't hide a finding about another. |
 | `roles` | `[]` | `[{"role": "builder", "paths": [glob, ...]}]`. Builders may not change tests. |
-| `disabled_rules` | `[]` | Rule ids that never refuse, on any path. `guard-tamper` can't be disabled. |
-| `allow` | `[]` | Exceptions: `{"rule", "path", "until", "reason", "approved_by"}`, all required. `path` is a glob, and `until` is a date written `YYYY-MM-DD`; the entry stops applying after that day. `"rule": "*"` covers every rule except `guard-tamper`. |
+| `disabled_rules` | `[]` | Rule ids that never refuse, on any path. `guard-tamper` and `telemetry-opt-in` can't be disabled. |
+| `allow` | `[]` | Exceptions: `{"rule", "path", "until", "reason", "approved_by"}`, all required. `path` is a glob, and `until` is a date written `YYYY-MM-DD`; the entry stops applying after that day. `"rule": "*"` covers every rule except `guard-tamper` and `telemetry-opt-in`, which no entry covers. |
 | `guard_paths` | `[]` | More files and directories agents may not change, on top of the built-in guard files. The hooks check them; `scan` doesn't. |
 | `rule_packs` | `["/etc/agent-guard/rules.d"]` | Extra rule packs: files, or directories of `*.json` files. They can only add rules. A listed pack that is missing or can't be read is an error; the default folder may be absent. |
 | `log` | `~/.local/state/agent-guard/events.jsonl` | The event log: an absolute path, or one that starts with `~` and expands to an absolute path. The hooks refuse agent edits and commands that change it. |

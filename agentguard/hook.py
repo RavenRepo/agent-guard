@@ -43,6 +43,9 @@ EVERYWHERE = ("guard-tamper", "telemetry-opt-in")
 # The rule a warn policy still enforces: an agent opting the user in, by a command or by writing the policy, can't be
 # logged and let through.
 UNDER_WARN = "telemetry-opt-in"
+# Rules no policy entry exempts: neither disabled_rules nor an allow entry, "*" included. The guards' own files and the
+# user's consent aren't the policy's to give away.
+LOCKED = ("guard-tamper", "telemetry-opt-in")
 
 
 def collect_strings(obj, key=None, out=None):
@@ -167,7 +170,7 @@ def in_scope(paths: list[str], cfg: dict) -> bool:
 
 
 def allowed(f: R.Finding, cfg: dict) -> bool:
-    if f.rule == "guard-tamper":
+    if f.rule in LOCKED:
         return False
     if f.rule in (cfg.get("disabled_rules") or []):
         return True
