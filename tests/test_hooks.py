@@ -1780,8 +1780,9 @@ class ShellRules(Base):
 
     def test_an_install_through_any_import_of_the_installer_is_refused(self):
         # Python reaches the installer's module by import_module, __import__, runpy, or as install.installer, the
-        # folder being a namespace package: each, with the install action, is refused in enforce and in warn. Code that
-        # imports another module, and a sentence that ends on the word installer, pass.
+        # folder being a namespace package: each, with the install action, is refused in enforce and in warn, as are the
+        # installer's paths. Code that imports another module, a sentence that ends on the word installer, and the many
+        # other things named installer (a package, a script, an image, a log) pass. Through the Bash tool and a Codex list.
         pre = 'import importlib, runpy, sys; sys.path.insert(0, "install"); sys.argv = ["x", "install"]; '
         refuse = (f"python3 -c '{pre}importlib.import_module(\"installer\").main()'",
                   f"python3 -c '{pre}__import__(\"installer\").main()'",
@@ -1790,18 +1791,25 @@ class ShellRules(Base):
                   f"sudo python3 -c '{pre}__import__(\"installer\").main()'",
                   f"python3 -c '{pre}from install import (installer as m); m.main()'",
                   f"python3 -c '{pre}import os, installer as m; m.main()'",
-                  f"python3 -c '{pre}runpy.run_module(\"installer\", run_name=\"__main__\")'")
+                  f"python3 -c '{pre}runpy.run_module(\"installer\", run_name=\"__main__\")'",
+                  'bash install/install.sh "$1"', "python3 install/installer.py install")
         passes = (f"python3 -c '{pre}importlib.import_module(\"json\")'", f"python3 -c '{pre}import installer_test'",
-                  "git commit -m 'Keep the answer in the installer. Run install once'")
+                  "git commit -m 'Keep the answer in the installer. Run install once'", "pip install installer==0.7.0",
+                  "pip install 'installer>=0.7'", "uv pip install installer==0.7.0", "node installer.js install",
+                  "make -f installer.mk install", "docker run installer:latest install", "ansible-playbook installer.yml --tags install",
+                  "npm run installer:build && npm install", "cat installer.log | grep install",
+                  "echo 'installer: done' && make install", "ruby installer.rb install")
         argv = lambda env, *words: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": list(words)}}, env)
         for mode in ("enforce", "warn"):
             env = config(mode=mode)
             for cmd in refuse:
                 with self.subTest(cmd=cmd, mode=mode):
                     self.refused(bash(cmd, env), "telemetry-opt-in")
+                    self.refused(argv(env, "bash", "-c", cmd), "telemetry-opt-in")
             for cmd in passes:
                 with self.subTest(cmd=cmd, mode=mode):
                     self.passed(bash(cmd, env))
+                    self.passed(argv(env, "bash", "-c", cmd))
             self.refused(argv(env, "python3", "-c", f"{pre}__import__('installer').main()"), "telemetry-opt-in")
             self.refused(argv(env, "sudo", "bash", "-c", f"python3 -c '{pre}import install.installer'"), "telemetry-opt-in")
 
