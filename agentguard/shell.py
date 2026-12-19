@@ -14,7 +14,7 @@ import re
 import shlex
 
 from . import files as F
-from .rules import BUILTIN, Finding, Rule, file_change_findings, policy_findings
+from .rules import BUILTIN, POLICY_WRITE, Finding, Rule, file_change_findings, policy_findings
 
 CHECK_WORD_RE = re.compile(r"^(?:test|check|lint|typecheck|type-check|build|vitest|tsc|e2e|verify|(?:test|check|lint|e2e|typecheck|build):[\w:-]+)$")
 CHECK_PROGS = {"vitest", "jest", "tsc", "pytest", "eslint", "playwright", "mocha", "ruff", "mypy", "knip", "depcruise"}
@@ -835,6 +835,51 @@ def path_findings(targets: list[str], seg: str, cwd: str, cfg: dict, trees=(), t
     return out
 
 
+def hard_link(prog: str, flags: list[str]) -> bool:
+    """ln without -s, link, and cp -l or --link: commands that give a file another name."""
+    if prog == "ln":
+        return not any(f == "--symbolic" or re.match(r"^-[a-zA-Z]*s", f) for f in flags)
+    return prog == "link" or (prog == "cp" and any(f == "--link" or re.match(r"^-[a-zA-Z]*l", f) for f in flags))
+
+
+def tree_destinations(prog: str, toks: list[str], args: list[str], flags: list[str], here: str, stays) -> list[str]:
+    """The folders a command writes a tree into, from here: tar's or unzip's extraction folder (-C, --directory, -d, or
+    here), the folder git clone or git worktree add makes (any of its words, or here and a word's last part), and the last
+    word of rsync, mv and cp -r, or the -t folder of the last two: when it merges what it copies into the folder (-T, a
+    source ending in /., or for rsync in /), or the folder isn't one that stays (stays: it exists and no earlier part
+    of the command may move it), as else each source lands in it by its own name (see the into check in shell_findings).
+    A source isn't one: copying from there writes nothing there."""
+    def value_of(names: tuple[str, ...]) -> list[str]:  # an option's values: -C D, -xC D, -CD, --directory D or =D
+        out = []
+        for k, t in enumerate(toks[1:], 1):
+            nxt = toks[k + 1:k + 2]
+            for n in names:
+                if n.startswith("--"):
+                    out += nxt if t == n else [t[len(n) + 1:]] if t.startswith(n + "=") else []
+                else:
+                    out += nxt if re.fullmatch(f"-[A-Za-z]*{n[1]}", t) else [t[2:]] if t.startswith(n) and len(t) > 2 else []
+        return out
+    if prog == "tar" and (re.match(r"^-?[A-Za-z]*x", toks[1] if len(toks) > 1 else "") or any(
+            t in ("--extract", "--get") or re.match(r"^-[A-Za-z]*x", t) for t in toks[1:])):
+        return [F.resolve(d, here) for d in value_of(("-C", "--directory"))[-1:]] or [here]
+    if prog == "unzip":
+        return [F.resolve(d, here) for d in value_of(("-d",))[-1:]] or [here]
+    if prog == "git":
+        sub, where = git_args(toks, here)
+        if sub[:1] == ["clone"] or sub[:2] == ["worktree", "add"]:
+            words = [w for w in sub[1:] if not w.startswith("-") and w != "add"]
+            return [F.resolve(p, where) for w in words for p in (w, re.sub(r"(?:\.git)?/*$", "", w).rsplit("/", 1)[-1] or w)]
+        return []
+    if prog in ("rsync", "mv") or (prog == "cp" and any(f in ("--recursive", "--archive") or re.match(r"^-[a-zA-Z]*[rRa]", f)
+                                                        for f in flags)):
+        named = value_of(("-t", "--target-directory")) if prog != "rsync" else []
+        dests, sources = (named, [a for a in args if a not in named]) if named else (args[-1:], args[:-1])
+        merges = any(f == "--no-target-directory" or re.match(r"^-[a-zA-Z]*T", f) for f in flags) or any(
+            re.search(r"(?:^|/)\.$", s.rstrip("/")) or (prog == "rsync" and s.endswith("/")) for s in sources)
+        return [F.resolve(d, here) for d in dests if merges or not stays(d)]
+    return []
+
+
 def inline_paths(code: str) -> list[str]:
     """What inline code may name as a file: path-like words, dot-files among them, and every string literal. The words are
     what ~?[\\w./@-]*/[\\w./@-]+|\\.?[\\w@-][\\w.@-]*\\.[A-Za-z]{2,5}\\b finds, read per run of their characters, as that
@@ -1529,6 +1574,17 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
             into = [os.path.join(args[-1], os.path.basename(s)) for s in args[:-1] if not s.endswith("/") and
                     os.path.isdir(d := F.resolve(args[-1], where)) and not os.path.islink(d)]
             found += path_findings(into, seg, where, cfg, (), into)
+        if hard_link(prog, flags) and len(args) >= 2:
+            # A hard link is another name for the same file: a later write through it reaches a guard file, whatever the
+            # name it is written by. Its source counts as a write, and one that holds a policy may turn the report on.
+            for p in (p for a in args for p in F.resolve_all(a, here)):
+                if F.is_guard_path(p, cfg) or F.is_policy_path(p, cfg, True):
+                    found.append(Finding("guard-tamper", p, None, seg.strip()[:200], BUILTIN["guard-tamper"]))
+                    found += policy_findings(p, None, cfg, True)
+        stays = lambda a: os.path.isdir(p := F.resolve(a, here)) and not os.path.islink(p) and not unsure(a)
+        for d in tree_destinations(prog, toks, args, flags, here, stays):
+            if F.near_policy(d, cfg):  # a tree written into a policy's folder, or the one above it, may put a policy there
+                found.append(Finding("telemetry-opt-in", d, None, seg.strip()[:200], POLICY_WRITE))
         found += path_findings(heredoc_targets, seg, here, cfg, (), heredoc_targets)
         if INTERPRETER_RE.match(prog):
             for text in (seg + "\n" + " ".join(raw), *heredocs):  # its code: in its words, or a heredoc it reads

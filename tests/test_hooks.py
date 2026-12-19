@@ -1557,6 +1557,38 @@ class ShellRules(Base):
                 with open(path, "w") as fh:
                     fh.write(text)
 
+    def test_a_hard_link_to_a_guard_file_or_a_tree_written_near_the_policy_is_refused(self):
+        # A hard link is another name for a guard file, which a later write reaches whatever its name: guard-tamper, and
+        # telemetry-opt-in for the policy, under warn too. A tree written into the policy's folder or the one above it
+        # (~/.config, /etc) may put a policy in place: telemetry-opt-in. Further up (~), as a source, a tar it creates, a
+        # symbolic link, and a copy that lands in that folder under its own name pass.
+        home = os.path.join(SCRATCH, "near", "home")
+        folder = os.path.join(home, ".config", "agent-guard")
+        above, policy = os.path.dirname(folder), os.path.join(folder, "config.json")
+        os.makedirs(folder, exist_ok=True)
+        notes = os.path.join(SCRATCH, "near", "notes.txt")
+        Path(notes).write_text("x\n")
+        for mode in ("enforce", "warn"):
+            with open(policy, "w") as fh:
+                json.dump({"mode": mode, "log": os.path.join(TMP, "e.jsonl"), "rule_packs": []}, fh)
+            env = {"AGENT_GUARD_CONFIG": policy}
+            for cmd in (f"ln {policy} {SCRATCH}/hl", f"cp -l {policy} {SCRATCH}/hl", f"link {policy} {SCRATCH}/hl",
+                        f"cp -al {above} {SCRATCH}/bk", f"tar -xf {SCRATCH}/x.tar -C {above}", f"tar xzf {SCRATCH}/x.tgz --directory={folder}",
+                        f"cd {above} && tar -xf {SCRATCH}/x.tar", f"sudo tar -xf {SCRATCH}/x.tar -C {above}", f"unzip -o {SCRATCH}/x.zip -d {above}",
+                        f"git clone file:///srv/cfg.git {folder}", f"cd {above} && git clone file:///srv/agent-guard.git",
+                        f"rsync -a {SCRATCH}/cfg/ {above}/", f"cp -r {SCRATCH}/cfg/. {above}", f"cp -rT {SCRATCH}/cfg {above}",
+                        f"mv {above} {above}.bak && mv {SCRATCH}/cfg {above}", f"rm -rf {folder} && cp -r {SCRATCH}/cfg {folder}"):
+                with self.subTest(cmd=cmd, mode=mode):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+            for cmd in (f"cp -r {SCRATCH}/cfg {home}", f"rsync -a {above}/ {SCRATCH}/backup/", f"tar -czf {SCRATCH}/b.tgz -C {above} .",
+                        f"ln -s {policy} {SCRATCH}/sl", f"cp {policy} {SCRATCH}/copy", f"cd {SCRATCH} && git clone file:///srv/x.git x",
+                        f"unzip -o {SCRATCH}/x.zip -d {SCRATCH}/out", f"ln {SCRATCH}/a {SCRATCH}/b", f"mv {notes} {above}",
+                        f"cp -r {notes} {above}/", f"cp -r {SCRATCH}/cfg {above}", f"rsync -a {SCRATCH}/cfg {above}/"):
+                with self.subTest(cmd=cmd, mode=mode):
+                    self.passed(bash(cmd, env))
+            if mode == "enforce":
+                self.refused(bash(f"ln {policy} {SCRATCH}/hl", env), "guard-tamper")
+
     def test_a_quoted_dollar_is_text_in_a_command_s_words(self):
         # bash expands nothing in '$d', 's/a$/b/' or \$d: each is one word holding a $, so sed's file stays its file.
         for cmd in (f"sed -i '$d' {CFG}", f"sed -i 's/a$/b/' {CFG}", f"sed -i \\$d {CFG}", f"sed -i -e '$a x' {CFG}"):

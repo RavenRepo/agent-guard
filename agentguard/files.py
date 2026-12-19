@@ -135,12 +135,23 @@ def guard_paths(cfg: dict) -> list[str]:
     return GUARD_MEMO[tuple(paths)]
 
 
+def policy_files(cfg: dict) -> set[str]:
+    """The policy files the hooks may load, where they lead."""
+    return {os.path.realpath(os.path.expanduser(p)) for p in (SYSTEM_CONFIG, USER_CONFIG, config_path(), cfg.get("_path")) if p}
+
+
 def is_policy_path(path: str, cfg: dict, whole: bool = False) -> bool:
     """path is a policy file the hooks may load, where it leads (whole: or a folder above one): what is written there
     decides whether the usage report is on."""
-    real = os.path.realpath(os.path.expanduser(path))
-    policies = {os.path.realpath(os.path.expanduser(p)) for p in (SYSTEM_CONFIG, USER_CONFIG, config_path(), cfg.get("_path")) if p}
+    real, policies = os.path.realpath(os.path.expanduser(path)), policy_files(cfg)
     return real in policies or (whole and any(p.startswith(real.rstrip(os.sep) + os.sep) for p in policies))
+
+
+def near_policy(path: str, cfg: dict) -> bool:
+    """path is a policy's folder or the folder above that (~/.config, /etc), where it leads: a tree written there may put
+    a policy in place. A folder further up, ~ or /, holds too much else to count."""
+    real = os.path.realpath(os.path.expanduser(path))
+    return any(real in (os.path.dirname(p), os.path.dirname(os.path.dirname(p))) for p in policy_files(cfg))
 
 
 def is_guard_path(path: str, cfg: dict, follow: bool = True) -> bool:
