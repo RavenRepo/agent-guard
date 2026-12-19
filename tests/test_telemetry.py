@@ -653,7 +653,7 @@ class Report(unittest.TestCase):
         self.assertEqual(len(BUILTIN), 34)
         self.assertLess(len(json.dumps(call, separators=(",", ":"))), usage.LINE_MAX)
         with mock.patch.object(telemetry, "COUNT_MAX", 1500), mock.patch.object(telemetry, "FEATURE_MAX", 3):
-            for n in range(1, 9):  # eight closed days, two versions each: only the newest seven (day, version) entries go
+            for n in range(1, 9):  # eight closed days, two versions each: the oldest seven (day, version) entries go first
                 day = days_ago(n)
                 for version in ("0.4.0", "0.4.1"):
                     with mock.patch.object(usage, "today", return_value=day):
@@ -666,7 +666,7 @@ class Report(unittest.TestCase):
         self.assertEqual(bad, 0)
         self.assertEqual(len(report["days"]), 7)
         self.assertEqual([(d["day"], d["version"]) for d in report["days"]],
-                         sorted((days_ago(n), v) for n in range(1, 8) for v in ("0.4.0", "0.4.1"))[-7:])
+                         sorted((days_ago(n), v) for n in range(1, 8) for v in ("0.4.0", "0.4.1"))[:7])
         day = report["days"][-1]
         self.assertEqual(list(day["rules"]), BUILTIN)
         self.assertEqual(set(map(tuple, day["rules"].values())), {(1500,) * 5})
@@ -861,6 +861,41 @@ class Sending(unittest.TestCase):
         self.assertFalse((box.folder / "state.json").is_symlink())
         self.assertIn("last_sent", box.sender_state())
         self.assertEqual([n for n in os.listdir(box.folder) if n.startswith(".state.")], [])
+
+    def backlog(self, box):
+        """Seven closed days, with an upgrade on two of them: nine (day, version) entries, more than one report holds.
+        Each entry's count of calls tells it apart. Returns those counts."""
+        path = usage.make_folder(box.cfg())
+        call = {"c": "claude", "e": "pre", "ms": 10, "r": {}, "f": None, "x": False}
+        written = {}
+        for n in range(1, 8):
+            with mock.patch.object(usage, "today", return_value=days_ago(n)):
+                for k, version in enumerate(("0.4.0", "0.4.1") if n in (6, 2) else ("0.4.0",)):
+                    for _ in range(10 * n + k):
+                        usage.append(path, {**call, "v": version})
+                    written[(days_ago(n), version)] = 10 * n + k
+        return written
+
+    def test_entries_a_report_has_no_room_for_wait_for_the_next(self):
+        box = Sandbox(self)
+        written = self.backlog(box)
+        server = Server(self)
+        self.assertEqual(box.send(server.url), (0, ""))
+        self.assertEqual(box.send(server.url), (0, ""))
+        reports = [json.loads(r["body"])["days"] for r in server.requests]
+        self.assertEqual([len(days) for days in reports], [7, 2], "the oldest seven first, then the rest")
+        self.assertEqual({(d["day"], d["version"]): d["calls"]["claude"]["pre"] for days in reports for d in days}, written)
+        self.assertEqual(box.taken(), [])
+
+    def test_a_report_refused_as_malformed_deletes_only_what_it_carried(self):
+        box = Sandbox(self)
+        written = self.backlog(box)
+        self.assertEqual(box.send(Server(self, status=400).url), (0, ""))
+        server = Server(self)
+        self.assertEqual(box.send(server.url), (0, ""))
+        (days,) = [json.loads(r["body"])["days"] for r in server.requests]
+        self.assertEqual({(d["day"], d["version"]): d["calls"]["claude"]["pre"] for d in days},
+                         {k: written[k] for k in [(days_ago(2), "0.4.1"), (days_ago(1), "0.4.0")]})
 
     def test_only_rule_ids_the_server_knows_can_be_sent(self):
         self.assertEqual(BUILTIN, SERVER_IDS, "a built-in rule was added or removed: the report server must learn it first")

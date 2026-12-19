@@ -150,39 +150,59 @@ def _round5(ms: float) -> int:
     return min(5 * round(ms / 5), LATENCY_MAX)
 
 
+def day_of(path: str) -> str:
+    return (TAKEN_RE.fullmatch(os.path.basename(path)) or SPOOL_RE.fullmatch(os.path.basename(path))).group(1)
+
+
+def open_read(path: str) -> int:
+    """A file of the telemetry folder, opened for reading as usage.open_entry opens it."""
+    dfd = usage.open_folder(os.path.dirname(path))
+    try:
+        return usage.open_entry(dfd, os.path.basename(path), os.O_RDONLY)
+    finally:
+        os.close(dfd)
+
+
+def parse(raw: bytes) -> dict | None:
+    """A spool line, if it is a well-formed hook or feature line; else None, and it is skipped."""
+    try:
+        line = json.loads(raw) if len(raw) <= usage.LINE_MAX else None
+    except (ValueError, RecursionError):  # not JSON, or nested past the parser's limit
+        return None
+    feature = isinstance(line, dict) and line.get("feat") in FEATURES and len(line) == 2
+    rules = line.get("r") if isinstance(line, dict) else None
+    call = (isinstance(rules, dict) and line.get("c") in CLIENTS and line.get("e") in EVENTS
+            and type(line.get("ms")) is int and line["ms"] >= 0 and all(_counts(v, 5) for v in rules.values())
+            and "f" in line and (line["f"] is None or line["f"] in FAIL_OPEN) and type(line.get("x")) is bool)
+    return line if (feature or call) and isinstance(line.get("v"), str) else None
+
+
+def version_of(line: dict) -> str:
+    return line["v"] if VERSION_RE.fullmatch(line["v"]) else "other"
+
+
 def aggregate(files: list[str], builtin: set[str]) -> tuple[list[dict], int]:
-    """One entry per (day, version), and the number of bad lines skipped. Only closed keys and capped values pass: a
-    line that isn't a well-formed hook or feature line is skipped, an unknown rule id is dropped, and a file that isn't
-    safe to read (usage.open_entry) counts as one bad line. The same files always give the same entries."""
+    """The oldest DAYS_MAX entries of one per (day, version), and the number of bad lines skipped. Only closed keys and
+    capped values pass: a line that isn't a well-formed hook or feature line is skipped, an unknown rule id is dropped,
+    and a file that isn't safe to read (usage.open_entry) counts as one bad line. The same files always give the same
+    entries. The lines of the entries past DAYS_MAX stay for the next report (see settle)."""
     days: dict = {}
     latencies: dict = collections.defaultdict(lambda: collections.defaultdict(list))
     bad = 0
     for path in files:
-        day = (TAKEN_RE.fullmatch(os.path.basename(path)) or SPOOL_RE.fullmatch(os.path.basename(path))).group(1)
+        day = day_of(path)
         try:
-            dfd = usage.open_folder(os.path.dirname(path))
-            try:
-                fd = usage.open_entry(dfd, os.path.basename(path), os.O_RDONLY)
-            finally:
-                os.close(dfd)
+            fd = open_read(path)
         except OSError:
             bad += 1
             continue
         with os.fdopen(fd, "rb") as fh:
             for raw in fh:
-                try:
-                    line = json.loads(raw) if len(raw) <= usage.LINE_MAX else None
-                except (ValueError, RecursionError):  # not JSON, or nested past the parser's limit
-                    line = None
-                feature = isinstance(line, dict) and line.get("feat") in FEATURES and len(line) == 2
-                rules = line.get("r") if isinstance(line, dict) else None
-                call = (isinstance(rules, dict) and line.get("c") in CLIENTS and line.get("e") in EVENTS
-                        and type(line.get("ms")) is int and line["ms"] >= 0 and all(_counts(v, 5) for v in rules.values())
-                        and "f" in line and (line["f"] is None or line["f"] in FAIL_OPEN) and type(line.get("x")) is bool)
-                if not (feature or call) or not isinstance(line.get("v"), str):
+                line = parse(raw)
+                if line is None:
                     bad += 1
                     continue
-                version = line["v"] if VERSION_RE.fullmatch(line["v"]) else "other"
+                feature, version = line.get("feat") in FEATURES and len(line) == 2, version_of(line)  # as parse decides
                 entry = days.setdefault((day, version), {"day": day, "version": version, "calls": {}, "latency_ms": {},
                                                          "rules": {}, "fail_open": {}, "config_errors": 0, "features": {}})
                 if feature:
@@ -190,7 +210,7 @@ def aggregate(files: list[str], builtin: set[str]) -> tuple[list[dict], int]:
                     continue
                 _add(entry["calls"].setdefault(line["c"], {}), line["e"], 1, COUNT_MAX)
                 latencies[(day, version)][line["e"]].append(min(line["ms"], LATENCY_MAX))
-                for rule, counts in rules.items():
+                for rule, counts in line["r"].items():
                     if rule in builtin:
                         total = entry["rules"].setdefault(rule, [0, 0, 0, 0, 0])
                         entry["rules"][rule] = [min(a + b, COUNT_MAX) for a, b in zip(total, counts, strict=True)]
@@ -201,7 +221,36 @@ def aggregate(files: list[str], builtin: set[str]) -> tuple[list[dict], int]:
         for event, values in by_event.items():
             values.sort()
             days[key]["latency_ms"][event] = [_round5(values[math.ceil(q * len(values)) - 1]) for q in (0.5, 0.95)]
-    return [days[k] for k in sorted(days)][-DAYS_MAX:], bad
+    return [days[k] for k in sorted(days)][:DAYS_MAX], bad
+
+
+def settle(files: list[str], sent: list[dict]) -> None:
+    """Delete what a report carried: from each file the lines of the (day, version) entries it held, and the bad lines,
+    which were counted as skipped. A file left empty is deleted, and one that isn't safe to read too (aggregate skipped
+    it). The lines of an entry the report had no room for stay for the next send."""
+    carried = {(d["day"], d["version"]) for d in sent}
+    for path in files:
+        day, total, keep = day_of(path), 0, []
+        try:
+            with os.fdopen(open_read(path), "rb") as fh:
+                for raw in fh:
+                    total += 1
+                    line = parse(raw)
+                    if line is not None and (day, version_of(line)) not in carried:
+                        keep.append(raw)
+        except OSError:
+            keep = []
+        if not keep:
+            remove(path)
+        elif len(keep) < total:
+            dfd = usage.open_folder(os.path.dirname(path))
+            try:
+                tmp = f".settle.{os.getpid()}.tmp"
+                with os.fdopen(usage.create(dfd, tmp), "wb") as fh:
+                    fh.writelines(keep)
+                os.replace(tmp, os.path.basename(path), src_dir_fd=dfd, dst_dir_fd=dfd)
+            finally:
+                os.close(dfd)
 
 
 def policy_fields(cfg: dict, builtin: set[str]) -> dict:
@@ -298,8 +347,8 @@ def read_id(path: str) -> str | None:
 def send() -> tuple[int, str]:
     """Send the closed days now: the exit code and a line for the user. Consent is checked from a fresh policy load
     after taking send.lock and again just before connecting, so a `telemetry off` that ran meanwhile wins. On a 2xx
-    the files sent are deleted, and on one of the MALFORMED answers too; on anything else they stay, and the next day's
-    send carries them again (up to seven days), which the endpoint treats as the same report."""
+    what the report held is deleted (settle), and on one of the MALFORMED answers too; on anything else it stays, and the
+    next day's send carries it again (up to seven days), which the endpoint treats as the same report."""
     cfg = C.load()
     on, why = usage.consent(os.environ, cfg)
     if not on:
@@ -356,16 +405,14 @@ def _send(path: str, cfg: dict) -> tuple[int, str]:
             return 0, "telemetry is off: nothing was sent"
         error = post(body)
     if error in MALFORMED:
-        for sent in files:
-            remove(sent)
+        settle(files, report["days"])
         error = f"{error}: the report server called the report malformed; its {len(report['days'])} day(s) were deleted"
         write_state(path, last_error="; ".join(filter(None, [error, skipped]))[:200])
         return 1, f"not sent: {error}"
     if error:
         write_state(path, last_error="; ".join(filter(None, [error, skipped]))[:200])
         return 1, f"not sent: {error}; the days stay queued for the next send"
-    for sent in files:
-        remove(sent)
+    settle(files, report["days"])
     write_state(path, last_sent=_dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"), last_error=skipped)
     return 0, f"sent {len(report['days'])} day(s) to {ENDPOINT}"
 

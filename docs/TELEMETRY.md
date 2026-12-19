@@ -66,7 +66,7 @@ For a system policy, run `sudo /usr/local/lib/agent-guard/bin/agent-guard teleme
 | `days[].config_errors` | `0` | Calls that found an error in the policy or a rule pack. |
 | `days[].features` | `{"scan": 1}` | How often `scan`, `prove` and guarded builds (`build`: `run`, `serve` and `verify`) ran. |
 
-A report covers at most 7 days, one entry per day and release. Counts are capped at 99999, feature counts at 999. Only the rules that ship with agent-guard are reported; your own rules' ids are never sent. The `policy` fields describe your policy when the report is sent, not on each day it covers.
+A report holds at most 7 entries, one per day and release, the oldest first; the rest wait in your telemetry folder for the next report. Counts are capped at 99999, feature counts at 999. Only the rules that ship with agent-guard are reported; your own rules' ids are never sent. The `policy` fields describe your policy when the report is sent, not on each day it covers.
 
 A report from a test install, as `agent-guard telemetry send --dry-run` prints it:
 
@@ -105,7 +105,7 @@ A report from a test install, as `agent-guard telemetry send --dry-run` prints i
 
 ## When and how
 
-At most once a day. The first hook call or feature use of a UTC day starts a background process, which sends the days that have ended. The hook never connects and doesn't wait for the send. The process posts one HTTPS request to `https://canontel.technobic.com/v1/report`, an address built into agent-guard: nothing in the environment changes it, and it ignores proxy settings and follows no redirect. A send gives up after 20 seconds. If the service refuses a report as malformed (HTTP 400, 411, 413 or 415), its days are deleted, and `agent-guard telemetry status` shows the refusal as the last error. Days that couldn't be sent for any other reason, such as a busy or unreachable service, stay in your telemetry folder and are tried again the next day; a day older than 7 days is deleted unsent.
+At most once a day. The first hook call or feature use of a UTC day starts a background process, which sends the days that have ended. The hook never connects and doesn't wait for the send. The process posts one HTTPS request to `https://canontel.technobic.com/v1/report`, an address built into agent-guard: nothing in the environment changes it, and it ignores proxy settings and follows no redirect. A send gives up after 20 seconds. If the service refuses a report as malformed (HTTP 400, 411, 413 or 415), the entries it held are deleted, and `agent-guard telemetry status` shows the refusal as the last error. Days that couldn't be sent for any other reason, such as a busy or unreachable service, stay in your telemetry folder and are tried again the next day; a day older than 7 days is deleted unsent.
 
 ## See it yourself
 
