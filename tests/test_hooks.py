@@ -1689,6 +1689,10 @@ class CodexShapes(Base):
             self.refused(argv("bash", "-l", "-c", "agent-guard \"$@\"", "x", "telemetry", "on", env=env), "telemetry-opt-in")
             self.passed(argv("bash", "-c", "echo y | script -qc \"echo $0 $1\" /dev/null", "telemetry", "on", env=env))
             self.passed(argv("sh", "-c", "ls src", "x", env=env))
+            # With no -c code, the shell runs the script its first word names, with the rest as its words: all are read.
+            self.refused(argv("bash", "bin/agent-guard", "telemetry", "on", env=env), "telemetry-opt-in")
+            self.refused(argv("bash", "-e", "/opt/agent-guard/bin/agent-guard", "telemetry", "on", env=env), "telemetry-opt-in")
+            self.passed(argv("bash", "scripts/build.sh", "telemetry", "on", env=env))
 
 
 class StopClaims(Base):

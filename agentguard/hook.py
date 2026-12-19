@@ -59,8 +59,8 @@ def collect_strings(obj, key=None, out=None):
                 out.append(("patch", obj[1]))  # Codex runs this argv itself, not through a shell
             else:
                 shell = len(obj) >= 3 and obj[0].endswith(("sh", "bash", "zsh"))
-                out.append((key, obj[-1] if shell else " ".join(obj)))
                 code, rest = shell_code(obj) if shell else ("", [])
+                out.append((key, obj[-1] if code or rest else " ".join(obj)))  # with no -c code: a script and its words
                 if rest:  # words after a shell's -c code, its $0, $1 and on: the code is read, and all the words for the opt-in
                     out += [(key, code), ("words", " ".join(obj))]
         else:
