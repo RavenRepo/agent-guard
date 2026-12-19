@@ -318,6 +318,28 @@ def path_policy(path: str, cfg: dict, change: str = "M", label: str | None = Non
     return out
 
 
+POLICY_WRITE = ("Agents may not turn on the usage report by writing the policy, and this write sets `telemetry` to true or "
+                "leaves what the hook can't read: only the user can opt in, from their own terminal. Ask the user to make "
+                "this change themselves.")
+
+
+def sets_telemetry(text: str) -> bool:
+    """Whether a policy holding this text turns the usage report on, as config.load reads it."""
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):  # not a policy the hooks can use: they refuse every call, and the report stays off
+        return False
+    return isinstance(data, dict) and data.get("telemetry") is True
+
+
+def policy_findings(path: str, new: str | None, cfg: dict, whole: bool = False) -> list[Finding]:
+    """A write to a policy file that may turn the usage report on: what it leaves there sets telemetry to true, or isn't
+    known (None). Refused under a warn policy too (hook.UNDER_WARN). whole: a write to a folder above one counts."""
+    if (new is not None and not sets_telemetry(new)) or not F.is_policy_path(path, cfg, whole):
+        return []
+    return [Finding("telemetry-opt-in", path, None, path, POLICY_WRITE)]
+
+
 def file_change_findings(path: str, old: str, new: str, added: list[tuple[int | None, str]], cfg: dict,
                          rules: list[Rule], deleting: bool = False) -> list[Finding]:
     """Everything that applies to one file change: guards anywhere, product rules inside repositories only."""

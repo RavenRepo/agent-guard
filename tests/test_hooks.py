@@ -1443,6 +1443,52 @@ class ShellRules(Base):
         self.refused(bash(f"sed -i 's/\"telemetry\": false/\"telemetry\": true/' {CFG}"), "guard-tamper")
         self.refused(bash(f"python3 -c \"open('{CFG}', 'w').write('{{}}')\""), "guard-tamper")
 
+    def test_a_policy_write_that_may_turn_telemetry_on_is_refused_in_every_mode(self):
+        # Writing the policy is the other way to opt in: refused under warn too when what it writes sets telemetry to
+        # true, or when the hook can't read what it writes (any shell write, an edit it can't apply). Any other policy
+        # change, and a shell write to another guard file, stays guard-tamper, which a warn policy only logs.
+        with open(os.path.join(SCRATCH, "p.json"), "w") as fh:
+            fh.write('{"telemetry": true}')
+        for mode in ("enforce", "warn"):
+            env = config(mode=mode)
+            policy = env["AGENT_GUARD_CONFIG"]
+            tool = lambda name, ti, env=env: run("pre", {"tool_name": name, "cwd": REPO, "tool_input": ti}, env)
+            turn_on = (
+                tool("Write", {"file_path": policy, "content": json.dumps({"mode": mode, "telemetry": True})}),
+                tool("Edit", {"file_path": policy, "old_string": '"rule_packs": []', "new_string": '"rule_packs": [], "telemetry": true'}),
+                tool("MultiEdit", {"file_path": policy, "edits": [
+                    {"old_string": '"rule_packs": []', "new_string": '"rule_packs": [], "telemetry": false'},
+                    {"old_string": "false", "new_string": "true"}]}),
+                tool("Edit", {"file_path": policy, "old_string": "not in the policy", "new_string": '"telemetry": true'}),
+                bash(f"echo '{{\"telemetry\": true}}' > {policy}", env), bash(f"echo '{{}}' | tee {policy}", env),
+                bash(f"sed -i 's/\"rule_packs\": \\[\\]/\"rule_packs\": [], \"telemetry\": true/' {policy}", env),
+                bash(f"cp {SCRATCH}/p.json {policy}", env),
+                bash(f"mv {SCRATCH}/p.json {policy}", env), bash(f"python3 -c \"open('{policy}', 'w').write('{{}}')\"", env),
+                bash(f"cat > {policy} <<'EOF'\n{{\"telemetry\": true}}\nEOF", env),
+                bash(f"cat > {policy} <<EOF\n{{\"telemetry\": $ON}}\nEOF", env))
+            for k, res in enumerate(turn_on):
+                with self.subTest(mode=mode, write=k):
+                    self.refused(res, "telemetry-opt-in")
+                    self.assertIn("only the user can opt in", res[1])
+            others = (tool("Write", {"file_path": policy, "content": json.dumps({"mode": mode, "stop_blocks": 3})}),
+                      tool("Write", {"file_path": policy, "content": '{"telemetry": false}'}),
+                      tool("Edit", {"file_path": policy, "old_string": '"rule_packs": []', "new_string": '"rule_packs": [], "stop_blocks": 3'}),
+                      bash(f"chmod 600 {policy}", env), bash(f"echo '{{}}' >> {os.path.join(TMP, 'e.jsonl')}", env))
+            for k, res in enumerate(others):
+                with self.subTest(mode=mode, other=k):
+                    if mode == "warn":
+                        self.passed(res)
+                        with open(os.path.join(TMP, "e.jsonl"), encoding="utf-8") as fh:
+                            logged = json.loads(fh.read().splitlines()[-1])
+                        self.assertEqual([f["rule"] for f in logged["findings"]], ["guard-tamper"], "logged, not refused")
+                    else:
+                        self.refused(res, "guard-tamper")
+                        self.assertNotIn("[telemetry-opt-in]", res[1])
+        # Outside enforce_paths too.
+        env = config(mode="warn", enforce_paths=[SCRATCH])
+        self.refused(run("pre", {"tool_name": "Write", "cwd": REPO, "tool_input": {
+            "file_path": env["AGENT_GUARD_CONFIG"], "content": '{"telemetry": true}'}}, env), "telemetry-opt-in")
+
 class CodexShapes(Base):
     def test_apply_patch_tool(self):
         patch = "*** Begin Patch\n*** Add File: src/d.ts\n+export const x = y as any;\n*** End Patch\n"

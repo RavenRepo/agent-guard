@@ -40,7 +40,8 @@ FAIL_OPEN = (("RecursionError", RecursionError), ("OSError", OSError), ("KeyErro
 # Rules that hold in every folder, whatever enforce_paths and exclude_paths say: the guard's own files, state and log
 # sit outside most workspaces, and the user's consent to the usage report isn't a repository's.
 EVERYWHERE = ("guard-tamper", "telemetry-opt-in")
-# The rule a warn policy still enforces: an agent opting the user in can't be logged and let through.
+# The rule a warn policy still enforces: an agent opting the user in, by a command or by writing the policy, can't be
+# logged and let through.
 UNDER_WARN = "telemetry-opt-in"
 
 
@@ -82,6 +83,7 @@ def pre_findings(event: dict, cfg: dict, rules: list[R.Rule]) -> list[R.Finding]
         raw = ti.get("file_path") or ti.get("notebook_path") or ""
         for path in F.resolve_all(raw, cwd, True) if raw else [F.resolve(raw, cwd)]:  # it writes through a last link too
             disk = F.read_file(path)
+            out += R.policy_findings(path, written(ti, disk), cfg)
             if "content" in ti:
                 old, new = disk, ti.get("content") or ""
                 out += R.file_change_findings(path, old, new, F.added_lines(old, new), cfg, rules)
@@ -118,6 +120,25 @@ def pre_findings(event: dict, cfg: dict, rules: list[R.Rule]) -> list[R.Finding]
         elif "*** Begin Patch" in s or (key in ("patch", "input") and s.lstrip().startswith(("--- ", "diff --git"))):
             out += patch_findings(s, cwd, cfg, rules)
     return out
+
+
+def written(ti: dict, disk: str) -> str | None:
+    """What a file tool leaves in a file that holds disk: Write's content, or each edit applied in turn as the tool
+    applies it. None when the hook can't tell: an edit whose text isn't there, a notebook cell."""
+    if "content" in ti:
+        return ti.get("content") or ""
+    if "new_source" in ti:
+        return None
+    text = disk
+    for e in ti.get("edits") or [ti]:
+        old, new = e.get("old_string", ""), e.get("new_string", "")
+        if not old and not text:  # Edit creates a missing file from an empty old_string
+            text = new
+        elif old and old in text:
+            text = text.replace(old, new) if e.get("replace_all") else text.replace(old, new, 1)
+        else:
+            return None
+    return text
 
 
 def pre_check(event: dict, cfg: dict, rules: list[R.Rule], cwd: str) -> list[R.Finding]:

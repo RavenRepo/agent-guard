@@ -10,7 +10,7 @@ import subprocess
 import sysconfig
 import time
 
-from .config import DEFAULTS, HOME, SYSTEM_CONFIG, config_path
+from .config import DEFAULTS, HOME, SYSTEM_CONFIG, USER_CONFIG, config_path
 
 CODE_EXT = {".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs",
             ".java", ".kt", ".swift", ".rb", ".php", ".cs", ".sql", ".sh", ".bash"}
@@ -133,6 +133,14 @@ def guard_paths(cfg: dict) -> list[str]:
     if tuple(paths) not in GUARD_MEMO:
         GUARD_MEMO[tuple(paths)] = forms()
     return GUARD_MEMO[tuple(paths)]
+
+
+def is_policy_path(path: str, cfg: dict, whole: bool = False) -> bool:
+    """path is a policy file the hooks may load, where it leads (whole: or a folder above one): what is written there
+    decides whether the usage report is on."""
+    real = os.path.realpath(os.path.expanduser(path))
+    policies = {os.path.realpath(os.path.expanduser(p)) for p in (SYSTEM_CONFIG, USER_CONFIG, config_path(), cfg.get("_path")) if p}
+    return real in policies or (whole and any(p.startswith(real.rstrip(os.sep) + os.sep) for p in policies))
 
 
 def is_guard_path(path: str, cfg: dict, follow: bool = True) -> bool:

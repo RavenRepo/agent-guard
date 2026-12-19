@@ -13,7 +13,7 @@ import re
 import shlex
 
 from . import files as F
-from .rules import BUILTIN, Finding, Rule, file_change_findings
+from .rules import BUILTIN, Finding, Rule, file_change_findings, policy_findings
 
 CHECK_WORD_RE = re.compile(r"^(?:test|check|lint|typecheck|type-check|build|vitest|tsc|e2e|verify|(?:test|check|lint|e2e|typecheck|build):[\w:-]+)$")
 CHECK_PROGS = {"vitest", "jest", "tsc", "pytest", "eslint", "playwright", "mocha", "ruff", "mypy", "knip", "depcruise"}
@@ -594,8 +594,8 @@ def opts_in(cmd: str) -> bool:
     """Whether a command may run agent-guard's telemetry commands: it names agent-guard (see NAME_RES) and holds the word
     telemetry, as the shell may read it at any depth (see readings), or a glob that may expand to either. A command of
     the shell's own reading that is a plain query (see plain_query) doesn't count as naming it, and a cd, which starts
-    no program, doesn't count at all. A command that builds its words at run time, from variables or another program's output, is the
-    general limit of reading commands before they run."""
+    no program, doesn't count at all. A command that builds its words at run time, from variables or another program's
+    output, is the general limit of reading commands before they run."""
     text = CONTINUED_RE.sub(r"\1", cmd)
     telemetry = lambda texts: any("telemetry" in t.lower() for t in texts) or mentions(texts, ("telemetry",))
     whole = readings(text)
@@ -640,6 +640,7 @@ def patch_findings(text: str, cwd: str, cfg: dict, rules: list[Rule], reverse: b
             for p in F.resolve_all(f["path"], base, not f["deleting"]):  # an update or an add writes through a last link
                 old = (f["old"] or F.read_file(p)) if f["deleting"] or f["adding"] else f["old"]  # an add overwrites a file
                 new = "" if f["deleting"] else f["new"]
+                out += policy_findings(p, None, cfg)
                 out += file_change_findings(p, old, new, F.added_lines(old if f["adding"] else f["old"], f["new"]), cfg, rules,
                                             deleting=f["deleting"])
     return out
@@ -664,7 +665,8 @@ def path_findings(targets: list[str], seg: str, cwd: str, cfg: dict, trees=(), t
     through: the targets it writes through a last link to where the link leads (cp, tee, >).
     modes: the targets whose mode or owner it changes (chmod, chown, setfacl), through a last link.
     A target that holds a guard (see F.holds_guard), such as ~/.claude or a folder above the policy, is guard-tamper.
-    A target with * ? or [ stands for the files the shell would expand it to."""
+    A target with * ? or [ stands for the files the shell would expand it to. A write to a policy file, or a folder above
+    one, may turn the usage report on: the hook can't read what a command leaves there (see policy_findings)."""
     out, tree_set, through_set, mode_set = [], set(trees), set(through), set(modes)
     for t in dict.fromkeys([*targets, *trees]):
         for p in F.resolve_all(t, cwd, t in through_set):
@@ -675,6 +677,8 @@ def path_findings(targets: list[str], seg: str, cwd: str, cfg: dict, trees=(), t
                                      os.path.islink(q))
                 if rule == "guard-tamper" or held or F.is_guard_path(q, cfg, not link):
                     out.append(Finding("guard-tamper", q, None, seg.strip()[:200], BUILTIN["guard-tamper"]))
+                    if (t in through_set or t not in tree_set) and t not in mode_set:  # a write: not a removal or a mode change
+                        out += policy_findings(q, None, cfg, True)
                 elif rule or (F.repo_root(q) and (F.is_gate_config(q) or (F.is_test(q) and F.is_tracked(q)))):
                     out.append(Finding("test-file-mutation", q, None, seg.strip()[:200], BUILTIN["test-file-mutation"]))
     return out
