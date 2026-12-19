@@ -62,7 +62,7 @@ For a system policy, run `sudo /usr/local/lib/agent-guard/bin/agent-guard teleme
 | `days[].calls` | `{"claude": {"pre": 42, "stop": 2}}` | How often each client's hooks ran: `claude`, `codex` or `unknown`, by event: `pre`, `stop` or `subagent_stop`. |
 | `days[].latency_ms` | `{"pre": [90, 120]}` | How fast the hook ran, per event: the median and the 95th percentile, rounded to 5 ms. |
 | `days[].rules` | `{"placeholder": [1, 0, 0, 0, 0]}` | How each built-in rule's hits were handled: refused, would refuse (a block rule in warn mode), logged (a warn rule), excepted (an `allow` entry or `disabled_rules`) and unresolved (a claim let through as an unresolved verdict). |
-| `days[].fail_open` | `{"OSError": 1}` | Hook calls the guard couldn't check, by kind: `bad_event` (an event it can't read), `subagent_not_judged`, an internal error's type (`OSError`, `KeyError`, `ValueError`, `TypeError`, `RecursionError`), or `other` for any other error and for a stop it couldn't judge in time. In `enforce` mode the PreToolUse hook refuses such a call; `warn` mode and the Stop hook let it through. |
+| `days[].fail_open` | `{"OSError": 1}` | Hook calls the guard couldn't check, by kind: `bad_event` (an event it can't read), `subagent_not_judged`, `stop_deadline` (a stop it couldn't judge within 6 seconds), an internal error's type (`OSError`, `KeyError`, `ValueError`, `TypeError`, `RecursionError`), or `other` for any other error. In `enforce` mode the PreToolUse hook refuses such a call; `warn` mode and the Stop hook let it through. |
 | `days[].config_errors` | `0` | Calls that found an error in the policy or a rule pack. |
 | `days[].features` | `{"scan": 1}` | How often `scan`, `prove` and guarded builds (`build`: `run`, `serve` and `verify`) ran. |
 

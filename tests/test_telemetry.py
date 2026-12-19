@@ -54,6 +54,9 @@ SERVER_IDS = ["assertion-drop", "checker-weakened", "commented-out-code", "comme
               "stand-in-wired", "suppress-checker", "swallowed-error", "swallowed-error-py", "telemetry-opt-in", "test-env-branch",
               "test-file-mutation", "test-lock", "test-removed", "ts-expect-error", "ts-expect-error-reason", "type-escape",
               "unbacked-claim", "vacuous-gate-list", "vacuous-guard", "vacuous-guard-py"]
+# The fail_open keys the report server accepts, sorted.
+SERVER_FAIL_OPEN = ["KeyError", "OSError", "RecursionError", "TypeError", "ValueError", "bad_event", "other", "stop_deadline",
+                    "subagent_not_judged"]
 
 
 class Server:
@@ -375,7 +378,7 @@ class Tally(unittest.TestCase):
         self.assertEqual((hook.TALLY["event"], hook.TALLY["fail_open"]), ("subagent_stop", "subagent_not_judged"))
         with mock.patch.object(hook.F, "in_time", side_effect=hook.F.DeadlinePassed):  # a stop not judged in time passes
             self.assertEqual(box.hook("stop", box.claim())[0], 0)
-        self.assertEqual((hook.TALLY["event"], hook.TALLY["fail_open"]), ("stop", "other"))
+        self.assertEqual((hook.TALLY["event"], hook.TALLY["fail_open"]), ("stop", "stop_deadline"))
         for error, name in ((PermissionError("x"), "OSError"), (KeyError("x"), "KeyError"), (UnicodeError("x"), "ValueError"),
                             (TypeError("x"), "TypeError"), (ZeroDivisionError("x"), "other")):
             with self.subTest(error=name), mock.patch.object(hook, "pre_findings", side_effect=error):
@@ -789,6 +792,9 @@ class Sending(unittest.TestCase):
 
     def test_only_rule_ids_the_server_knows_can_be_sent(self):
         self.assertEqual(BUILTIN, SERVER_IDS, "a built-in rule was added or removed: the report server must learn it first")
+
+    def test_only_fail_open_keys_the_server_knows_can_be_sent(self):
+        self.assertEqual(sorted(telemetry.FAIL_OPEN), SERVER_FAIL_OPEN, "a fail_open key changed: the report server must learn it first")
 
     def test_11_retryable_answers_keep_the_days(self):
         box = self.seeded()

@@ -303,7 +303,7 @@ def stop(event: dict, cfg: dict, rules: list[R.Rule]) -> int:
     try:
         why, found = (why, []) if why else F.in_time(judge, event, cfg, rules, transcript, subagent)  # not the writing below
     except F.DeadlinePassed:
-        TALLY["fail_open"] = "other"
+        TALLY["fail_open"] = "stop_deadline"
         log_event(cfg, {"ts": now(), "kind": "stop-not-judged", "session": session, **({"agent": agent} if agent else {}),
                         "cwd": cwd, "host": os.uname().nodename, "reason": f"the stop check couldn't finish in {F.HOOK_SECONDS:g} seconds"})
         print("{}")

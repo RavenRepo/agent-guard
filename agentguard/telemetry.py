@@ -48,7 +48,8 @@ FIELDS = ("schema", "install_id", "os", "python", "policy.disabled", "policy.exc
           "days[].calls", "days[].latency_ms", "days[].rules", "days[].fail_open", "days[].config_errors", "days[].features")
 CLIENTS = ("claude", "codex", "unknown")
 EVENTS = ("pre", "stop", "subagent_stop")
-FAIL_OPEN = ("bad_event", "subagent_not_judged", "OSError", "KeyError", "ValueError", "TypeError", "RecursionError", "other")
+FAIL_OPEN = ("bad_event", "subagent_not_judged", "stop_deadline", "OSError", "KeyError", "ValueError", "TypeError", "RecursionError",
+             "other")
 FEATURES = ("scan", "prove", "build")
 COUNT_MAX, FEATURE_MAX, LATENCY_MAX = 99999, 999, 9995
 DAYS_MAX = 7            # days kept and sent; older closed days are deleted unsent
