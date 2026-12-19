@@ -111,7 +111,10 @@ ESCAPE_RE = re.compile(r"\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4
 C_ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
 WORD_SPLIT_RE = re.compile(r"[\s;&|()<>`]+")
 QUERY_WRAPPERS = {"sudo", "env", "nohup", "time", "nice", "command", "timeout", "stdbuf"}  # the usual wrappers, before a query
-QUERIES = (["telemetry", "status"], ["telemetry", "off"], ["telemetry", "send", "--dry-run"])
+# What may follow the launcher in a plain query: telemetry commands that turn nothing on, and help and the rules, which
+# only print.
+QUERIES = (["telemetry", "status"], ["telemetry", "off"], ["telemetry", "send", "--dry-run"], ["telemetry"], ["telemetry", "--help"],
+           ["telemetry", "-h"], ["--help"], ["-h"], ["rules"], ["rules", "list"], ["rules", "check"])
 WRITE_FLAGS_RE = re.compile(r"^-[a-zA-Z]*i")
 
 
@@ -710,7 +713,8 @@ def names_agent_guard(texts: list[str]) -> bool:
 
 
 def plain_query(seg: str) -> bool:
-    """A command the hook reads in full as exactly `agent-guard telemetry status`, `off` or `send --dry-run`: the launcher
+    """A command the hook reads in full as exactly `agent-guard telemetry status`, `off` or `send --dry-run`, or help or
+    the rules (see QUERIES): the launcher
     by any path, `python -m agentguard` or python running the launcher, after literal assignments and the usual wrappers
     (sudo, env, nohup, time, nice, timeout ...) with options that take no value; no word the shell expands, a glob or
     brace may change, or that holds a blank; and no input but the terminal's."""

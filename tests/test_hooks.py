@@ -1427,6 +1427,9 @@ class ShellRules(Base):
             ("find . -maxdepth 0 -exec agent-guard telemetry off \\;", "find . -maxdepth 0 -exec echo telemetry off \\;"),
             ("agent-guard telemetry status # telemetry on", "echo telemetry status # telemetry on"),
             ("agent-guard telemetry send --dry-run | xargs agent-guard", "echo telemetry send --dry-run | xargs echo"),
+            ("agent-guard telemetry --help; agent-guard telemetry on", "echo telemetry --help; echo telemetry on"),
+            ("agent-guard rules && agent-guard telemetry on", "echo rules && echo telemetry on"),
+            ("agent-guard telemetry on --help", "echo telemetry on --help"),
         )
         policies = {"enforce": lambda cmd: bash(cmd), "warn": lambda cmd: bash(cmd, config(mode="warn")),
                     "outside enforce_paths": lambda cmd: run("pre", {"tool_name": "Bash", "cwd": SCRATCH, "tool_input": {"command": cmd}},
@@ -1451,7 +1454,10 @@ class ShellRules(Base):
                     "sudo agent-guard telemetry status", "nice -n 5 agent-guard telemetry status 2>&1",
                     "AGENT_GUARD_CONFIG=/tmp/p.json agent-guard telemetry off", "cd /srv && agent-guard telemetry status",
                     "cd /srv/hp-agent-guard-t-1-build-telemetry && bin/agent-guard rules check",
-                    "rg -n telemetry 'agentguard/telemetry.py' \"agentguard/usage.py\""):
+                    "rg -n telemetry 'agentguard/telemetry.py' \"agentguard/usage.py\"",
+                    "agent-guard telemetry --help", "agent-guard telemetry -h", "agent-guard telemetry", "agent-guard rules | grep telemetry",
+                    "bin/agent-guard rules list | grep -c telemetry", "agent-guard --help | grep -i telemetry",
+                    "python3 -m agentguard rules | grep telemetry"):
             for policy, hook in policies.items():
                 with self.subTest(cmd=cmd, policy=policy):
                     self.passed(hook(cmd))
