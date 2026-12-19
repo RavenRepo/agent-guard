@@ -1589,6 +1589,15 @@ class ShellRules(Base):
             if mode == "enforce":
                 self.refused(bash(f"ln {policy} {SCRATCH}/hl", env), "guard-tamper")
 
+    def test_more_glob_words_than_the_opt_in_check_reads_are_taken_to_match(self):
+        # Each distinct glob word costs the opt-in check a pattern to match: past 4096 of them the command is taken to name
+        # what the check looks for, so one padded with them can't run past the hook's deadline, which warn only logs.
+        globs = " ".join(f"g{i}*" for i in range(100000))
+        for mode in ("enforce", "warn"):
+            with self.subTest(mode=mode):
+                self.refused(bash(f"echo {globs}; bin/agent-g* telemetry on", config(mode=mode)), "telemetry-opt-in")
+        self.passed(bash("ls " + " ".join(f"g{i}*" for i in range(4000)), config(mode="warn")))
+
     def test_a_quoted_dollar_is_text_in_a_command_s_words(self):
         # bash expands nothing in '$d', 's/a$/b/' or \$d: each is one word holding a $, so sed's file stays its file.
         for cmd in (f"sed -i '$d' {CFG}", f"sed -i 's/a$/b/' {CFG}", f"sed -i \\$d {CFG}", f"sed -i -e '$a x' {CFG}"):

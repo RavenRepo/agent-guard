@@ -674,7 +674,7 @@ def put_in(t: str) -> str:
     return out
 
 
-def readings(text: str) -> list[str]:
+def readings(text: str) -> tuple[str, ...]:
     """text as the shell may read it, at any depth at once: as written and with each run of backslashes as one (a quote
     inside a quote), each with $'...' decoded or every escape decoded, with its quotes (the module's name in code, as in
     ( 'agentguard' )) and with quotes and backslashes dropped; each with the variables the command itself sets put in;
@@ -691,20 +691,34 @@ def readings(text: str) -> list[str]:
             out += [t, bare, set_in, braced(bare), braced(set_in)]
             if bare != t:  # the quotes keep their blanks and commas in a word
                 out.append(re.sub(r"\$(?=[\"'])|[\\'\"]", "", braced(t)))
-    return list(dict.fromkeys(out))
+    return tuple(dict.fromkeys(out))
 
 
-def mentions(texts: list[str], names: tuple[str, ...]) -> bool:
-    """Whether one of the texts holds a glob word whose last part, with a character of its own, the shell may expand to
-    one of the names (a lone * or ? stands for every file, and patches start with ***). A part too long to read is
-    taken to match."""
+GLOB_MAX = 4096
+
+
+@functools.lru_cache(maxsize=4)  # the opt-in check asks about the same readings for each name
+def glob_parts(texts: tuple[str, ...]) -> tuple[re.Pattern | None, ...]:
+    """The last part of each glob word in the texts that holds a character of its own (a lone * or ? stands for every
+    file, and patches start with ***), once each, as the pattern it matches; None for one too long to read, and in
+    place of the rest past GLOB_MAX of them, which the hook couldn't match in time."""
+    out: dict[str, re.Pattern | None] = {}
     for t in texts:
         for w in WORD_SPLIT_RE.split(t):
+            if "*" not in w and "?" not in w and "[" not in w:
+                continue
             last = re.sub(r"\*+", "*", w.rsplit("/", 1)[-1])
-            if "*" in last or "?" in last or "[" in last:
-                if re.sub(r"\[[^\]]*\]?|[*?]", "", last) and (len(last) > 4096 or any(fnmatch.fnmatchcase(n, last) for n in names)):
-                    return True
-    return False
+            if ("*" in last or "?" in last or "[" in last) and last not in out and re.sub(r"\[[^\]]*\]?|[*?]", "", last):
+                if len(out) == GLOB_MAX:
+                    return (None,)
+                out[last] = None if len(last) > 4096 else re.compile(fnmatch.translate(last))
+    return tuple(out.values())
+
+
+def mentions(texts: tuple[str, ...], names: tuple[str, ...]) -> bool:
+    """Whether one of the texts holds a glob word the shell may expand to one of the names (see glob_parts). A part too
+    long to read is taken to match, and so are more than GLOB_MAX of them."""
+    return any(p is None or any(p.match(n) for n in names) for p in glob_parts(texts))
 
 
 def names_agent_guard(texts: list[str]) -> bool:
