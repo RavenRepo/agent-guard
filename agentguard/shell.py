@@ -14,7 +14,7 @@ import re
 import shlex
 
 from . import files as F
-from .rules import BUILTIN, POLICY_WRITE, Finding, Rule, file_change_findings, policy_findings
+from .rules import BUILTIN, INSTALL_OPT_IN, POLICY_WRITE, Finding, Rule, file_change_findings, policy_findings
 
 CHECK_WORD_RE = re.compile(r"^(?:test|check|lint|typecheck|type-check|build|vitest|tsc|e2e|verify|(?:test|check|lint|e2e|typecheck|build):[\w:-]+)$")
 CHECK_PROGS = {"vitest", "jest", "tsc", "pytest", "eslint", "playwright", "mocha", "ruff", "mypy", "knip", "depcruise"}
@@ -94,6 +94,9 @@ NAME_RES = (re.compile(r"(?<![.-])agent[-_.]guard(?![\w/-])", re.I),
                        r"|(?<![\w/.-])agentguard(?=[^\s\w/-])", re.I))
 # A command whose words xargs or the shell splits at a character it chooses (xargs -d x, -0, IFS=): the names may stand
 # next to any character, so any spelling counts.
+# What names the system installer (install.sh, installer.py, the module), and its install action as a word of its own.
+INSTALLER_RE = re.compile(r"(?<![\w-])install(?:\.sh|er\.py)(?![\w.-])|\b(?:import|from)\s+installer\b|-[A-Za-z]*m\s*installer(?![\w.-])")
+INSTALL_RE = re.compile(r"(?<![\w./-])install(?![\w./-])")
 SPLIT_AT_RE = re.compile(r"\bxargs\b[^;&|\n]*\s-(?:[A-Za-z]*[d0]|-delimiter|-null)|\bIFS=")
 ANY_NAME_RE = re.compile(r"agent[-_.]?guard", re.I)
 ANSI_C_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
@@ -674,6 +677,7 @@ def put_in(t: str) -> str:
     return out
 
 
+@functools.lru_cache(maxsize=4)  # the opt-in and installer checks read the same command
 def readings(text: str) -> tuple[str, ...]:
     """text as the shell may read it, at any depth at once: as written and with each run of backslashes as one (a quote
     inside a quote), each with $'...' decoded or every escape decoded, with its quotes (the module's name in code, as in
@@ -697,7 +701,7 @@ def readings(text: str) -> tuple[str, ...]:
 GLOB_MAX = 4096
 
 
-@functools.lru_cache(maxsize=4)  # the opt-in check asks about the same readings for each name
+@functools.lru_cache(maxsize=4)  # the opt-in and installer checks ask about the same readings
 def glob_parts(texts: tuple[str, ...]) -> tuple[re.Pattern | None, ...]:
     """The last part of each glob word in the texts that holds a character of its own (a lone * or ? stands for every
     file, and patches start with ***), once each, as the pattern it matches; None for one too long to read, and in
@@ -755,6 +759,81 @@ def plain_query(seg: str) -> bool:
     return bool(rest) and os.path.basename(rest[0]) == "agent-guard" and rest[1:] in QUERIES
 
 
+def plain_install(seg: str) -> bool:
+    """A command the hook reads in full as the system installer run with nothing to ask: install.sh or installer.py by
+    any path, after literal assignments, the usual wrappers and a shell or python with options that take no value, with
+    undo or status, or install with --no-telemetry (or a prefix of it, which argparse takes); no word the shell expands,
+    a glob or brace may change, or that holds a blank or a # (which may start a comment)."""
+    try:
+        words, live, _ = command_parts(seg)
+    except ValueError:
+        return False
+    if any(live) or any(re.search(r"[*?\[\]{}\s#]", w) for w in words):
+        return False
+    i = 0
+    while i < len(words) and re.match(r"[A-Za-z_]\w*=", words[i]):
+        i += 1
+    while i < len(words) and os.path.basename(words[i]) in QUERY_WRAPPERS:
+        env, i = os.path.basename(words[i]) == "env", i + 1
+        while i < len(words) and (re.fullmatch(r"\d+[smhd]?", words[i]) or (re.match(r"[A-Za-z_]\w*=", words[i]) if env
+                                                                           else re.fullmatch(r"-[A-Za-z]+", words[i]))):
+            i += 1
+    rest = list(words[i:])
+    if rest and (os.path.basename(rest[0]) in ("sh", "bash", "dash", "zsh") or PYTHON_RE.fullmatch(os.path.basename(rest[0]))):
+        j = 1
+        while j < len(rest) and re.fullmatch(r"-[BEIORSdeilnqsuvx]+", rest[j]):  # none takes a value or runs other code
+            j += 1
+        rest = rest[j:]
+    if not rest or os.path.basename(rest[0]) not in ("install.sh", "installer.py"):
+        return False
+    return "install" not in rest[1:] or any(len(w) > 2 and "--no-telemetry".startswith(w) for w in rest[1:])
+
+
+def blanked(text: str, plain) -> tuple[str, str]:
+    """text without the cds of the shell's own reading, and without those and the commands plain passes, each blanked
+    where it stands."""
+    cds, plains, at = [], [], 0
+    for seg in split_quoted(text)[0]:
+        seg = seg.strip()
+        words, live, _ = parts(seg) if seg else ((), (), ())
+        cd = bool(words) and words[0] in ("cd", "pushd", "popd") and not any(live)
+        k = text.find(seg, at) if cd or (seg and plain(seg)) else -1
+        if k >= 0:
+            (cds if cd else plains).append((k, k + len(seg)))
+            at = k + len(seg)
+
+    def blank(spans: list[tuple[int, int]]) -> str:
+        out, last = [], 0
+        for a, b in sorted(spans):
+            out += [text[last:a], " " * (b - a)]
+            last = b
+        return "".join(out) + text[last:]
+    return (blank(cds), blank(cds + plains)) if cds or plains else (text, text)
+
+
+def runs_installer(cmd: str) -> bool:
+    """Whether a command may run the system installer's install without --no-telemetry, which asks whether to turn the
+    usage report on: it names the installer (see INSTALLER_RE) and holds the word install apart from those names, as
+    the shell may read it at any depth (see readings), or a glob that may expand to either. A command of the shell's
+    own reading that runs it with nothing to ask (see plain_install) doesn't count as naming it, and a cd doesn't
+    count at all."""
+    text = CONTINUED_RE.sub(r"\1", cmd)
+    names = lambda texts: any(INSTALLER_RE.search(t) for t in texts) or mentions(texts, ("install.sh", "installer.py"))
+    action = lambda texts: any(INSTALL_RE.search(t) for t in texts) or mentions(texts, ("install",))
+    whole = readings(text)
+    if not (names(whole) and action(whole)):
+        return False
+    moved, rest = blanked(text, plain_install)
+    return (moved == text or action(readings(moved))) and (rest == text or names(readings(rest)))
+
+
+def opt_in_findings(cmd: str, cwd: str) -> list[Finding]:
+    """What in a command may turn the usage report on: a telemetry command (see opts_in), or the installer's question
+    (see runs_installer)."""
+    out = [Finding("telemetry-opt-in", cwd, None, cmd.strip()[:200], BUILTIN["telemetry-opt-in"])] if opts_in(cmd) else []
+    return out + ([Finding("telemetry-opt-in", cwd, None, cmd.strip()[:200], INSTALL_OPT_IN)] if runs_installer(cmd) else [])
+
+
 def opts_in(cmd: str) -> bool:
     """Whether a command may run agent-guard's telemetry commands: it names agent-guard (see NAME_RES) and holds the word
     telemetry, as the shell may read it at any depth (see readings), or a glob that may expand to either. A command of
@@ -766,23 +845,7 @@ def opts_in(cmd: str) -> bool:
     whole = readings(text)
     if not (telemetry(whole) and names_agent_guard(whole)):
         return False
-    cds, queries, at = [], [], 0  # where each stands in text
-    for seg in split_quoted(text)[0]:
-        seg = seg.strip()
-        words, live, _ = parts(seg) if seg else ((), (), ())
-        cd = bool(words) and words[0] in ("cd", "pushd", "popd") and not any(live)
-        k = text.find(seg, at) if cd or (seg and plain_query(seg)) else -1
-        if k >= 0:
-            (cds if cd else queries).append((k, k + len(seg)))
-            at = k + len(seg)
-
-    def blank(spans: list[tuple[int, int]]) -> str:
-        out, last = [], 0
-        for a, b in sorted(spans):
-            out += [text[last:a], " " * (b - a)]
-            last = b
-        return "".join(out) + text[last:]
-    moved, rest = (blank(cds), blank(cds + queries)) if cds or queries else (text, text)  # without its cds; its queries too
+    moved, rest = blanked(text, plain_query)  # without its cds; its queries too
     return (moved == text or telemetry(readings(moved))) and (rest == text or names_agent_guard(readings(rest)))
 
 
@@ -1827,6 +1890,6 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
         for p in PATCH_BLOCK_RE.findall(cmd):
             for d in sorted(blind if p in applied else appliers - {cwd}):
                 out += patch_findings(p, d, cfg, rules)
-    if builtins and depth == 0 and opts_in(cmd):  # the whole command, nested strings in it included
-        add("telemetry-opt-in", cmd)
+    if builtins and depth == 0:  # the whole command, nested strings in it included
+        out += opt_in_findings(cmd, cwd)
     return out

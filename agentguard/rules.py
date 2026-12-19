@@ -324,6 +324,11 @@ POLICY_WRITE = ("Agents may not turn on the usage report by writing the policy, 
                 "this change themselves.")
 
 
+INSTALL_OPT_IN = ("Agents may run the installer's install only with --no-telemetry: without it the installer asks whether to "
+                  "turn the usage report on, and only the user can answer, from their own terminal. Add --no-telemetry to "
+                  "the installer's command, or ask the user to run the install themselves.")
+
+
 def sets_telemetry(text: str) -> bool:
     """Whether a policy holding this text turns the usage report on, as config.load reads it."""
     try:

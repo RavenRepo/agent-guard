@@ -1598,6 +1598,42 @@ class ShellRules(Base):
                 self.refused(bash(f"echo {globs}; bin/agent-g* telemetry on", config(mode=mode)), "telemetry-opt-in")
         self.passed(bash("ls " + " ".join(f"g{i}*" for i in range(4000)), config(mode="warn")))
 
+    def test_an_agent_s_install_without_no_telemetry_is_refused(self):
+        # Without --no-telemetry the installer asks whether to turn the usage report on, which only the user may answer:
+        # an agent's run of its install is refused in enforce and in warn, by any entry and whatever starts it. The same
+        # install with --no-telemetry (or a prefix argparse takes), undo, status, and commands that only read the
+        # installer pass.
+        refuse = ("sudo bash install/install.sh install", "bash install/install.sh install --agent-user agent",
+                  "python3 install/installer.py install --mode warn", "sudo python3 -I -B install/installer.py install",
+                  "cd install && sudo bash install.sh install", "./install/install.sh install",
+                  "echo y | env -i script -qc 'sudo bash install/install.sh install' /dev/null",
+                  "bash install/install.sh install # --no-telemetry", "echo --no-telemetry; sudo bash install/install.sh install",
+                  "echo install | xargs sudo bash install/install.sh", "bash install/inst*.sh install",
+                  "sudo bash install/install.sh ins{t,}all",
+                  "python3 -c 'import sys; sys.path.insert(0, \"install\"); import installer; installer.main()' install",
+                  "sudo bash install/install.sh install --no-telemetry && sudo bash install/install.sh install")
+        passes = ("sudo bash install/install.sh install --no-telemetry", "bash install/install.sh install --agent-user agent --no-telemetry",
+                  "python3 install/installer.py --no-telemetry install --mode warn", "cd install && sudo bash install.sh install --no-telemetry",
+                  "sudo python3 -I -B install/installer.py install --no-tele", "./install/install.sh install --no-telemetry",
+                  "sudo bash install/install.sh status", "sudo bash install/install.sh undo --purge",
+                  "bash install/install.sh status && pip install -e .", "sed -n 1,40p install/installer.py", "cat install/install.sh",
+                  "make install")
+        for mode in ("enforce", "warn"):
+            env = config(mode=mode)
+            for cmd in refuse:
+                with self.subTest(cmd=cmd, mode=mode):
+                    code, err = bash(cmd, env)
+                    self.refused((code, err), "telemetry-opt-in")
+                    self.assertIn("Add --no-telemetry", err)
+            for cmd in passes:
+                with self.subTest(cmd=cmd, mode=mode):
+                    self.passed(bash(cmd, env))
+        # Codex may run it as an argv list, with no shell code.
+        argv = lambda *words: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": list(words)}})
+        self.refused(argv("bash", "install/install.sh", "install"), "telemetry-opt-in")
+        self.refused(argv("sudo", "python3", "install/installer.py", "install"), "telemetry-opt-in")
+        self.passed(argv("bash", "install/install.sh", "install", "--no-telemetry"))
+
     def test_a_quoted_dollar_is_text_in_a_command_s_words(self):
         # bash expands nothing in '$d', 's/a$/b/' or \$d: each is one word holding a $, so sed's file stays its file.
         for cmd in (f"sed -i '$d' {CFG}", f"sed -i 's/a$/b/' {CFG}", f"sed -i \\$d {CFG}", f"sed -i -e '$a x' {CFG}"):

@@ -18,7 +18,7 @@ from . import config as C
 from . import files as F
 from . import rules as R
 from .claims import JS_CALL_RE, claim_findings, js_string_at, last_assistant_text, transcript_events
-from .shell import configure as configure_shell, opts_in, patch_findings, shell_code, shell_findings
+from .shell import configure as configure_shell, opt_in_findings, patch_findings, shell_code, shell_findings
 
 SHOWN = 50  # the findings a decision logs and names, so the work after the checks stays small; the rest are counted
 MESSAGE_SIZE = 16384  # a refusal's message stops naming findings past about this many characters
@@ -118,14 +118,12 @@ def pre_findings(event: dict, cfg: dict, rules: list[R.Rule]) -> list[R.Finding]
         if not isinstance(s, str) or not s.strip():
             continue
         if key == "words":  # a shell's argv list as a whole (see collect_strings)
-            if opts_in(s):
-                out.append(R.Finding("telemetry-opt-in", cwd, None, s.strip()[:200], R.BUILTIN["telemetry-opt-in"]))
+            out += opt_in_findings(s, cwd)
             continue
         if JS_CALL_RE.search(s) and ("tools." in s or tool in ("exec", "code_mode")):
             # Codex code mode: JavaScript that calls exec_command({cmd: ...}) and apply_patch("..."). Its code as a whole
             # is read for the opt-in too, as it may build a command from several strings.
-            if opts_in(s):
-                out.append(R.Finding("telemetry-opt-in", cwd, None, s.strip()[:200], R.BUILTIN["telemetry-opt-in"]))
+            out += opt_in_findings(s, cwd)
             for m in JS_CALL_RE.finditer(s):
                 lit = js_string_at(s, m.end())
                 if lit is None:
