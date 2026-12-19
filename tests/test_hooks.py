@@ -1503,6 +1503,18 @@ class ShellRules(Base):
             with self.subTest(cmd=cmd[:60]):
                 self.passed(bash(cmd))
 
+    def test_telemetry_status_help_passes(self):
+        # status --help prints help and changes nothing, like status; with any other word the command is refused.
+        for env in (None, config(mode="warn")):
+            for cmd in ("agent-guard telemetry status --help", "agent-guard telemetry status -h",
+                        "bin/agent-guard telemetry status --help | grep -i dry", "python3 -m agentguard telemetry status -h"):
+                with self.subTest(cmd=cmd, env=env):
+                    self.passed(bash(cmd, env))
+            for cmd in ("agent-guard telemetry status --help on", "agent-guard telemetry on --help",
+                        "agent-guard telemetry status --config x"):
+                with self.subTest(cmd=cmd, env=env):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+
     def test_telemetry_opt_in_reads_the_command_s_own_variables(self):
         # A variable the command doesn't set is empty; one it sets holds every value its assignments give it, += and
         # assignments later in a loop too; ${X:-v} may be v and ${X:n:m} part of a value. In enforce and in warn; each

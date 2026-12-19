@@ -122,7 +122,8 @@ QUERY_WRAPPERS = {"sudo", "env", "nohup", "time", "nice", "command", "timeout", 
 # What may follow the launcher in a plain query: telemetry commands that turn nothing on, and help and the rules, which
 # only print.
 QUERIES = (["telemetry", "status"], ["telemetry", "off"], ["telemetry", "send", "--dry-run"], ["telemetry"], ["telemetry", "--help"],
-           ["telemetry", "-h"], ["--help"], ["-h"], ["rules"], ["rules", "list"], ["rules", "check"])
+           ["telemetry", "-h"], ["telemetry", "status", "--help"], ["telemetry", "status", "-h"], ["--help"], ["-h"], ["rules"],
+           ["rules", "list"], ["rules", "check"])
 WRITE_FLAGS_RE = re.compile(r"^-[a-zA-Z]*i")
 
 
