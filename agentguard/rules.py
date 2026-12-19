@@ -54,8 +54,8 @@ BUILTIN = {
     "masked-exit": "This hides the check's exit code. Use `set -o pipefail;` before piping, and never `|| true` a check.",
     "test-file-mutation": "Don't delete, move or rewrite committed tests or gate files from the shell.",
     "repo-copy": "Work in your worktree, not a copy under /tmp, so the gates see what you test.",
-    "telemetry-opt-in": "Agents may not turn on the usage report: only the user can opt in, from their own terminal. "
-                        "Ask them to run `agent-guard telemetry on` themselves if they want it.",
+    "telemetry-opt-in": "Agents may run only a plain `agent-guard telemetry status`, `off` or `send --dry-run`: only the user "
+                        "can opt in, from their own terminal. Ask the user to run this command themselves.",
 }
 
 

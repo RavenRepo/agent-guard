@@ -25,7 +25,7 @@ Send the daily usage report? Type y for yes; anything else, or no answer in 60 s
 - A run without a terminal isn't asked and leaves telemetry off. So does a run with `DO_NOT_TRACK`, `AGENT_GUARD_TELEMETRY=0` or `CI` set.
 - `--no-telemetry` answers no without asking. Use it for scripted and fleet installs.
 - Installing with pip never asks and never turns it on.
-- `agent-guard telemetry on` asks the same question, and only on a terminal. Only you can run it: the hooks refuse it from an agent in every folder, in `warn` mode too (the `telemetry-opt-in` rule).
+- `agent-guard telemetry on` asks the same question, and only on a terminal. Only you can run it: the hooks refuse it from an agent in every folder, in `warn` mode too (the `telemetry-opt-in` rule). An agent may run only a plain `agent-guard telemetry status`, `off` or `send --dry-run`; the hooks refuse any other command of an agent's that names agent-guard and the word `telemetry`, even in quoted text, and ask you to run it yourself.
 - Operators may set `"telemetry": true` in the policy of machines they run.
 
 ## Turning it off

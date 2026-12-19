@@ -84,10 +84,23 @@ PROC_SUB = (" A shell or patch tool here reads its input from a process substitu
             "zsh's =( ), or after < <( )), which the hook can't read, so it can't check what it runs: write the commands in the "
             "command itself, or the patch to a file, then apply that file in the next command.")
 PYTHON_RE = re.compile(r"(?:python|pypy)[0-9.]*")
-SHELL_STRINGS = {"sh", "bash", "zsh", "dash", "ksh", "su", "script"}  # run a command string; script(1) on a pseudo-terminal
-STARTERS = {"setsid", "chroot"}  # start the command after their own options (and chroot's new root)
-FIND_RUNS = ("-exec", "-execdir", "-ok", "-okdir")
-SHELL_WORDS = {"!", "{", "if", "then", "elif", "else", "while", "until", "do", "exec"}  # may come before the program
+# What names agent-guard in a command once its quotes are gone (see readings): the launcher by any path, the package by
+# any spelling (agent-guard, agent_guard==0.4, --from=agent-guard) and a value fixed to its option (-cagent-guard), but
+# not a folder of that name nor a longer name holding it (hp-agent-guard-x); and the module, after -m, imported, or in
+# code (("agentguard"), agentguard.cli), but not the package's folder (agentguard/).
+NAME_RES = (re.compile(r"(?<![.-])agent[-_.]guard(?![\w/-])", re.I),
+            re.compile(r"-[A-Za-z]*m\s*agentguard(?![\w/-])|\b(?:import|from)\s+agentguard\b|(?<=[^\s\w/.-])agentguard(?![\w/-])"
+                       r"|(?<![\w/.-])agentguard(?=[^\s\w/-])", re.I))
+# A command whose words xargs or the shell splits at a character it chooses (xargs -d x, -0, IFS=): the names may stand
+# next to any character, so any spelling counts.
+SPLIT_AT_RE = re.compile(r"\bxargs\b[^;&|\n]*\s-(?:[A-Za-z]*[d0]|-delimiter|-null)|\bIFS=")
+ANY_NAME_RE = re.compile(r"agent[-_.]?guard", re.I)
+ANSI_C_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
+ESCAPE_RE = re.compile(r"\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|c(.)|(.))", re.S)
+C_ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+WORD_SPLIT_RE = re.compile(r"[\s;&|()<>`]+")
+QUERY_WRAPPERS = {"sudo", "env", "nohup", "time", "nice", "command", "timeout", "stdbuf"}  # the usual wrappers, before a query
+QUERIES = (["telemetry", "status"], ["telemetry", "off"], ["telemetry", "send", "--dry-run"])
 WRITE_FLAGS_RE = re.compile(r"^-[a-zA-Z]*i")
 
 
@@ -506,83 +519,106 @@ def masked_exit(bare: str) -> bool:
     return False
 
 
-def agent_guard_args(toks: list[str]) -> list[str] | None:
-    """The arguments agent-guard gets if this command starts it: the launcher by any path, `python -m agentguard`, or
-    python running the launcher. None for any other command."""
-    if os.path.basename(toks[0]) == "agent-guard":
-        return toks[1:]
-    if not PYTHON_RE.fullmatch(os.path.basename(toks[0])):
-        return None
-    i = 1
-    while i < len(toks):
-        t, i = toks[i], i + 1
-        if not t.startswith("-") or t == "-":
-            return toks[i:] if os.path.basename(t) == "agent-guard" else None
-        if t == "--check-hash-based-pycs":  # the one long option with a value
-            i += 1
-        if t.startswith("--"):
-            continue
-        for j, ch in enumerate(t[1:], 1):  # short flags may be grouped: -Bm agentguard, -magentguard
-            if ch in "cmWX":  # the four that take a value
-                value = t[j + 1:] or (toks[i] if i < len(toks) else "")
-                i += 0 if t[j + 1:] else 1
-                if ch in "cm":
-                    return toks[i:] if ch == "m" and value in ("agentguard", "agentguard.__main__") else None
-                break
-    return None
+def decode_escapes(text: str) -> str:
+    """text with each backslash escape decoded, as bash reads $'...' and printf its format: \\x61, \\141, \\u0061, \\n."""
+    def one(m: re.Match) -> str:
+        octal, hx, u4, u8, ctl, other = m.groups()
+        if octal or hx or u4 or u8:
+            return chr(min(int(octal, 8) if octal else int(hx or u4 or u8, 16), 0x10FFFF))
+        return chr(ord(ctl) & 0x1F) if ctl else C_ESCAPES.get(other, other)
+    return ESCAPE_RE.sub(one, text)
 
 
-def find_commands(toks: list[str]) -> list[list[str]]:
-    """The commands find's -exec, -execdir, -ok and -okdir run, each up to its ; or its {} +."""
-    found, start = [], None
-    for k, t in enumerate(toks):
-        if start is None:
-            if t in FIND_RUNS:
-                start = k + 1
-        elif t == ";" or (t == "+" and toks[k - 1] == "{}"):
-            found.append(toks[start:k])
-            start = None
-    return found + ([toks[start:]] if start is not None else [])
+def readings(text: str) -> list[str]:
+    """text as the shell may read it once its quotes are gone, at any depth at once: as written and with each run of
+    backslashes as one (a quote inside a quote), each with $'...' decoded or every escape decoded, then quotes and
+    backslashes dropped; and each with the variables the command itself sets put in."""
+    def put_in(t: str) -> str:
+        env = dict(ASSIGN_RE.findall(t))
+        return re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: env.get(m.group(1), m.group()), t)
+    out: list[str] = []
+    for base in dict.fromkeys((text, re.sub(r"\\+", r"\\", text))):
+        for t in (ANSI_C_RE.sub(lambda m: decode_escapes(m.group(1)), base), decode_escapes(base)):
+            t = re.sub(r"\$(?=[\"'])|[\\'\"]", "", t)
+            out += [t, put_in(t)]
+    return list(dict.fromkeys(out))
 
 
-def telemetry_on(toks: list[str], expand=lambda t: t) -> bool:
-    """`agent-guard telemetry on`, however it is started: also from a command string given to a shell, su or script(1),
-    and by a command find runs."""
-    while toks and toks[0] in SHELL_WORDS:
-        toks = toks[1:]
-    # An unknown variable alone expands to nothing; a word holding one, such as a -c string, stays as written.
-    toks = [x if x is not None else t for t, x in ((t, expand(t)) for t in toks)
-            if x is not None or not re.fullmatch(r"\$\{?\w+\}?", t)]
-    lead = next((os.path.basename(t) for t in toks if not re.match(r"^\w+=", t)), "")
-    toks = unwrap(toks)
-    if not toks:
-        return False
-    if lead in WRAPPERS or lead in RUNNERS or lead in STARTERS:  # past their own options (sudo -u x, uv run, chroot /)
-        toks = toks[next((k for k, t in enumerate(map(os.path.basename, toks))
-                          if t in ("agent-guard", "find") or t in SHELL_STRINGS or PYTHON_RE.fullmatch(t)), 0):]
-    args = agent_guard_args(toks)
-    if args is not None:
-        return [a for a in args if not a.startswith("-")][:2] == ["telemetry", "on"]
-    if os.path.basename(toks[0]) in SHELL_STRINGS:
-        for i, t in enumerate(toks[1:], 1):
-            nested = t[len("--command="):] if t.startswith("--command=") else \
-                toks[i + 1] if (t == "--command" or re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", t)) and i + 1 < len(toks) else None
-            if nested is not None:
-                return opts_in(nested, expand)
-    if os.path.basename(toks[0]) == "script":  # BSD and macOS: script [-q] [-t time] file command...
-        i = 1
-        while i < len(toks) and toks[i].startswith("-"):
-            i += 2 if toks[i] == "-t" else 1
-        return telemetry_on(toks[i + 1:], expand)
-    if os.path.basename(toks[0]) == "find":
-        return any(telemetry_on(c, expand) for c in find_commands(toks))
+def mentions(texts: list[str], names: tuple[str, ...]) -> bool:
+    """Whether one of the texts holds a glob word whose last part, with a character of its own, the shell may expand to
+    one of the names (a lone * or ? stands for every file, and patches start with ***). A part too long to read is
+    taken to match."""
+    for t in texts:
+        for w in WORD_SPLIT_RE.split(t):
+            last = re.sub(r"\*+", "*", w.rsplit("/", 1)[-1])
+            if "*" in last or "?" in last or "[" in last:
+                if re.sub(r"\[[^\]]*\]?|[*?]", "", last) and (len(last) > 4096 or any(fnmatch.fnmatchcase(n, last) for n in names)):
+                    return True
     return False
 
 
-def opts_in(line: str, expand=lambda t: t) -> bool:
-    """Whether a command line runs `agent-guard telemetry on`: in any of its commands as the shell splits them, only at
-    operators outside quotes (see split_quoted), each read with its redirections apart (see command_parts)."""
-    return any(telemetry_on(list(parts(seg)[0]), expand) for seg in split_quoted(CONTINUED_RE.sub(r"\1", line))[0])
+def names_agent_guard(texts: list[str]) -> bool:
+    return any(r.search(t) for t in texts for r in NAME_RES) or mentions(texts, ("agent-guard", "agentguard")) or any(
+        SPLIT_AT_RE.search(t) and ANY_NAME_RE.search(t) for t in texts)
+
+
+def plain_query(seg: str) -> bool:
+    """A command the hook reads in full as exactly `agent-guard telemetry status`, `off` or `send --dry-run`: the launcher
+    by any path, `python -m agentguard` or python running the launcher, after literal assignments and the usual wrappers
+    (sudo, env, nohup, time, nice, timeout ...) with options that take no value; no word the shell expands, a glob or
+    brace may change, or that holds a blank; and no input but the terminal's."""
+    try:
+        words, live, redirs = command_parts(seg)
+    except ValueError:
+        return False
+    if any(live) or any(re.search(r"[*?\[\]{}\s]", w) for w in words) or any(re.match(r"(?:\d*|\{\w+\})<", r) for r in redirs):
+        return False
+    i = 0
+    while i < len(words) and re.match(r"[A-Za-z_]\w*=", words[i]):
+        i += 1
+    while i < len(words) and os.path.basename(words[i]) in QUERY_WRAPPERS:
+        env, i = os.path.basename(words[i]) == "env", i + 1
+        while i < len(words) and (re.fullmatch(r"\d+[smhd]?", words[i]) or (re.match(r"[A-Za-z_]\w*=", words[i]) if env
+                                                                           else re.fullmatch(r"-[A-Za-z]+", words[i]))):
+            i += 1
+    rest = list(words[i:])
+    if rest and PYTHON_RE.fullmatch(os.path.basename(rest[0])):
+        j = 1
+        while j < len(rest) and re.fullmatch(r"-[BEIOSsu]+", rest[j]):  # options that take no value and run nothing else
+            j += 1
+        rest = ["agent-guard", *rest[j + 2:]] if rest[j:j + 2] == ["-m", "agentguard"] else rest[j:]
+    return bool(rest) and os.path.basename(rest[0]) == "agent-guard" and rest[1:] in QUERIES
+
+
+def opts_in(cmd: str) -> bool:
+    """Whether a command may run agent-guard's telemetry commands: it names agent-guard (see NAME_RES) and holds the word
+    telemetry, as the shell may read it at any depth (see readings), or a glob that may expand to either. A command of
+    the shell's own reading that is a plain query (see plain_query) doesn't count as naming it, and a cd, which starts
+    no program, doesn't count at all. A command that builds its words at run time, from variables or another program's output, is the
+    general limit of reading commands before they run."""
+    text = CONTINUED_RE.sub(r"\1", cmd)
+    telemetry = lambda texts: any("telemetry" in t.lower() for t in texts) or mentions(texts, ("telemetry",))
+    whole = readings(text)
+    if not (telemetry(whole) and names_agent_guard(whole)):
+        return False
+    cds, queries, at = [], [], 0  # where each stands in text
+    for seg in split_quoted(text)[0]:
+        seg = seg.strip()
+        words, live, _ = parts(seg) if seg else ((), (), ())
+        cd = bool(words) and words[0] in ("cd", "pushd", "popd") and not any(live)
+        k = text.find(seg, at) if cd or (seg and plain_query(seg)) else -1
+        if k >= 0:
+            (cds if cd else queries).append((k, k + len(seg)))
+            at = k + len(seg)
+
+    def blank(spans: list[tuple[int, int]]) -> str:
+        out, last = [], 0
+        for a, b in sorted(spans):
+            out += [text[last:a], " " * (b - a)]
+            last = b
+        return "".join(out) + text[last:]
+    moved, rest = (blank(cds), blank(cds + queries)) if cds or queries else (text, text)  # without its cds; its queries too
+    return (moved == text or telemetry(readings(moved))) and (rest == text or names_agent_guard(readings(rest)))
 
 
 def patch_findings(text: str, cwd: str, cfg: dict, rules: list[Rule], reverse: bool = False,
@@ -1430,7 +1466,6 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
     marked = TOPLEVEL_RE.sub(lambda m: "\x01" * len(m.group()), strip_heredocs("".join(plain) + cmd[last:], docs))
     cases = [m.start() for m in re.finditer(r"\bcase\b", marked)]
     odd = [m.start() for m in re.finditer(r"[\"'`\\#]", marked)]
-    opted = False  # a command here runs `agent-guard telemetry on`
     # The shell's reading, then the quote-blind split too, so that a quote this reader gets wrong hides no command.
     for quote_blind, (segs, ops) in enumerate((split_quoted(marked), split_ops(marked))):
         # The folders the next command may run in; those it runs in if a cd before it failed (after a ;, || or newline,
@@ -1446,8 +1481,6 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
         proc_fed, procs = False, 0  # procs: how many of them are process substitutions
         # The files the commands before this one in this reading may write. named_key changes with named, for seen.
         named, (_, named_any), named_key = set(earlier[0]), earlier, 0
-        opted = opted or (not quote_blind and any(  # the shell's own split only (see opts_in)
-            telemetry_on(list(parts(CONTINUED_RE.sub(r"\1", seg))[0]), expand) for seg in segs))
         starts = [0, *itertools.accumulate(len(s) + len(o) for s, o in zip(segs, ops, strict=False))]  # where each starts in shell
         # The quote-blind split has no ( ) or ` `: it ends a subshell where the shell's reading does, if reliable there.
         # Past any other close, its cds hold (strict).
@@ -1557,6 +1590,6 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
         for p in PATCH_BLOCK_RE.findall(cmd):
             for d in sorted(blind if p in applied else appliers - {cwd}):
                 out += patch_findings(p, d, cfg, rules)
-    if opted:
-        add("telemetry-opt-in", shell)
+    if builtins and depth == 0 and opts_in(cmd):  # the whole command, nested strings in it included
+        add("telemetry-opt-in", cmd)
     return out
