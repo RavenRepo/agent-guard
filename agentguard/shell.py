@@ -638,10 +638,10 @@ def braced(text: str) -> str:
 
 
 def readings(text: str) -> list[str]:
-    """text as the shell may read it once its quotes are gone, at any depth at once: as written and with each run of
-    backslashes as one (a quote inside a quote), each with $'...' decoded or every escape decoded, then quotes and
-    backslashes dropped; each with the variables the command itself sets put in; and each with its braces expanded
-    (see braced), with its quotes and with none."""
+    """text as the shell may read it, at any depth at once: as written and with each run of backslashes as one (a quote
+    inside a quote), each with $'...' decoded or every escape decoded, with its quotes (the module's name in code, as in
+    ( 'agentguard' )) and with quotes and backslashes dropped; each with the variables the command itself sets put in;
+    and each with its braces expanded (see braced), with its quotes and with none."""
     def put_in(t: str) -> str:
         env = dict(ASSIGN_RE.findall(t))
         return re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: env.get(m.group(1), m.group()), t)
@@ -649,7 +649,7 @@ def readings(text: str) -> list[str]:
     for base in dict.fromkeys((text, re.sub(r"\\+", r"\\", text))):
         for t in dict.fromkeys((ANSI_C_RE.sub(lambda m: decode_escapes(m.group(1)), base), decode_escapes(base))):
             bare = re.sub(r"\$(?=[\"'])|[\\'\"]", "", t)
-            out += [bare, put_in(bare), braced(bare)]
+            out += [t, bare, put_in(bare), braced(bare)]
             if bare != t:  # the quotes keep their blanks and commas in a word
                 out.append(re.sub(r"\$(?=[\"'])|[\\'\"]", "", braced(t)))
     return list(dict.fromkeys(out))

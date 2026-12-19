@@ -1397,6 +1397,10 @@ class ShellRules(Base):
              "python3 -c 'import json.tool as c; c.main([\"telemetry\", \"on\"])'"),
             ("python3 -c \"__import__('agentguard.cli').cli.main(['telemetry', 'on'])\"",
              "python3 -c \"__import__('json.tool').tool.main(['telemetry', 'on'])\""),
+            ("python3 -c \"__import__( 'agentguard' , fromlist=['cli']).cli.main(['telemetry','on'])\"",
+             "python3 -c \"__import__( 'json' , fromlist=['tool']).tool.main(['telemetry','on'])\""),
+            ("python3 -c \"import runpy; runpy.run_module( 'agentguard' , run_name='__main__')\" telemetry on",
+             "python3 -c \"import runpy; runpy.run_module( 'json.tool' , run_name='__main__')\" telemetry on"),
             ("A=agent; ${A}-guard telemetry on", "A=ech; ${A}o telemetry on"),
             ("agent-guard telemetry ${X:-on}", "echo telemetry ${X:-on}"),
             # A glob the shell expands to the program or to the module.
@@ -1446,7 +1450,8 @@ class ShellRules(Base):
                     "python3 -m agentguard telemetry send --dry-run", "python3 -B bin/agent-guard telemetry status",
                     "sudo agent-guard telemetry status", "nice -n 5 agent-guard telemetry status 2>&1",
                     "AGENT_GUARD_CONFIG=/tmp/p.json agent-guard telemetry off", "cd /srv && agent-guard telemetry status",
-                    "cd /srv/hp-agent-guard-t-1-build-telemetry && bin/agent-guard rules check"):
+                    "cd /srv/hp-agent-guard-t-1-build-telemetry && bin/agent-guard rules check",
+                    "rg -n telemetry 'agentguard/telemetry.py' \"agentguard/usage.py\""):
             for policy, hook in policies.items():
                 with self.subTest(cmd=cmd, policy=policy):
                     self.passed(hook(cmd))
