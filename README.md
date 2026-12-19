@@ -60,7 +60,7 @@ There are 25 data-driven rules, plus 8 built-in rules; run `agent-guard rules` f
 ## Quick start
 
 ```sh
-git clone --branch v0.3.3 https://github.com/RavenRepo/agent-guard.git && cd agent-guard
+git clone --branch v0.3.4 https://github.com/RavenRepo/agent-guard.git && cd agent-guard
 tests/run.sh                                  # rule self-test plus the test suite
 bin/agent-guard rules                         # what it refuses
 echo '{"tool_name":"Bash","cwd":".","tool_input":{"command":"pnpm test || true"}}' | bin/agent-guard hook pre; echo "exit $?"
@@ -79,7 +79,7 @@ pipx install ravenrepo-agent-guard
 agent-guard selftest
 ```
 
-The `agent-guard` package on PyPI is a different project. To install from this repository instead, use a release tag: `pipx install git+https://github.com/RavenRepo/agent-guard.git@v0.3.3`.
+The `agent-guard` package on PyPI is a different project. To install from this repository instead, use a release tag: `pipx install git+https://github.com/RavenRepo/agent-guard.git@v0.3.4`.
 
 **Upgrading from 0.3.1 or earlier,** whose package was named `agent-guard`: remove it first, because both packages install the `agent-guard` command. With pipx, run `pipx uninstall agent-guard` before `pipx install ravenrepo-agent-guard`; otherwise pipx leaves the command pointing at the old version. In a shared virtual environment, run `pip uninstall agent-guard` before installing the new package; uninstalling it afterwards removes the command the two share. Then check that `agent-guard version` prints the new version.
 
@@ -123,7 +123,7 @@ Add the runner scan to your full check, so a shortcut that slipped past the hook
   with:
     fetch-depth: 0
     persist-credentials: false
-- run: pipx run --spec ravenrepo-agent-guard==0.3.3 agent-guard scan origin/main
+- run: pipx run --spec ravenrepo-agent-guard==0.3.4 agent-guard scan origin/main
 ```
 
 ## Grow the rules
@@ -149,13 +149,13 @@ See [docs/ADDING-RULES.md](https://github.com/RavenRepo/agent-guard/blob/main/do
 ## FAQ
 
 **Does it send anything anywhere?**
-Not from the hooks or the runner scan: they make no network calls. `prove` runs the clients against scripted models on loopback. A guarded build launches Claude Code, which talks to whatever model you have configured for it. The event log holds rule ids, paths, line numbers and hashes, and each event's host name, session id, working directory, tool and, for a subagent, agent id, never your code.
+Not from the hooks or the runner scan: they make no network calls. `prove` runs the clients against scripted models on loopback. A guarded build launches Claude Code, which talks to whatever model you have configured for it. The event log holds rule ids, paths, line numbers and hashes (for at most 50 findings an event, and a count of the rest; a path over 4,096 characters as its start, its end and its sha256), and each event's host name, session id, working directory, tool and, for a subagent, agent id, never your code.
 
 **How much does it slow the agent down?**
 One short-lived process per tool call: about 120 ms median on a laptop, mostly Python start-up.
 
 **What if the guard itself has a bug?**
-It fails open. The action proceeds and the error is logged, so a guard bug never stops every agent. The runner scan is the backstop.
+The error is logged, as its type and the line that raised it, never the payload. In `enforce` mode the PreToolUse hook then refuses the call, since it didn't check it, and tells the agent to report it if it repeats or to switch to `warn` mode. In `warn` mode the call proceeds. The Stop hook lets the turn end in either mode, as refusing it could loop. The runner scan is the backstop.
 
 **How do I stop an agent from claiming "all tests pass" when they don't?**
 The Stop hook checks the final message against what actually ran. A tests claim needs a passing test run after the last code edit; printed text such as `rc=0` doesn't count. A claim that stays unbacked is recorded as unresolved, so your controller can refuse to mark the work done.

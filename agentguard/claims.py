@@ -81,7 +81,7 @@ def transcript_events(path: str, must_read: bool = False) -> list[tuple[str, dic
         for line in fh:
             try:
                 o = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):  # not JSON, or nested too deep to decode: the rest is still judged
                 continue
             if not isinstance(o, dict):
                 continue
@@ -148,7 +148,7 @@ def _function_command(raw: str, name: str) -> str:
         return ""
     try:
         args = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return raw
     cmd = args.get("cmd") or args.get("command") if isinstance(args, dict) else None
     if isinstance(cmd, list):
@@ -179,6 +179,7 @@ def evidence_state(events: list[tuple[str, dict]], kinds: set[str]) -> tuple[int
 
 def claim_findings(text: str, events: list[tuple[str, dict]], rules: list[Rule], builtins: bool = True) -> list[Finding]:
     out: list[Finding] = []
+    states: dict[str, tuple[int, int, int]] = {}  # evidence_state per claim kind: one reading of the transcript each
     for r in (r for r in rules if r.kind == "claim"):
         hits = [m for m in r.pattern.finditer(text) if not NEGATION_RE.search(text[max(0, m.start() - 60):m.start()])]
         if not hits:
@@ -188,7 +189,9 @@ def claim_findings(text: str, events: list[tuple[str, dict]], rules: list[Rule],
             continue
         for hit in hits:
             kind = claim_kind(hit.group(0))
-            last_edit, last_ok, last_fail = evidence_state(events, SATISFIES[kind])
+            if kind not in states:
+                states[kind] = evidence_state(events, SATISFIES[kind])
+            last_edit, last_ok, last_fail = states[kind]
             if last_ok <= last_edit or last_ok < last_fail:
                 need = " or ".join(sorted(SATISFIES[kind]))
                 detail = (f"no {need} check passed after the last code edit" if last_ok <= last_edit

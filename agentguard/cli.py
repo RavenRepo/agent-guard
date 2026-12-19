@@ -137,7 +137,7 @@ def cmd_verdicts(args) -> int:
     # The default folder is not where a rejected (or unreadable) state_dir kept its verdicts: don't report it as clear.
     bad = [e for e in cfg["_errors"] if e.startswith(("state_dir ", cfg["_path"] + ": "))]
     if bad:
-        print(f"agent-guard verdicts: not checked, the policy's state_dir can't be used: {bad[0].rsplit('; using', 1)[0]}",
+        print(f"agent-guard verdicts: not checked, the policy's state_dir can't be used: {bad[0].rsplit('; ', 1)[0]}",
               file=sys.stderr)
         return 2
     folder = os.path.join(os.path.expanduser(cfg.get("state_dir") or C.DEFAULTS["state_dir"]), "verdicts")
@@ -192,7 +192,7 @@ def cmd_replay(args) -> int:
             return 2
         rules = [r for r in rules if r.id in args.rule]
     chosen = lambda found: [x for x in found if not args.rule or x.rule in args.rule]  # built-in rules always run: filter what they find
-    F.read_file = lambda p: ""  # judge each Write as new content: the files on disk have moved on since
+    F.read_file = lambda p, decides=False: ""  # judge each Write as new content: the files on disk have moved on since
     since = args.since
     calls, hits, claims, ex = collections.Counter(), collections.Counter(), collections.Counter(), collections.defaultdict(list)
     refused_calls = refused_turns = turns = 0

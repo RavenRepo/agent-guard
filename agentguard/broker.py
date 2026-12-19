@@ -73,7 +73,7 @@ def check_write_grant(path):
                        "*.snap", "package.json", "*lock.json", "*lock.yaml", "*.lock", "go.mod", "go.sum",
                        "pyproject.toml", "cargo.toml", "tsconfig*.json", "jsconfig*.json", "*.config.*",
                        ".eslint*", ".git*", "*ignore", ".prettier*", "lefthook*", "turbo.json", "agents.md")
-    require(protected_dirs.isdisjoint(parts) and
+    require(protected_dirs.isdisjoint(parts) and not F.is_gate_config(path) and
             not any(fnmatch.fnmatchcase(parts[-1], pattern) for pattern in protected_files),
             f"protected build input: {path}")
 

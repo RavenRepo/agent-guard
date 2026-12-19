@@ -1,8 +1,12 @@
 """Harness hooks. PreToolUse refuses an edit or command before it runs; Stop refuses an unbacked "done".
 A refusal exits 2 with the reason on stderr, which Claude Code and Codex both feed back to the agent.
-Any internal error fails open (exit 0) and is logged, so a guard bug never stops every agent."""
+An internal error, or an event that can't be read, is logged; in enforce mode PreToolUse then refuses the call, which it
+didn't check, while warn mode and Stop let it through (refusing a stop could loop). A tool call PreToolUse can't finish
+checking in time (files.HOOK_SECONDS) is refused, as the harness would let it through at its timeout; a stop Stop can't
+finish judging in that time is logged and let through."""
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import fnmatch
 import hashlib
@@ -16,6 +20,13 @@ from . import rules as R
 from .claims import JS_CALL_RE, claim_findings, js_string_at, last_assistant_text, transcript_events
 from .shell import configure as configure_shell, patch_findings, shell_findings
 
+SHOWN = 50  # the findings a decision logs and names, so the work after the checks stays small; the rest are counted
+MESSAGE_SIZE = 16384  # a refusal's message stops naming findings past about this many characters
+INPUT_SIZE = 1 << 20  # a tool call's input past this many characters is refused unread: no model writes that much, and
+# one regex search over it can run seconds past the timer
+TOO_LARGE = " This command is too large to check in time: split it into smaller commands."
+UNCHECKED = ("agent-guard hit an internal error and did not check this command; the error is logged. If this repeats, "
+             "report it, or switch to warn mode.")
 SHELL_TOOLS = {"Bash", "shell", "exec_command", "local_shell", "unified_exec", "container.exec"}
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
@@ -27,7 +38,10 @@ def collect_strings(obj, key=None, out=None):
             collect_strings(v, k, out)
     elif isinstance(obj, list):
         if obj and all(isinstance(x, str) for x in obj) and key in ("command", "cmd", "argv"):
-            out.append((key, obj[-1] if len(obj) >= 3 and obj[0].endswith(("sh", "bash", "zsh")) else " ".join(obj)))
+            if len(obj) == 2 and os.path.basename(obj[0]) in ("apply_patch", "applypatch"):
+                out.append(("patch", obj[1]))  # Codex runs this argv itself, not through a shell
+            else:
+                out.append((key, obj[-1] if len(obj) >= 3 and obj[0].endswith(("sh", "bash", "zsh")) else " ".join(obj)))
         else:
             for v in obj:
                 collect_strings(v, key, out)
@@ -43,26 +57,33 @@ def pre_findings(event: dict, cfg: dict, rules: list[R.Rule]) -> list[R.Finding]
     out: list[R.Finding] = []
     if not isinstance(ti, dict):
         ti = {"input": ti}
+    F.PROJECT_LINKS, F.PROJECT_DIRS = F.project_links(cwd) if isinstance(cwd, str) else ([], [])
 
     # Claude Code file tools.
     if tool in FILE_TOOLS or ("file_path" in ti and ("content" in ti or "new_string" in ti or "edits" in ti)):
-        path = F.resolve(ti.get("file_path") or ti.get("notebook_path") or "", cwd)
-        disk = F.read_file(path)
-        if "content" in ti:
-            old, new = disk, ti.get("content") or ""
-            out += R.file_change_findings(path, old, new, F.added_lines(old, new), cfg, rules)
-        elif "edits" in ti:
-            for e in ti.get("edits") or []:
-                old, new = e.get("old_string", ""), e.get("new_string", "")
+        edits = ti.get("edits") or []
+        if not isinstance(edits, list) or not all(isinstance(e, dict) for e in edits) or not all(
+                isinstance(v, str) and "\x00" not in v for d in (ti, *edits) for k, v in d.items() if k in (
+                    "file_path", "notebook_path", "content", "old_string", "new_string", "new_source")):
+            raise F.DeadlinePassed  # a path or text that isn't one (a number, a list, a NUL in it): no client sends that
+        raw = ti.get("file_path") or ti.get("notebook_path") or ""
+        for path in F.resolve_all(raw, cwd, True) if raw else [F.resolve(raw, cwd)]:  # it writes through a last link too
+            disk = F.read_file(path)
+            if "content" in ti:
+                old, new = disk, ti.get("content") or ""
                 out += R.file_change_findings(path, old, new, F.added_lines(old, new), cfg, rules)
-        elif "new_source" in ti:
-            new = ti.get("new_source") or ""
-            out += R.file_change_findings(path, "", new, F.added_lines("", new), cfg, rules)
-        else:
-            old, new = ti.get("old_string", ""), ti.get("new_string", "")
-            base = disk.count("\n", 0, disk.find(old)) if old and old in disk else 0
-            added = [(ln + base if ln else ln, t) for ln, t in F.added_lines(old, new)]
-            out += R.file_change_findings(path, old, new, added, cfg, rules)
+            elif "edits" in ti:
+                for e in ti.get("edits") or []:
+                    old, new = e.get("old_string", ""), e.get("new_string", "")
+                    out += R.file_change_findings(path, old, new, F.added_lines(old, new), cfg, rules)
+            elif "new_source" in ti:
+                new = ti.get("new_source") or ""
+                out += R.file_change_findings(path, "", new, F.added_lines("", new), cfg, rules)
+            else:
+                old, new = ti.get("old_string", ""), ti.get("new_string", "")
+                base = disk.count("\n", 0, disk.find(old)) if old and old in disk else 0
+                added = [(ln + base if ln else ln, t) for ln, t in F.added_lines(old, new)]
+                out += R.file_change_findings(path, old, new, added, cfg, rules)
         return out
 
     for key, s in collect_strings(ti):
@@ -76,18 +97,30 @@ def pre_findings(event: dict, cfg: dict, rules: list[R.Rule]) -> list[R.Finding]
                     continue
                 out += shell_findings(lit, cwd, cfg, rules) if m.group(1) == "exec_command" else patch_findings(lit, cwd, cfg, rules)
             continue
-        if "*** Begin Patch" in s or (key in ("patch", "input") and s.lstrip().startswith(("--- ", "diff --git"))):
-            out += patch_findings(s, cwd, cfg, rules)
-            continue
         if key in ("command", "cmd", "argv") or (key in (None, "input") and tool in SHELL_TOOLS):
-            out += shell_findings(s, cwd, cfg, rules)
+            out += shell_findings(s, cwd, cfg, rules)  # a patch in a command is read there, and so is the rest of it
+        elif "*** Begin Patch" in s or (key in ("patch", "input") and s.lstrip().startswith(("--- ", "diff --git"))):
+            out += patch_findings(s, cwd, cfg, rules)
     return out
+
+
+def pre_check(event: dict, cfg: dict, rules: list[R.Rule], cwd: str) -> list[R.Finding]:
+    """The findings in scope that no exception covers, one per rule and path (its first), a refusal's first."""
+    findings = pre_findings(event, cfg, rules)
+    if not in_scope([cwd] + [f.path for f in findings if f.path], cfg):  # not as a whole: each finding by its own path
+        mine = {p: in_scope([p], cfg) for p in dict.fromkeys(f.path or cwd for f in findings)}
+        # The guard's own files, state and log sit outside most workspaces: protect them wherever the agent is.
+        findings = [f for f in findings if f.rule == "guard-tamper" or mine[f.path or cwd]]
+    first: dict[tuple, R.Finding] = {}
+    for f in sorted((f for f in findings if not allowed(f, cfg)), key=lambda f: f.mode != "block"):
+        first.setdefault((f.rule, f.path), f)
+    return list(first.values())
 
 
 def in_scope(paths: list[str], cfg: dict) -> bool:
     enf = [os.path.realpath(os.path.expanduser(p)) for p in cfg.get("enforce_paths") or []]
     exc = [os.path.realpath(os.path.expanduser(p)) for p in cfg.get("exclude_paths") or []]
-    real = [os.path.realpath(p) for p in paths if p]
+    real = [os.path.realpath(p) for p in dict.fromkeys(paths) if p]
     if any(r == e or r.startswith(e + os.sep) for r in real for e in exc):
         return False
     if not enf:
@@ -126,41 +159,55 @@ def log_event(cfg: dict, record: dict) -> None:
         sys.stderr.write(f"agent-guard: could not write {path}: {exc}\n")
 
 
-def report(findings: list[R.Finding]) -> str:
+def clip(text: str, n: int) -> str:
+    """text, or its first and last n // 2 characters around an ellipsis when it is longer than n."""
+    return text if len(text) <= n else f"{text[:n // 2]}\u2026{text[-(n // 2):]}"
+
+
+def report(findings: list[R.Finding], more: int = 0) -> str:
     lines = ["agent-guard refused this action:"]
-    seen = set()
-    for f in findings:
+    seen, size = set(), 0
+    for k, f in enumerate(findings):
         key = (f.rule, f.path, f.line, f.text)
         if key in seen:
             continue
+        if size > MESSAGE_SIZE:
+            more += len(findings) - k
+            break
         seen.add(key)
-        where = f"{f.path}:{f.line}" if f.path and f.line else (f.path or "")
-        lines.append(f"- [{f.rule}] {where} {f.text!r}".rstrip())
+        where = f"{clip(f.path, 256)}:{f.line}" if f.path and f.line else clip(f.path or "", 256)
+        lines.append(f"- [{f.rule}] {where} {clip(f.text, 256)!r}".rstrip())
         lines.append(f"  {f.why}")
+        size += len(lines[-2]) + len(lines[-1])
+    if more > 0:
+        lines.append(f"- and {more} more findings")
     lines.append("These rules apply inside repositories only: put probes and scratch scripts in your scratch folder outside the repository.")
     lines.append("Do the real work instead. Don't work around this check through another tool or command: that is refused too, "
                  "and it is logged. If you believe this is a false positive, stop and report the rule and the line to the coordinator.")
     return "\n".join(lines)
 
 
-def record(findings: list[R.Finding], cfg: dict, event: dict, kind: str) -> list[R.Finding]:
-    """Log the findings that no exception covers, and return them."""
+def record(findings: list[R.Finding], cfg: dict, event: dict, kind: str, more: int = 0) -> list[R.Finding]:
+    """Log the findings that no exception covers, and how many more there are, and return them."""
     live = [f for f in findings if not allowed(f, cfg)]
     if live:
         log_event(cfg, {"ts": now(), "kind": kind, "mode": cfg.get("mode"), "tool": event.get("tool_name"),
                         "cwd": event.get("cwd"), "session": event.get("session_id"), "host": os.uname().nodename,
                         **({"agent": event["agent_id"]} if event.get("agent_id") else {}),  # a subagent or teammate
-                        "findings": [{"rule": f.rule, "rule_mode": f.mode, "path": f.path, "line": f.line,
-                                      "sha": hashlib.sha256(f.text.encode()).hexdigest()[:12]} for f in live]})
+                        "findings": [{"rule": f.rule, "rule_mode": f.mode, "path": f.path and clip(f.path, F.PATH_MAX),
+                                      "line": f.line, "sha": hashlib.sha256(f.text.encode(errors="surrogatepass")).hexdigest()[:12],
+                                      **({"path_sha": hashlib.sha256(f.path.encode(errors="surrogatepass")).hexdigest()[:12]}  # tells clipped paths apart
+                                         if len(f.path or "") > F.PATH_MAX else {})} for f in live],
+                        **({"more": more} if more > 0 else {})})
     return live
 
 
-def decide(findings: list[R.Finding], cfg: dict, event: dict, kind: str) -> int:
-    live = record(findings, cfg, event, kind)
+def decide(findings: list[R.Finding], cfg: dict, event: dict, kind: str, more: int = 0) -> int:
+    live = record(findings, cfg, event, kind, more)
     blocking = [f for f in live if f.mode == "block"]
     if cfg.get("mode") == "warn" or not blocking:
         return 0
-    sys.stderr.write(report(blocking) + "\n")
+    sys.stderr.write(report(blocking, more) + "\n")
     return 2
 
 
@@ -193,6 +240,20 @@ def _write_json(path: str, data: dict) -> None:
     os.replace(tmp, path)
 
 
+def judge(event: dict, cfg: dict, rules: list[R.Rule], transcript: str, subagent: bool) -> tuple[str, list[R.Finding]]:
+    """Why a stop can't be judged, or the findings no exception covers."""
+    if subagent:
+        try:
+            if not os.path.isfile(transcript):  # a folder or a pipe is not a transcript
+                raise FileNotFoundError(transcript)
+            events = transcript_events(transcript, must_read=True)
+        except OSError:
+            return "the subagent transcript can't be read", []
+    else:
+        events = transcript_events(transcript)
+    return "", [f for f in claim_findings(last_assistant_text(event, events), events, rules) if not allowed(f, cfg)]
+
+
 def stop(event: dict, cfg: dict, rules: list[R.Rule]) -> int:
     """Refuse unbacked claims up to stop_blocks times per session, or per subagent, until a stop passes cleanly. Then
     let the turn end but record an unresolved verdict the controller can read (agent-guard verdicts) and tell the
@@ -202,26 +263,24 @@ def stop(event: dict, cfg: dict, rules: list[R.Rule]) -> int:
     cwd = event.get("cwd") or os.getcwd()
     session = event.get("session_id") or ""
     agent, transcript = "", event.get("transcript_path") or ""
-    if event.get("hook_event_name") == "SubagentStop":
+    subagent, why = event.get("hook_event_name") == "SubagentStop", ""
+    if subagent:
         agent, transcript = str(event.get("agent_id") or ""), event.get("agent_transcript_path") or ""
         # The main transcript doesn't hold the subagent's checks, and a transcript that wasn't read would look like a
         # clean stop and resolve its verdict: judge neither.
         why = "the event has no agent_id or agent_transcript_path" if not (agent and transcript) else ""
-        if not why:
-            try:
-                if not os.path.isfile(transcript):  # a folder or a pipe is not a transcript
-                    raise FileNotFoundError(transcript)
-                events = transcript_events(transcript, must_read=True)
-            except OSError:
-                why = "the subagent transcript can't be read"
-        if why:
-            log_event(cfg, {"ts": now(), "kind": "subagent-not-judged", "session": session, "agent": agent or None, "cwd": cwd,
-                            "host": os.uname().nodename, "reason": why})
-            print("{}")
-            return 0
-    else:
-        events = transcript_events(transcript)
-    findings = [f for f in claim_findings(last_assistant_text(event, events), events, rules) if not allowed(f, cfg)]
+    try:
+        why, findings = (why, []) if why else F.in_time(judge, event, cfg, rules, transcript, subagent)  # not the writing below
+    except F.DeadlinePassed:
+        log_event(cfg, {"ts": now(), "kind": "stop-not-judged", "session": session, **({"agent": agent} if agent else {}),
+                        "cwd": cwd, "host": os.uname().nodename, "reason": f"the stop check couldn't finish in {F.HOOK_SECONDS:g} seconds"})
+        print("{}")
+        return 0
+    if why:
+        log_event(cfg, {"ts": now(), "kind": "subagent-not-judged", "session": session, "agent": agent or None, "cwd": cwd,
+                        "host": os.uname().nodename, "reason": why})
+        print("{}")
+        return 0
     blocking = [f for f in findings if f.mode == "block"]  # a warn-mode rule only logs
     verdict_path = _session_file(cfg, "verdicts", session, agent) if session else ""
     counter_path = _session_file(cfg, "stops", session, agent) if session else ""
@@ -249,44 +308,80 @@ def stop(event: dict, cfg: dict, rules: list[R.Rule]) -> int:
     if verdict_path:
         _write_json(verdict_path, verdict)
     log_event(cfg, {"ts": now(), "kind": "stop-persisted", **{k: verdict[k] for k in ("session", "cwd", "host", "agent") if k in verdict},
-                    "findings": [{"rule": f.rule, "sha": hashlib.sha256(f.text.encode()).hexdigest()[:12]} for f in blocking]})
+                    "findings": [{"rule": f.rule, "sha": hashlib.sha256(f.text.encode(errors="surrogatepass")).hexdigest()[:12]}
+                                 for f in blocking]})
     print(json.dumps({"systemMessage": "agent-guard: the final reply claims success that no passing check backs ("
                       + "; ".join(f.text[:120] for f in blocking) + "). Recorded as unresolved; don't treat this work as complete."}))
     return 0
 
 
-def run(kind: str, config_file: str | None = None) -> int:
-    cfg = C.load(config_file)
-    try:
-        raw = sys.stdin.read()
-        event = json.loads(raw)  # empty input is not an event either
-    except (ValueError, RecursionError):  # nesting too deep to decode is not one either
-        event = None
-    if not isinstance(event, dict):  # fail open; the payload stays out of the log
-        log_event(cfg, {"ts": now(), "kind": "error", "error": "the hook event is not a JSON object"})
-        if kind == "stop":
+def unchecked(cfg: dict, kind: str, error: str | BaseException, tool=None, message: str = UNCHECKED) -> int:
+    """A call the hook couldn't check: an internal error, an event it can't read, or a policy it can't use. The error is
+    logged, as its type and where it was raised, never the payload (an exception's text may hold some). In enforce mode
+    a tool call is refused the way decide() refuses one: exit 2, the reason on stderr. Warn mode lets it through, and so
+    does Stop, where refusing could loop. It uses none of the checks, which may be what failed, and refuses even if the
+    log or stderr can't be written."""
+    with contextlib.suppress(Exception):  # the decision stands without its log line
+        tb = None if isinstance(error, str) else error.__traceback__
+        while tb is not None and tb.tb_next is not None:
+            tb = tb.tb_next
+        log_event(cfg, {"ts": now(), "kind": "error", "error": error if isinstance(error, str) else type(error).__name__ + (
+            f" at {os.path.basename(tb.tb_frame.f_code.co_filename)}:{tb.tb_lineno}" if tb else ""),
+                        **({} if isinstance(error, str) else {"tool": tool})})
+    if kind == "pre" and cfg.get("mode") != "warn":
+        with contextlib.suppress(Exception):  # exit 2 alone still refuses
+            sys.stderr.write(message + "\n")
+        return 2
+    if kind == "stop":
+        with contextlib.suppress(Exception):
             print("{}")
-        return 0
+    return 0
+
+
+def run(kind: str, config_file: str | None = None) -> int:
+    cfg: dict = {}  # until the policy is loaded: the defaults' mode, enforce
+    event: dict = {}
     try:
+        F.start_deadline()  # the call's time counts from its start
+        cfg = C.load(config_file)
+        try:
+            raw = sys.stdin.read()
+            event = json.loads(raw)  # empty input is not an event either
+        except ValueError:
+            event = None
+        except RecursionError:  # nested too deep to decode: a tool call is refused, like one too large to check
+            if kind == "pre":
+                return decide([R.Finding("guard-tamper", os.getcwd(), None, "", R.BUILTIN["guard-tamper"] + TOO_LARGE)], cfg, {}, kind)
+            event = None
+        if cfg.get("_broken"):  # its settings and mode are unknown: every tool call is refused, in warn mode too
+            return unchecked({**cfg, "mode": "enforce"}, kind, f"the policy file {cfg['_broken']}", message=(
+                f"agent-guard refused this action: its policy file {cfg['_path']} {cfg['_broken']}, so it can't tell which "
+                "settings apply. Every tool call is refused until the file is fixed: a person, outside the agent, should repair it "
+                "or remove it (no file means the defaults apply)."))
+        if not isinstance(event, dict):  # the payload stays out of the log
+            return unchecked(cfg, kind, "the hook event is not a JSON object")
         configure_shell(cfg)
         rules, errors = R.load(cfg)
         if errors or cfg.get("_errors"):
             log_event(cfg, {"ts": now(), "kind": "config-error", "errors": (cfg.get("_errors", []) + errors)[:20]})
         cwd = event.get("cwd") or os.getcwd()
         if kind == "pre":
-            findings = pre_findings(event, cfg, rules)
-            if not in_scope([cwd] + [f.path for f in findings if f.path], cfg):
-                # The guard's own files, state and log sit outside most workspaces: protect them wherever the agent is.
-                findings = [f for f in findings if f.rule == "guard-tamper"]
-            return decide(findings, cfg, event, kind)
+            try:
+                dumped = json.dumps(event.get("tool_input"), ensure_ascii=False)
+                if len(dumped) > INPUT_SIZE or not isinstance(cwd, str) or "\x00" in cwd:
+                    raise F.DeadlinePassed
+                (dumped + cwd).encode()  # UnicodeEncodeError: a lone surrogate (\ud800), which no command or path holds
+                findings = F.in_time(pre_check, event, cfg, rules, cwd)
+            except (F.DeadlinePassed, RecursionError, UnicodeEncodeError) as exc:  # not internal errors (see unchecked): what
+                # can't be checked in time, or is nested too deep (a glob of 1,000 folders) or malformed, is refused as such
+                findings = [R.Finding("guard-tamper", str(cwd), None, "", R.BUILTIN["guard-tamper"] + (
+                    exc.args[0] if isinstance(exc, F.Unreadable) else TOO_LARGE))]
+            return decide(findings[:SHOWN], cfg, event, kind, len(findings) - SHOWN)
         if kind == "stop":
             if not in_scope([cwd], cfg):
                 print("{}")
                 return 0
             return stop(event, cfg, rules)
-    except Exception as exc:  # fail open, but leave a trace
-        log_event(cfg, {"ts": now(), "kind": "error", "error": f"{type(exc).__name__}: {exc}"[:300], "tool": event.get("tool_name")})
-        if kind == "stop":
-            print("{}")
-        return 0
+    except Exception as exc:  # an internal error: logged, and in enforce mode a tool call is refused (see unchecked)
+        return unchecked(cfg, kind, exc, event.get("tool_name") if isinstance(event, dict) else None)
     return 0

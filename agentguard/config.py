@@ -60,6 +60,15 @@ def _valid_allow(a) -> str | None:
     return None
 
 
+def _file_name(p: str) -> bool:
+    """No NUL and no lone surrogate (\\ud800): no file name holds one, and a path with one fails every call that uses it."""
+    try:
+        os.fsencode(p)
+    except UnicodeError:
+        return False
+    return "\0" not in p
+
+
 def validate(cfg: dict) -> list[str]:
     """Fix up an invalid configuration in place, choosing the strict option, and return what was wrong."""
     errors = []
@@ -73,6 +82,9 @@ def validate(cfg: dict) -> list[str]:
     for key in ("enforce_paths", "exclude_paths", "guard_paths", "rule_packs"):
         errors += [f"{key} entry ignored: not a string" for p in cfg[key] if not isinstance(p, str)]
         cfg[key] = [p for p in cfg[key] if isinstance(p, str)]
+    for key in ("enforce_paths", "exclude_paths", "guard_paths"):  # a rule pack's: the pack loader names the error
+        errors += [f"{key} entry ignored: not a file name" for p in cfg[key] if not _file_name(p)]
+        cfg[key] = [p for p in cfg[key] if _file_name(p)]
     kept = []
     for a in cfg["allow"]:
         why = _valid_allow(a)
@@ -108,17 +120,20 @@ def validate(cfg: dict) -> list[str]:
     return errors
 
 
+REFUSED = "the hooks refuse every tool call until it is fixed"  # a policy that exists but can't be used
+
+
 def load(explicit: str | None = None) -> dict:
     cfg = json.loads(json.dumps(DEFAULTS))
     path = config_path(explicit)
-    errors = []
+    errors, broken = [], ""
     try:
         mode = os.stat(path).st_mode
     except FileNotFoundError:  # no policy: the defaults
         mode = None
     except OSError as e:  # such as a folder above it that can't be searched: say so, don't pass it off as no policy
-        mode = None
-        errors.append(f"{path}: {e}; using defaults")
+        mode, broken = None, f"can't be read ({type(e).__name__})"
+        errors.append(f"{path}: {e}; {REFUSED}")
     if mode is not None and stat.S_ISREG(mode):
         try:
             with open(path, encoding="utf-8") as fh:
@@ -126,14 +141,19 @@ def load(explicit: str | None = None) -> dict:
             if isinstance(data, dict):
                 cfg.update(data)
             else:
-                errors.append(f"{path}: not a JSON object; using defaults")
-        except (OSError, ValueError, RecursionError) as e:  # never raise: the hook loads this before failing open
-            errors.append(f"{path}: {e}; using defaults")
+                broken = "isn't a JSON object"
+                errors.append(f"{path}: not a JSON object; {REFUSED}")
+        except (OSError, ValueError, RecursionError) as e:  # never raise: the hook loads this before it can refuse
+            broken = f"can't be read ({type(e).__name__})" if isinstance(e, OSError) else "isn't valid JSON"
+            errors.append(f"{path}: {e}; {REFUSED}")
     elif mode is not None:  # a folder, or a pipe that open would wait on
-        errors.append(f"{path}: not a regular file; using defaults")
+        broken = "isn't a regular file"
+        errors.append(f"{path}: not a regular file; {REFUSED}")
     errors += validate(cfg)
     cfg["_path"] = path
     cfg["_errors"] = errors
+    if broken:  # a policy that exists but can't be used: the hooks refuse every tool call (the operator's settings are unknown)
+        cfg["_broken"] = broken
     return cfg
 
 

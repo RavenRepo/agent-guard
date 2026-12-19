@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "examples" / "classifier"))
 
-from agentguard.broker import Broker, Contract, Denied, git
+from agentguard.broker import Broker, Contract, Denied, check_write_grant, git
+from agentguard import files as F
 import make_fixture
 
 NODE = shutil.which("node") and subprocess.check_output(["node", "-p", "process.execPath"], text=True).strip()
@@ -189,6 +190,27 @@ class ContractPolicy(unittest.TestCase):
             self.assertEqual(runs["run"].stderr, runs["serve"].stderr)
             self.assertIn("agent-guard stopped: policy or rule pack errors: ", runs["run"].stderr)
             self.assertFalse(started.exists(), "the client started")
+
+
+# Gate files the hooks protect (files.is_gate_config): give a new gate pattern an example here, and both tests check it.
+GATE_FILES = (".oxlintrc.json", "CODEOWNERS", "docs/CODEOWNERS", ".github/CODEOWNERS", "biome.json", ".npmrc",
+              "vitest.config.ts", "knip.json", "renovate.json", "pnpm-workspace.yaml", ".coveragerc", "mypy.ini",
+              ".github/workflows/ci.yml")
+
+
+class WriteGrant(unittest.TestCase):
+    """No sandbox needed: which paths a contract may grant."""
+
+    def test_the_gate_file_examples_are_gate_files(self):
+        for path in GATE_FILES:
+            self.assertTrue(F.is_gate_config(path), path)
+
+    def test_every_gate_file_the_hooks_protect_is_refused(self):
+        for path in (*GATE_FILES, "go.mod", "Cargo.toml", "AGENTS.md", "lib/classify.test.mjs"):
+            with self.assertRaises(Denied, msg=path):
+                check_write_grant(path)
+        for path in ("lib/classify.mjs", "src/search/viterbi.ts", "docs/guide.md"):
+            check_write_grant(path)
 
 
 if __name__ == "__main__":

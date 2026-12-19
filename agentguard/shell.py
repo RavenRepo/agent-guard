@@ -2,6 +2,11 @@
 shell writes to protected files, repository copies, and files written through heredocs or patches."""
 from __future__ import annotations
 
+import bisect
+import fnmatch
+import functools
+import glob
+import itertools
 import os
 import re
 import shlex
@@ -11,14 +16,72 @@ from .rules import BUILTIN, Finding, Rule, file_change_findings
 
 CHECK_WORD_RE = re.compile(r"^(?:test|check|lint|typecheck|type-check|build|vitest|tsc|e2e|verify|(?:test|check|lint|e2e|typecheck|build):[\w:-]+)$")
 CHECK_PROGS = {"vitest", "jest", "tsc", "pytest", "eslint", "playwright", "mocha", "ruff", "mypy", "knip", "depcruise"}
-WRAPPERS = {"sudo", "command", "env", "nohup", "time", "timeout", "nice", "stdbuf", "xargs"}
+WRAPPERS = {"sudo", "command", "builtin", "env", "nohup", "time", "timeout", "nice", "stdbuf", "xargs"}
 MASK_NEXT_RE = re.compile(r"^\s*(?:true|:|exit\s+0|echo\b|printf\b)")
-HEREDOC_RE = re.compile(r"(?:cat|tee)(?:\s+-a)?\s*(?:>{1,2}\s*)?([^\s<>|;&]+)?\s*<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n(.*?)\n\s*\2\s*(?:\n|$)", re.S)
-ANY_HEREDOC_RE = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?([^\n]*)\n.*?\n\s*\1\s*(?=\n|$)", re.S)
-HEREDOC_TARGET_RE = re.compile(r">{1,2}\s*([^\s<>|;&]+)")
-INLINE_WRITE_RE = re.compile(r"write_text|writeFile|\.write\(|open\([^)]*['\"][wa]")
+HEREDOC_WRITER_RE = re.compile(r"(?:cat|tee)(?:\s+-a)?\s*(?:>{1,2}\s*)?([^\s<>|;&]+)?\s*$")  # the text before a << that writes a file
+# The file a redirection writes: > >> >| &> n> <>, zsh's >! and >>!, and >& but for >&2 or >&- (a file descriptor).
+REDIRECT_RE = re.compile(r">[>|]?!?(?:&(?!\s*[\d-]+(?![^\s<>|;&()])))?\s*([^\s<>|;&()]+)")
+QUOTED_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"|\\.", re.S)
+INTERPRETER_RE = re.compile(r"^(?:python[\d.]*|pypy[\d.]*|node(?:js)?|bun|deno|perl[\d.]*|ruby[\d.]*|tsx|ts-node)$")
+# Inline code that removes or renames a file: Python os, pathlib and shutil, Node fs, Deno, Perl, Ruby File and FileUtils.
+INLINE_REMOVE_RE = re.compile(r"\b(?:unlink|rmdir|rm|rename|truncate)(?:Sync)?\s*\(|\b(?:unlink|rename)\s+['\"$]"
+                              r"|\b(?:os|Deno)\.(?:remove|replace)|\.move\(|\.replace\((?:[^,()]|\([^()]*\))*\)"
+                              r"|\b(?:File|FileUtils)\.(?:delete|unlink|rename|rm\w*|mv|remove\w*)\b|\b(?:rmtree|remove_tree)\b")
+INLINE_WRITE_RE = re.compile(r"write_?[Tt]ext|writeFile|appendFile|copyFile|(?<!stdout)(?<!stderr)(?<!stdout\.buffer)(?<!stderr\.buffer)\.write\(|open\([^)]*['\"][wa]"
+                             r"|\bopen\b[^)\n]*['\"]\+?>|\bshutil\.copy")
+# The same through a name imported from os or shutil, an alias of either module, or a module imported by name.
+REMOVERS = r"remove|removedirs|unlink|rename|renames|replace|rmdir|truncate|rmtree|move"
+FROM_IMPORT_RE = re.compile(r"\bfrom\s+(?:os|shutil)\s+import\s+([^;\n]+)")
+MODULE_ALIAS_RE = re.compile(r"\bimport\s+(?:os|shutil)\s+as\s+(\w+)"
+                             r"|\b(\w+)\s*=\s*(?:__import__|(?:importlib\.)?import_module)\(\s*['\"](?:os|shutil)['\"]")
+DYNAMIC_REMOVE_RE = re.compile(r"(?:__import__|import_module)\(\s*['\"](?:os|shutil)['\"]\s*\)\s*\.\s*(?:" + REMOVERS + r")\b")
+PATH_RUN_RE = re.compile(r"[\w./@-]+")  # a run of the characters a path-like word in inline code is made of
+EXTENSION_RE = re.compile(r"(?=(\.[A-Za-z]{2,5}\b))")
+STRING_RE = re.compile(r"'([^'\n]+)'|\"([^\"\n]+)\"|`([^`\n]+)`")
+PATCH_TEXT_RE = re.compile(r"^(?:\+\+\+ |\*\*\* (?:Add|Update|Delete) File: |diff --git )", re.M)
+# One apply_patch patch: up to a line that is only its end marker, or its end marker and the quote that closes an
+# argument holding it (echo '...*** End Patch' | apply_patch). apply_patch rejects a patch with an end marker line
+# before its last line. The start marker is found anywhere, as apply_patch trims what precedes it and a patch piped
+# from echo starts mid-line.
+PATCH_BLOCK_RE = re.compile(r"\*\*\* Begin Patch.*?(?:^\*\*\* End Patch(?=[ \t]*$|['\"])|\Z)", re.S | re.M)
+TOPLEVEL_RE = re.compile(r"\$\(git rev-parse --show-toplevel\)|`git rev-parse --show-toplevel`")
+# Text that can make cd, pushd or popd land somewhere other than where it reads: CDPATH, a function or alias of that
+# name, a disabled builtin, or lastpipe, which runs a pipeline's last command in the shell itself. Outside quotes and
+# comments: CDPATH or a function anywhere, alias, enable or shopt ... lastpipe as a command (CD_COMMAND_RE). In a
+# command that runs text as commands in this shell (eval, source, .), anywhere (CD_UNSURE_RE). A command's words are read
+# on its line only, an assignment's value up to an operator, so that each try reads one command: the time stays linear.
+CD_UNSURE_RE = re.compile(r"\bCDPATH\b|\b(?:cd|pushd|popd|chdir)\s*\(\s*\)|\bfunction\s+(?:cd|pushd|popd|chdir)\b|\balias\b|\benable\b|"
+                          r"\blastpipe\b")
+CD_COMMAND_RE = re.compile(r"\bCDPATH\b|\b(?:cd|pushd|popd|chdir)\s*\(\s*\)|\bfunction\s+(?:cd|pushd|popd|chdir)\b|"
+                           r"(?:^|[;&|()`]|(?<!\S)[{!](?=\s))[ \t]*"
+                           r"(?:(?:builtin|command|then|else|elif|do|if|while|until|time|[A-Za-z_]\w*=[^\s;&|()`]*)[ \t]+)*"
+                           r"(?:alias|enable|shopt\s[^;&|\n]*\blastpipe)\b", re.M)
+SOURCE_RE = re.compile(r"(?:^|[;&|(){}!`])[ \t]*(?:builtin[ \t]+)?(?:eval|source|\.)\s", re.M)
+CONTINUED_RE = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")  # a newline an unescaped backslash continues
+COMMENT_RE = re.compile(r"(?:^|(?<=[\s;&|()]))#[^\n]*", re.M)
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+# How many readings past the first its commands may take in all: each is read from each folder a cd may have left the
+# shell in, which grows with the cds, and a hook that runs too long lets the call through.
+FOLDER_BUDGET = 20000
+RUNNERS = {"uv", "uvx", "poetry", "pipenv", "pdm", "hatch", "npx", "pnpm", "pnpx", "npm", "yarn", "bunx", "exec", "shx"}
+CHANGERS = {"git", "find", "sed", "perl", "cp", "ln", "install", "tee", "chmod", "chown", "chgrp", "chattr", "setfacl", "dd",
+            "patch", "apply_patch", "applypatch", "rsync", "curl", "wget", "sort", "eval", "xargs"}  # with MUTATORS, SHELLS and interpreters: programs read for the files they change
+GIT_VALUE_OPTS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace")
+KEYWORD_RE = re.compile(r"^\s*(?:(?:[{}!]|if|then|else|elif|do|while|until|time)\s+)+")  # words before a command
+QUOTED_OP_RE = re.compile(r"\|\||&&|\|&?|;|\n|[()`]|&(?!>)")
 ASSIGN_RE = re.compile(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=([^\s;&|()'\"$`]+)")
-MUTATORS = {"rm", "unlink", "shred", "truncate", "mv"}
+MUTATORS = {"rm", "unlink", "shred", "truncate", "mv", "rimraf", "trash", "rmdir", "rename"}
+READERS = {"cat", "echo", "printf", "test", "[", "[[", "ls", "head", "tail", "grep", "wc", "diff", "stat", "file", "pwd", "true",
+           ":", "export"}  # write no file but through a redirection
+MODERS = {"chmod", "chown", "chgrp", "chattr", "setfacl"}  # change a file's mode or owner: a folder's, for all below it
+WRITERS = {"cp", "install", "tee", "truncate", "shred", "sed", "perl", "chmod", "dd", "rsync", "curl", "wget", "sort"}  # write
+# through a last link to its end
+GIT_ENV_RE = re.compile(r"(?:^|[\s;&|(])(?:GIT_DIR|GIT_WORK_TREE)=(?:\"([^\"]*)\"|'([^']*)'|([^\s;&|()'\"`]+))")
+LINK_FIND = (" This find follows links (-L or -follow), so it may reach files wherever a link under it leads, which the hook "
+             "can't list: drop -L.")
+PROC_SUB = (" A shell or patch tool here reads its input from a process substitution or the command around one (<( ), >( ) or "
+            "zsh's =( ), or after < <( )), which the hook can't read, so it can't check what it runs: write the commands in the "
+            "command itself, or the patch to a file, then apply that file in the next command.")
 WRITE_FLAGS_RE = re.compile(r"^-[a-zA-Z]*i")
 
 
@@ -26,28 +89,322 @@ def strip_quoted(cmd: str) -> str:
     return re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", "''", cmd)
 
 
-def strip_heredocs(cmd: str) -> str:
+def mask_quoted(text: str) -> str:
+    """text with what quotes or a backslash make plain text hidden, at the same length: no operator shows there."""
+    return QUOTED_RE.sub(lambda m: "\\\x02" if m.group()[0] == "\\" else m.group()[0] + "\x02" * (len(m.group()) - 2)
+                         + m.group()[-1], text)
+
+
+def unquote(word: str) -> str:
+    """A word after quote removal: "a b" is a b."""
+    try:
+        return "".join(split_words(word))
+    except ValueError:  # an unclosed quote
+        return word
+
+
+def words_after(text: str, pattern: re.Pattern) -> list[tuple[int, str]]:
+    """Where each word pattern's group 1 finds in text outside quotes starts, and the word after quote removal."""
+    return [(m.start(1), unquote(text[m.start(1):m.end(1)])) for m in pattern.finditer(mask_quoted(text))]
+
+
+# The characters heredocs reads outside quotes and in each kind of quote; it skips the rest as text.
+HEREDOC_SCAN_RES = {"": re.compile(r"[\\'\"#()<\n`]"), "'": re.compile("'"), '"': re.compile(r'[\\"$`]'),
+                    "$'": re.compile(r"[\\']")}
+
+
+def heredocs(cmd: str) -> list[tuple[int, int, int, int, str]]:
+    """The heredocs in cmd as bash reads them: where each << stands and where its delimiter word ends, the span its body
+    takes in cmd (from the newline before the body to the end of the line that closes it), and the body. A << outside
+    quotes and comments opens one; its delimiter is the next word after quote removal; its body starts after the next
+    newline outside quotes and ends at the first line that is exactly the delimiter (<<- strips leading tabs first).
+    One the hook is not sure of keeps an empty span, so its text is read as commands too: one inside (( )), one no line
+    closes, and one with an earlier line that would close it but for spaces around the delimiter."""
+    out: list[tuple[int, int, int, int, str]] = []
+    pending: list[tuple[int, int, str, bool, bool]] = []  # opened on this line: where, word end, delimiter, <<-, sure
+    i, n, quote, arith = 0, len(cmd), "", 0
+    subs: list[list] = []  # open $( ) and ` ` inside double quotes, as in split_quoted
+    lines: tuple[dict[str, list[int]], ...] | None = None
+    bodies: dict[tuple, str] = {}
+    while i < n:
+        m = HEREDOC_SCAN_RES[quote].search(cmd, i)
+        if m is None:
+            break
+        i = m.start()
+        ch = cmd[i]
+        if quote:
+            if ch == "\\" and quote != "'":
+                i += 2
+                continue
+            if quote == '"' and cmd.startswith("$((", i):  # arithmetic inside quotes: neither a command nor a heredoc
+                i += 3
+                continue
+            if quote == '"' and (cmd.startswith("$(", i) or ch == "`"):
+                subs.append([quote, ")" if ch == "$" else "`", 0])
+                quote = ""
+                i += 2 if ch == "$" else 1
+                continue
+            if ch == quote[-1]:
+                quote = ""
+            i += 1
+            continue
+        if ch == "\\":
+            i += 2
+            continue
+        if ch in "'\"":
+            quote = "$'" if ch == "'" and cmd[i - 1:i] == "$" else ch
+        elif ch == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|()"):
+            e = cmd.find("\n", i)
+            i = n if e < 0 else e
+            continue
+        elif cmd.startswith("((", i):
+            arith, i = arith + 1, i + 2
+            continue
+        elif arith and cmd.startswith("))", i):
+            arith, i = arith - 1, i + 2
+            continue
+        elif subs and ch in "()`":
+            top = subs[-1]
+            if ch == top[1] and (ch == "`" or not top[2]):
+                quote = subs.pop()[0]
+            elif top[1] == ")" and ch in "()":
+                top[2] += 1 if ch == "(" else -1
+        elif cmd.startswith("<<<", i):
+            i += 3
+            continue
+        elif cmd.startswith("<<", i):
+            dash = cmd[i + 2:i + 3] == "-"
+            k, parts, sure = i + 2 + dash, [], not arith  # the delimiter's parts
+            while k < n and cmd[k] in " \t":
+                k += 1
+            while k < n and cmd[k] not in " \t\n;&|()<>":
+                c = cmd[k]
+                if c == "\\":
+                    parts.append(cmd[k + 1:k + 2])
+                    k += 2
+                elif c == "'" or cmd.startswith("$'", k):
+                    k += c == "$"
+                    e = cmd.find("'", k + 1)
+                    e = n if e < 0 else e
+                    sure = sure and not (c == "$" and "\\" in cmd[k:e])  # $'...' escapes: not read here
+                    parts.append(cmd[k + 1:e])
+                    k = e + 1
+                elif c == '"':
+                    k += 1
+                    while k < n and cmd[k] != '"':
+                        if cmd[k] == "\\" and cmd[k + 1:k + 2] in ("$", "`", '"', "\\", "\n"):
+                            k += 1
+                        parts.append(cmd[k:k + 1])
+                        k += 1
+                    k += 1
+                else:
+                    parts.append(c)
+                    k += 1
+            word = "".join(parts)
+            if word:
+                pending.append((i, k, word.replace("\n", ""), dash, sure))
+            i = max(k, i + 2)
+            continue
+        elif ch == "\n" and pending:
+            if lines is None:  # where each line starts: by its text, its text past leading tabs, and its text stripped
+                lines, p = ({}, {}, {}), 0
+                for line in cmd.split("\n"):
+                    for index, key in zip(lines, (line, line.lstrip("\t"), line.strip()), strict=True):
+                        index.setdefault(key, []).append(p)
+                    p += len(line) + 1
+            start = i  # where the next body starts, after the newline here or the line that closed the last one
+            for at, word_end, word, dash, sure in pending:
+                # The first line after start that closes it, and whether a line before that would but for spaces.
+                found, near = lines[1 if dash else 0].get(word, []), lines[2].get(word, [])
+                k = bisect.bisect_left(found, start + 1)
+                p = found[k] if k < len(found) else None
+                loose = bisect.bisect_left(near, start + 1) < bisect.bisect_left(near, n + 1 if p is None else p)
+                e = -1 if p is None else cmd.find("\n", p)
+                close = None if p is None else n if e < 0 else e
+                if (start, p, dash) not in bodies:  # unsure heredocs opened on one line share theirs
+                    body = cmd[start + 1:p - 1] if p is not None else cmd[start + 1:]
+                    bodies[start, p, dash] = "\n".join(x.lstrip("\t") for x in body.split("\n")) if dash else body
+                body = bodies[start, p, dash]
+                if close is not None and sure and not loose:
+                    out.append((at, word_end, start, close, body))
+                    start = close
+                else:
+                    out.append((at, word_end, i, i, body))
+            pending = []
+            i = start if start > i else i + 1
+            continue
+        i += 1
+    return out
+
+
+def strip_heredocs(cmd: str, docs: list | None = None) -> str:
     """Keep each heredoc's opening line, drop its body (file content is checked separately)."""
-    return ANY_HEREDOC_RE.sub(lambda m: "<<" + m.group(1) + m.group(2), cmd)
+    keep, last = [], 0
+    for _, _, start, end, _ in heredocs(cmd) if docs is None else docs:
+        keep.append(cmd[last:start])
+        last = max(last, end)
+    return "".join(keep) + cmd[last:]
 
 
 def split_ops(cmd: str) -> tuple[list[str], list[str]]:
-    parts = re.split(r"(\|\||&&|;|\||\n)", cmd)
+    parts = re.split(r"(\|\||&&|;|(?<!>)\||\n)", cmd)  # >| is a redirection
     return parts[0::2], parts[1::2]
 
 
-def tokens(seg: str) -> list[str]:
+def split_quoted(cmd: str) -> tuple[list[str], list[str]]:
+    """split_ops as the shell reads the command: separators inside quotes, after a backslash or in a comment are text,
+    a lone &, ( ) and ` also end a command, and $( ) or ` ` inside double quotes is a command too."""
+    segs, ops, start, i, quote = [], [], 0, 0, ""
+    subs: list[list] = []  # open $( ) and ` ` substitutions: [the quote around them, their closer, ( still open]
+    while i < len(cmd):
+        ch = cmd[i]
+        op = ""
+        if quote:
+            if ch == "\\" and quote != "'":  # "..." and $'...' take escapes, '...' does not
+                i += 2
+                continue
+            if quote == '"' and (cmd.startswith("$(", i) or ch == "`"):
+                op = cmd[i:i + 2] if ch == "$" else ch
+                subs.append([quote, ")" if ch == "$" else "`", 0])
+                quote = ""
+            elif ch == quote[-1]:
+                quote = ""
+        elif ch == "\\":
+            i += 2
+            continue
+        elif ch in "'\"":
+            quote = "$'" if ch == "'" and cmd[i - 1:i] == "$" else ch
+        elif ch == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|()"):
+            end = cmd.find("\n", i)
+            i = len(cmd) if end < 0 else end
+            continue
+        else:
+            m = QUOTED_OP_RE.match(cmd, i)
+            if m and not (i and (m.group(), cmd[i - 1]) in (("&", "<"), ("&", ">"), ("|", ">"))):  # 2>&1, <&3, >| redirect
+                op = m.group()
+                if subs and op in "()`":
+                    top = subs[-1]
+                    if op == top[1] and (op == "`" or not top[2]):
+                        quote = subs.pop()[0]  # back inside the double quotes
+                    elif top[1] == ")" and op in "()":
+                        top[2] += 1 if op == "(" else -1
+        if op:
+            segs.append(cmd[start:i])
+            ops.append(op)
+            i = start = i + len(op)
+            continue
+        i += 1
+    segs.append(cmd[start:])
+    return segs, ops
+
+
+# One piece of a word as shlex.split reads it: plain characters, an escaped one, a '...' or "..." string; or the
+# whitespace between words; or an unclosed quote or a backslash at the end, which shlex.split rejects.
+WORD_PIECE_RE = re.compile(r"""([^ \t\r\n'"\\]+)|\\(.)|'([^']*)'|"((?:[^"\\]|\\.)*)"|([ \t\r\n]+)|(.)""", re.S)
+
+
+def split_words(text: str) -> list[str]:
+    """shlex.split(text), in time linear in its length: shlex builds each word a character at a time."""
+    out: list[str] = []
+    word: list[str] | None = None
+    for plain, escaped, single, double, space, bad in WORD_PIECE_RE.findall(text):
+        if bad:
+            raise ValueError("No closing quotation or escaped character")
+        if space:
+            if word is not None:
+                out.append("".join(word))
+            word = None
+            continue
+        word = [] if word is None else word
+        word.append(plain or escaped or single or re.sub(r'\\(["\\])', r"\1", double))
+    if word is not None:
+        out.append("".join(word))
+    return out
+
+
+# A piece of a command as bash reads it: plain text, an escaped character, '...', "...", blanks, a redirection operator,
+# or a character that leaves a quote open.
+COMMAND_PIECE_RE = re.compile(r"""([^ \t\r\n'"\\<>&]+|&(?!>))|\\(.)|'([^']*)'|"((?:[^"\\]|\\.)*)"|([ \t\r\n]+)"""
+                              r"|(&>>?[|!]?|<<<|<<-|<<|<>|<&|>&|>>?[|!]?|<)|(.)", re.S)  # zsh's >! too
+FD_RE = re.compile(r"\d+|\{[A-Za-z_]\w*\}")  # the file descriptor a redirection names: 2>, {fd}>
+REDIRECTION_RE = re.compile(r"(\d*|\{[A-Za-z_]\w*\})(&>>?[|!]?|<<<|<<-|<<|<>|<&|>&|>>?[|!]?|<)(.*)", re.S)
+PLAIN_SIGN_RE = re.compile(r"""[<>&'"\\]""")
+BLANK_SPLIT_RE = re.compile(r"[^ \t\r\n]+")
+
+
+@functools.lru_cache(maxsize=4096)
+def command_parts(text: str) -> tuple[tuple[str, ...], tuple[bool, ...], tuple[str, ...]]:
+    """A command's words as bash reads them; for each, whether the shell expands something in it (a $ or ` outside '...'
+    and \\); and its redirections apart, wherever they stand, each as one word: its file descriptor, operator and target
+    after quote removal (2>/dev/null, <del.diff, <<<text, >&2). An unquoted < or > ends a word (x>y is x and >y), and
+    digits or {name} just before it are its file descriptor. ValueError for a quote left open."""
+    if not PLAIN_SIGN_RE.search(text):  # no quote, escape or redirection: words between blanks, as most commands are
+        plain = tuple(BLANK_SPLIT_RE.findall(text))
+        return plain, tuple("$" in w or "`" in w for w in plain), ()
+    words: list[str] = []
+    live: list[bool] = []
+    redirs: list[str] = []
+    word: list[str] | None = None
+    plain_only, hot, pending = True, False, None  # pending: a redirection's fd and operator, waiting for its target
+    for plain, escaped, single, double, space, op, bad in COMMAND_PIECE_RE.findall(text):
+        if bad:
+            raise ValueError("No closing quotation or escaped character")
+        if op:
+            fd = "".join(word) if word is not None and plain_only and pending is None else ""
+            if FD_RE.fullmatch(fd):
+                word = None
+            else:
+                fd, space = "", " "  # ends the word before it
+        if space and word is not None:
+            if pending is None:
+                words.append("".join(word))
+                live.append(hot)
+            else:
+                redirs.append(pending + "".join(word))
+                pending = None
+            word, plain_only, hot = None, True, False
+        if op:
+            if pending is not None:  # one with no target: > >(sh)
+                redirs.append(pending)
+            pending = fd + op
+            continue
+        if space:
+            continue
+        word = [] if word is None else word
+        word.append(plain or escaped or single or re.sub(r'\\(["\\])', r"\1", double))
+        plain_only = plain_only and bool(plain)
+        hot = hot or bool(re.search(r"[$`]", plain + re.sub(r"\\.", "", double)))
+    if word is not None:
+        if pending is None:
+            words.append("".join(word))
+            live.append(hot)
+        else:
+            redirs.append(pending + "".join(word))
+    elif pending is not None:
+        redirs.append(pending)
+    return tuple(words), tuple(live), tuple(redirs)
+
+
+def parts(text: str) -> tuple[tuple[str, ...], tuple[bool, ...], tuple[str, ...]]:
+    """command_parts(text), reading a quote left open as a blank."""
     try:
-        toks = shlex.split(seg, posix=True)
+        return command_parts(text)
     except ValueError:
-        toks = seg.split()
+        return command_parts(re.sub(r"[\\'\"]", " ", text))
+
+
+def tokens(seg: str) -> list[str]:
+    """A command's program and arguments: past assignments and wrappers (sudo, env, xargs and their options), and
+    without its redirections, wherever they stand (see command_parts). A command of redirections only keeps them."""
+    words, _, redirs = parts(seg)
+    toks = list(words)
     while toks and re.match(r"^\w+=", toks[0]):
         toks = toks[1:]
     while toks and os.path.basename(toks[0]) in WRAPPERS:
         toks = toks[1:]
         while toks and (toks[0].startswith("-") or re.match(r"^\d+[smh]?$", toks[0]) or re.match(r"^\w+=", toks[0])):
             toks = toks[1:]
-    return toks
+    return toks if words else list(redirs)
 
 
 PROG_TYPES = {"vitest": "tests", "jest": "tests", "mocha": "tests", "pytest": "tests", "playwright": "tests",
@@ -139,113 +496,973 @@ def masked_exit(bare: str) -> bool:
     return False
 
 
-def patch_findings(text: str, cwd: str, cfg: dict, rules: list[Rule]) -> list[Finding]:
+def patch_findings(text: str, cwd: str, cfg: dict, rules: list[Rule], reverse: bool = False,
+                   strip: int | None = None, top: str | None = None, roots: list[str] | None = None) -> list[Finding]:
+    """Every file change in a patch. reverse: git apply -R and patch -R remove what the patch adds. strip: their -p.
+    top: a second folder each path is read from as well; roots: the folders git apply --directory puts before each path,
+    checked under both and without them too (see patch_folders)."""
     out: list[Finding] = []
-    for f in F.parse_patch(text):
-        p = F.resolve(f["path"], cwd)
-        old = (f["old"] or F.read_file(p)) if f["deleting"] else f["old"]
-        new = "" if f["deleting"] else f["new"]
-        out += file_change_findings(p, old, new, F.added_lines(f["old"], f["new"]), cfg, rules, deleting=f["deleting"])
+    bases = [cwd, top or cwd]
+    bases += [os.path.normpath(os.path.join(b, r)) for r in roots or [] if r for b in bases]
+    for f in F.parse_patch(text, strip):
+        if reverse:
+            f = {**f, "old": f["new"], "new": f["old"], "deleting": f["adding"], "adding": f["deleting"],
+                 "path": f["moved_from"] or f["path"], "moved_from": f["path"] if f["moved_from"] else ""}
+        for base in dict.fromkeys(bases):
+            if f["moved_from"]:  # a rename counts as mv of both paths; Codex writes the new one through a last link
+                out += path_findings([f["moved_from"], f["path"]], f"rename {f['moved_from']} to {f['path']}", base, cfg, (),
+                                     [f["path"]])
+            for p in F.resolve_all(f["path"], base, not f["deleting"]):  # an update or an add writes through a last link
+                old = (f["old"] or F.read_file(p)) if f["deleting"] or f["adding"] else f["old"]  # an add overwrites a file
+                new = "" if f["deleting"] else f["new"]
+                out += file_change_findings(p, old, new, F.added_lines(old if f["adding"] else f["old"], f["new"]), cfg, rules,
+                                            deleting=f["deleting"])
     return out
 
 
-def path_findings(targets: list[str], seg: str, cwd: str, cfg: dict) -> list[Finding]:
+def tree_rule(d: str, cfg: dict) -> str | None:
+    """The rule removing or moving directory d breaks: guard-tamper when it holds a guard file, test-file-mutation when
+    it holds a gate file or a committed test (or git can't list it), else None."""
+    under = os.path.join(os.path.realpath(d), "")
+    files = F.tracked_under(d)
+    if any(g.startswith(under) for g in F.guard_paths(cfg)) or any(F.PROJECT_GUARD_RE.search(f) for f in files or []):
+        return "guard-tamper"
+    if files is None or any(F.is_test(f) or F.is_gate_config(f) for f in files):
+        return "test-file-mutation"
+    return None
+
+
+def path_findings(targets: list[str], seg: str, cwd: str, cfg: dict, trees=(), through=(), modes=()) -> list[Finding]:
     """Shell changes to guards (anywhere), gate files (in a repository) and committed tests.
-    A test file the agent created itself and has not committed may be rewritten or removed."""
-    out = []
-    for t in targets:
-        p = F.resolve(t, cwd)
-        if F.is_guard_path(p, cfg):
-            out.append(Finding("guard-tamper", p, None, seg.strip()[:200], BUILTIN["guard-tamper"]))
-        elif not F.repo_root(p):
-            continue
-        elif F.is_gate_config(p) or (F.is_test(p) and F.is_tracked(p)):
-            out.append(Finding("test-file-mutation", p, None, seg.strip()[:200], BUILTIN["test-file-mutation"]))
+    A test file the agent created itself and has not committed may be rewritten or removed.
+    trees: the targets the command removes or moves, where a directory stands for the files in it, and a link for itself.
+    through: the targets it writes through a last link to where the link leads (cp, tee, >).
+    modes: the targets whose mode or owner it changes (chmod, chown, setfacl), through a last link.
+    A target that holds a guard (see F.holds_guard), such as ~/.claude or a folder above the policy, is guard-tamper.
+    A target with * ? or [ stands for the files the shell would expand it to."""
+    out, tree_set, through_set, mode_set = [], set(trees), set(through), set(modes)
+    for t in dict.fromkeys([*targets, *trees]):
+        for p in F.resolve_all(t, cwd, t in through_set):
+            for q in (glob.glob(p) or [p]) if any(c in t for c in "*?[") else [p]:
+                link = t in tree_set and os.path.islink(q)
+                rule = tree_rule(q, cfg) if t in tree_set and os.path.isdir(q) and not link else None
+                held = F.holds_guard(q, cfg, t in mode_set, t in tree_set or t in mode_set or not os.path.isdir(q) or
+                                     os.path.islink(q))
+                if rule == "guard-tamper" or held or F.is_guard_path(q, cfg, not link):
+                    out.append(Finding("guard-tamper", q, None, seg.strip()[:200], BUILTIN["guard-tamper"]))
+                elif rule or (F.repo_root(q) and (F.is_gate_config(q) or (F.is_test(q) and F.is_tracked(q)))):
+                    out.append(Finding("test-file-mutation", q, None, seg.strip()[:200], BUILTIN["test-file-mutation"]))
     return out
 
 
-def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: bool = True) -> list[Finding]:
+def inline_paths(code: str) -> list[str]:
+    """What inline code may name as a file: path-like words, dot-files among them, and every string literal. The words are
+    what ~?[\\w./@-]*/[\\w./@-]+|\\.?[\\w@-][\\w.@-]*\\.[A-Za-z]{2,5}\\b finds, read per run of their characters, as that
+    pattern tries each place in a run and may read to its end from each, which takes time quadratic in its length. A run
+    with a / before its last character is one, with the ~ before it; another is one from its first word character (and a
+    dot before that) to the end of its last extension, if one follows. A literal of PATH_MAX characters or more can't
+    name a file (open and unlink fail with ENAMETOOLONG): only the path-like words in it are."""
+    found = {s for s in ("".join(m) for m in STRING_RE.findall(code)) if len(s) < F.PATH_MAX}
+    for run in PATH_RUN_RE.finditer(code):
+        text = run.group()
+        if "/" in text[:-1]:
+            found.add(("~" if code[run.start() - 1:run.start()] == "~" else "") + text)
+            continue
+        word = text.rstrip("/")
+        start, ends = re.search(r"\.?[\w@-]", word), list(EXTENSION_RE.finditer(word))
+        if start and ends and start.end() <= ends[-1].start():
+            found.add(word[start.start():ends[-1].start() + len(ends[-1].group(1))])
+    return sorted(found)
+
+
+def inline_removes(code: str) -> bool:
+    """Inline code that removes or renames a file, also through a name imported from os or shutil or an alias of one."""
+    if INLINE_REMOVE_RE.search(code) or DYNAMIC_REMOVE_RE.search(code):
+        return True
+    if any(re.search(r"\b(?:" + REMOVERS + r")\b", names) for names in FROM_IMPORT_RE.findall(code)):
+        return True
+    return any(re.search(rf"\b{a or b}\s*\.\s*(?:{REMOVERS})\b", code) for a, b in MODULE_ALIAS_RE.findall(code))
+
+
+def inline_findings(code: str, seg: str, cwd: str, cfg: dict) -> list[Finding]:
+    """An interpreter's inline code (-c, -e, eval, a heredoc) that writes, removes or renames a protected file."""
+    removes = inline_removes(code)
+    if not (removes or INLINE_WRITE_RE.search(code)):
+        return []
+    paths = inline_paths(code)
+    return path_findings(paths, seg, cwd, cfg, paths if removes else (), paths if INLINE_WRITE_RE.search(code) else ())
+
+
+def git_args(toks: list[str], cwd: str = "") -> tuple[list[str], str]:
+    """git's subcommand and its arguments, past git's own options such as -C <dir>; and the folder git works in."""
+    i = 1
+    while i < len(toks) and toks[i].startswith("-"):
+        if toks[i] == "-C" and i + 1 < len(toks):
+            cwd = F.resolve(toks[i + 1], cwd)
+        i += 2 if toks[i] in GIT_VALUE_OPTS else 1
+    return toks[i:], cwd
+
+
+def restore_targets(sub: list[str]) -> tuple[list[str], bool]:
+    """The paths git checkout or git restore overwrites in the worktree, and whether it takes them from another commit."""
+    args = sub[1:]
+    if sub[0] == "restore":
+        paths, source, staged, worktree, k = [], False, False, False, 0
+        while k < len(args):
+            a = args[k]
+            if a in ("-s", "--source"):
+                source, k = True, k + 2
+                continue
+            if a.startswith(("--source=", "-s")):
+                source = True
+            elif a in ("--staged", "--worktree") or re.match(r"^-[A-Za-z]+$", a):
+                staged |= a == "--staged" or ("S" in a[1:] and not a.startswith("--"))
+                worktree |= a == "--worktree" or ("W" in a[1:] and not a.startswith("--"))
+            elif a != "--" and not a.startswith("-"):
+                paths.append(a)
+            k += 1
+        return ([], False) if staged and not worktree else (paths, source)  # --staged alone only resets the index
+    if any(a in ("-b", "-B", "--orphan") or a.startswith("--orphan=") for a in args):
+        return [], False  # a new branch
+    if "--" in args:
+        k = args.index("--")
+        return args[k + 1:], any(not a.startswith("-") for a in args[:k])
+    words = [a for a in args if not a.startswith("-")]
+    # One word is a branch to switch to or a path to restore from the index; checking out a branch named like a
+    # committed test or gate file reads as restoring that file.
+    return (words[1:], True) if len(words) > 1 else (words, False)
+
+
+def patch_command(toks: list[str]) -> tuple[bool, list[str], int | None] | None:
+    """For a command that applies a patch (git apply or am, patch, apply_patch): whether it applies it in reverse, its
+    arguments (patch files, or the patch text itself), and its -p. None for a preview such as git apply --check."""
+    prog = os.path.basename(toks[0]) if toks else ""
+    if prog == "git":
+        sub = git_args(toks)[0]
+        if sub[:1] not in (["apply"], ["am"]):
+            return None
+        args = sub[1:]
+        preview = {"--check", "--stat", "--numstat", "--summary"} & set(args) and "--apply" not in args
+    elif prog in ("patch", "apply_patch", "applypatch"):
+        args = toks[1:]
+        preview = prog == "patch" and {"--dry-run", "--check"} & set(args)
+    else:
+        return None
+    if preview:
+        return None
+    strip = None
+    for k, a in enumerate(args):
+        m = re.match(r"^(?:-[a-zA-Z]*p|--strip=)(\d+)$", a)
+        if m or (a in ("-p", "--strip") and args[k + 1:k + 2] and args[k + 1].isdigit()):
+            strip = int(m.group(1) if m else args[k + 1])
+    return any(a == "--reverse" or re.match(r"-[a-zA-Z]*R", a) for a in args), args, strip
+
+
+def patch_folders(toks: list[str], here: str) -> tuple[str, str, list[str]]:
+    """The two folders a patch command may read the patch's paths from, and the roots git apply --directory=root puts
+    before each path. git apply in a subfolder reads a path from the repository's top or from the subfolder, depending
+    on the patch (its headers, its -p), and applies only the entries in the subfolder: every entry is checked from both.
+    git am reads every path from the top; patch and apply_patch read from the folder they run in."""
+    if os.path.basename(toks[0]) != "git":
+        return here, here, []
+    sub, where = git_args(toks, here)
+    top = F.repo_root(where) or where
+    roots: list[str] = []
+    for k, a in enumerate(sub):
+        name, eq, value = a.partition("=")
+        if len(name) > 2 and "--directory".startswith(name):  # git takes --dir and any other unique abbreviation
+            roots += [value] if eq else sub[k + 1:k + 2]
+    return (top if sub[:1] == ["am"] else where), top, roots
+
+
+def changes_files(word: str) -> bool:
+    """A program read for the files it changes."""
+    name = os.path.basename(word)
+    return name in CHANGERS or name in MUTATORS or name in SHELLS or bool(INTERPRETER_RE.match(name))
+
+
+def lead_word(seg: str) -> str:
+    """The first word of a segment's command, past assignments and redirections, before tokens strips wrappers such as
+    sudo or xargs."""
+    words = parts(KEYWORD_RE.sub("", seg))[0]
+    return os.path.basename(next((w for w in words if not re.match(r"[A-Za-z_]\w*=", w)), ""))
+
+
+def command_words(seg: str) -> list[str]:
+    """A segment's program and arguments: past if, then, do and the like, assignments and wrappers (see tokens), and
+    past a runner or a wrapper's own options (uv run, npx, pnpm exec, sudo -u x) to a program that changes files."""
+    toks = tokens(KEYWORD_RE.sub("", seg))
+    lead = lead_word(seg)
+    if toks and (lead in WRAPPERS or lead in RUNNERS or os.path.basename(toks[0]) in RUNNERS):
+        j = next((k for k, t in enumerate(toks) if changes_files(t)), None)
+        if j is not None:
+            return toks[j:]
+    return toks
+
+
+def file_targets(toks: list[str], here: str) -> tuple[list[str], list[str], str]:
+    """The files a command writes, removes or moves, as (targets, trees, the folder they are relative to). trees: the
+    targets it removes or moves, where a directory stands for the files in it."""
+    prog = os.path.basename(toks[0])
+    args = [t for t in toks[1:] if not t.startswith("-")]
+    flags = [t for t in toks[1:] if t.startswith("-")]
+    if prog in MUTATORS:
+        return args, args[:-1] if prog == "mv" else args, here
+    if prog == "git" and git_args(toks)[0][:1] in (["rm"], ["mv"], ["checkout"], ["restore"]):
+        sub, where = git_args(toks, here)
+        if sub[0] in ("rm", "mv"):
+            targets = [a for a in sub[1:] if not a.startswith("-")]
+            return targets, targets if sub[0] == "rm" else targets[:-1], where
+        targets, source = restore_targets(sub)  # git checkout and git restore overwrite the paths they name
+        return targets, targets if source else [], where
+    if prog in ("sed", "perl") and any(WRITE_FLAGS_RE.match(t) for t in flags):
+        return args[1:] if prog == "sed" else args, [], here
+    if prog in ("cp", "ln", "install", "rsync") and args:  # rsync --delete removes what the source lacks
+        return [args[-1]], [args[-1]] if prog == "rsync" and any(f.startswith("--del") for f in flags) else [], here
+    if prog == "tee":
+        return args, [], here
+    if prog in MODERS and args:  # its mode or owner word too: as a path it names nothing
+        return args, [], here
+    if prog == "dd":
+        return [a[3:] for a in args if a.startswith("of=")], [], here
+    if prog in ("curl", "wget", "sort"):  # the files it writes: -o F, -oF, -sSo F, --output F, --output=F (wget: -O), and
+        # curl's header dump (-D) and wget's log (-o, -a)
+        short, longs = {"curl": ("oD", ("--output", "--dump-header")), "sort": ("o", ("--output",)),
+                        "wget": ("Ooa", ("--output-document", "--output-file", "--append-output"))}[prog]
+        outs = []
+        for k, a in enumerate(toks[1:], 1):
+            if a in longs or re.fullmatch(f"-[A-Za-z]*[{short}]", a):
+                outs += toks[k + 1:k + 2]
+            elif a.startswith(tuple(f"{x}=" for x in longs)):
+                outs.append(a.partition("=")[2])
+            elif re.fullmatch(f"-[{short}].+", a):
+                outs.append(a[2:])
+        return [t for t in outs if t != "-"], [], here
+    return [], [], here
+
+
+def shell_code(toks: list[str]) -> tuple[str, list[str]]:
+    """The code bash -c CODE or eval CODE runs, and the words after it ($0, $1 and on)."""
+    if os.path.basename(toks[0]) == "eval":
+        return re.sub(r"^(?:\s*eval\s)+", "", " ".join(toks[1:])), []
+    flag = next((j for j, t in enumerate(toks[:-1]) if re.match(r"-[a-zA-Z]*c[a-zA-Z]*$", t)), None)
+    return (toks[flag + 1], toks[flag + 2:]) if flag is not None else ("", [])
+
+
+def reads_stdin(toks: list[str]) -> tuple[bool, bool]:
+    """Whether a shell reads its commands from stdin: with -s or -, or with no script file named. And whether an option
+    makes it run a file first, which the hook doesn't read: --rcfile or --init-file FILE, or -i or -l (~/.bashrc,
+    ~/.profile and the like)."""
+    words, k, stdin, startup = toks[1:], 0, False, False
+    while k < len(words) and words[k][:1] in ("-", "+") and words[k] != "--":  # options go on past -s, up to -
+        w = words[k]
+        if w == "-":
+            stdin = True
+            break
+        stdin = stdin or bool(re.match(r"^-[a-zA-Z]*s", w))
+        startup = startup or w in ("--rcfile", "--init-file", "--login") or bool(re.match(r"^-[a-zA-Z]*[il]", w))
+        k += 2 if w in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") else 1
+    k += words[k:k + 1] == ["--"]
+    return stdin or k >= len(words) or words[k] in STDIN_PATHS, startup
+
+
+STDIN_PATHS = ("/dev/stdin", "/dev/fd/0", "/proc/self/fd/0")
+SUBST_RE = re.compile(r"^[<>]\(|\$\(|`")  # a word that holds a command's output, or a pipe from one: $( ), ` `, <( )
+HERESTRING_RE = re.compile(r"<<<\s*([^\s<>|;&()]+)")
+
+
+def cat_inputs(words: list[str], redirs: tuple[str, ...] | list[str] = ()) -> list[str] | None:
+    """The files cat reads, given its arguments and redirections (see command_parts): those it names and its < file.
+    None where it passes on its own stdin (no file, or -), which the hook can't read. A heredoc or here-string it reads
+    is read as one."""
+    files, own, options = [], False, True
+    for w in words:
+        if w == "--" and options:
+            options = False
+        elif w == "-" or not (options and w.startswith("-")):
+            files.append(w)
+    for fd, op, target in (REDIRECTION_RE.fullmatch(r).groups() for r in redirs):
+        if fd in ("", "0") and op in ("<", "<<", "<<-", "<<<"):
+            own = True  # its stdin: a file, a heredoc or a here-string
+            files += [target] if op == "<" else []
+    return None if not own and ("-" in files or not files) else [f for f in files if f != "-"]
+
+
+def fed_text(before: list[str], here: str, written: dict[str, str] | None = None, redirs: tuple[str, ...] | list[str] = ()
+             ) -> str | None:
+    """What the command before a pipe prints, where the hook can read it: echo's words, a printf format, or the files
+    cat reads (see cat_inputs; redirs: its redirections), as a heredoc earlier in the command writes them (written).
+    None for any other program, a printf conversion such as %s, or an escape other than \\n and \\t."""
+    prog, words = os.path.basename(before[0]), before[1:]
+    if prog == "cat":
+        files = cat_inputs(words, redirs)
+        return None if files is None else "\n".join(
+            (written or {}).get(p) or F.read_file(p, True) for a in files for p in F.resolve_all(a, here))
+    if prog not in ("echo", "printf"):
+        return None
+    while words and re.match(r"^(?:-[neE]+|--)$", words[0]):
+        words = words[1:]
+    text = " ".join(words) if prog == "echo" else words[0] if words else ""
+    if re.search(r"\\(?![nt])", text) or (prog == "printf" and "%" in text.replace("%%", "")):
+        return None
+    return text.replace("\\n", "\n").replace("\\t", "\t")
+
+
+GIT_APPLY_VALUES = ("--exclude", "--include", "--directory", "--whitespace", "--build-fake-ancestor", "--patch-format",
+                    "--resolvemsg", "--empty", "--quoted-cr")
+
+
+def patch_file_args(args: list[str]) -> list[str]:
+    """The patch files among git apply's or git am's arguments: past its options and the values of those that take one
+    (-p 1, --exclude x, and git's unique abbreviations such as --dir x)."""
+    out, k = [], 0
+    while k < len(args):
+        a = args[k]
+        if a == "--":
+            return out + args[k + 1:]
+        if a in ("-p", "-C") or (len(a) > 3 and "=" not in a and any(o.startswith(a) for o in GIT_APPLY_VALUES)):
+            k += 2
+            continue
+        if not a.startswith("-"):
+            out.append(a)
+        k += 1
+    return out
+
+
+POSITIONAL_RE = re.compile(r"\$(?:\{(\d+|[@*])\}|(\d|[@*]))")
+
+
+def changes(toks: list[str], here: str, depth: int = 0) -> bool:
+    """Whether a command that find -exec or xargs runs changes the file it is handed, marked {} among its words. In
+    bash -c code, $1, "$@" and the like stand for the words after the code, and a path left in a variable counts as
+    the file: sh -c 'cp "$1" /tmp/' only reads it, sh -c 'rm "$f"' may remove it."""
+    toks = command_words(shlex.join(toks)) if toks else []
+    if not toks:
+        return False
+    prog = os.path.basename(toks[0])
+    if prog in SHELLS or prog == "eval":
+        code, params = shell_code(toks)
+
+        def param(m: re.Match) -> str:
+            n = m.group(1) or m.group(2)
+            return " ".join(params[1:]) if n in "@*" else params[int(n)] if int(n) < len(params) else ""
+
+        code = POSITIONAL_RE.sub(param, code)
+        return depth < 20 and any(changes(command_words(sg), here, depth + 1) for sg in split_quoted(code)[0])
+    if INTERPRETER_RE.match(prog):
+        code = " ".join(toks[1:])
+        return inline_removes(code) or bool(INLINE_WRITE_RE.search(code))
+    if patch_command(toks):
+        return True
+    targets, trees, _ = file_targets(toks, here)
+    return any(t == "{}" or (depth and "$" in t) for t in targets + trees)
+
+
+XARGS_VALUE_OPTS = {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--max-args",
+                    "--max-procs", "--max-chars", "--process-slot-var"}
+
+
+def xargs_command(seg: str) -> list[str]:
+    """The command xargs runs, with the names it reads marked {}: in place of -I's string, else after its arguments."""
+    words = list(parts(KEYWORD_RE.sub("", seg))[0])
+    while words and re.match(r"^\w+=", words[0]):
+        words = words[1:]
+    k, repl = 1, None
+    while k < len(words) and words[k].startswith("-") and words[k] != "--":
+        a = words[k]
+        if a == "-I" and k + 1 < len(words):
+            repl = words[k + 1]
+        elif a.startswith("-I"):
+            repl = a[2:]
+        elif a.startswith(("-i", "--replace")):
+            repl = a.partition("=")[2] if a.startswith("--") else a[2:]
+            repl = repl or "{}"
+        k += 2 if a in XARGS_VALUE_OPTS else 1
+    child = words[k + 1:] if words[k:k + 1] == ["--"] else words[k:]
+    return [t.replace(repl, "{}") for t in child] if repl else [*child, "{}"]
+
+
+def find_matches(args: list[str], cwd: str, cfg: dict) -> tuple[list[str], list[str]]:
+    """What a find command reaches, as (files, trees): its start paths as trees when nothing else filters them, else
+    the committed files and guard files under them that a -name or -path test matches."""
+    k = 0
+    while k < len(args) and (args[k] in ("-H", "-L", "-P", "-D") or re.fullmatch(r"-O\d*", args[k])):
+        k += 2 if args[k] == "-D" else 1
+    follow = "-H" in args[:k] or "-L" in args[:k] or "-follow" in args  # a start path counts where its link leads
+    roots = []
+    for a in args[k:]:
+        if a.startswith(("-", "(", "!", ")")):
+            break
+        roots.append(os.path.join(a, "") if follow else a)
+    roots = roots or ["./" if follow else "."]
+    tests = [(args[k], args[k + 1]) for k in range(len(args) - 1) if args[k] in
+             ("-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename") and not (k and args[k - 1] in ("!", "-not"))]
+    if not tests:
+        return roots, roots
+    found = []
+    for r in roots:
+        for p in F.resolve_all(r, cwd):
+            top = F.repo_root(p)
+            files = F.tracked_under(p) if top else []
+            if files is None:
+                return [r], [r]  # git can't list it: count every file under it
+            under = os.path.join(os.path.realpath(p), "")
+            for full in [os.path.join(top or "", f) for f in files] + [g for g in F.guard_paths(cfg) if g.startswith(under)]:
+                shown = os.path.join(r, os.path.relpath(full, p))
+                for kind, pattern in tests:
+                    name = os.path.basename(full) if kind.endswith("name") and "whole" not in kind else shown
+                    if (kind[1] == "i" and fnmatch.fnmatchcase(name.lower(), pattern.lower())) or fnmatch.fnmatchcase(name, pattern):
+                        found.append(full)
+                        break
+    return found, []
+
+
+def piped_names(before: list[str], cwd: str, cfg: dict, redirs: tuple[str, ...] | list[str] = ()
+                ) -> tuple[list[str], list[str]]:
+    """The file names a command pipes into xargs, as (names, trees). Unknown output counts by the paths the command
+    names: a folder there stands for the files in it. redirs: its redirections, for the files cat reads."""
+    prog = os.path.basename(before[0])
+    if prog == "find":
+        return find_matches(before[1:], cwd, cfg)
+    words = [a for a in before[1:] if not a.startswith("-")]
+    if prog == "printf":
+        words = [w for a in words for w in re.split(r"\\[n0t]|\s", a) if w and "%" not in w]
+    elif prog == "cat":
+        words += [w for a in cat_inputs(before[1:], redirs) or [] for p in F.resolve_all(a, cwd)
+                  for w in F.read_file(p, True).split()[:10000]]
+    return words, words
+
+
+def piped_patch(before: list[str], cwd: str, checkout: str, git_env: bool = False) -> tuple[str | None, list[str]]:
+    """The patch text a command pipes into git apply or patch: echo's or printf's (see fed_text), or the diff git diff or
+    git show prints between two commits, or the index and a commit; None for text the hook can't read. git runs only in
+    checkout, the event's repository, and reads the diff from objects only, with helpers, filters, external diff, text
+    conversion and transports turned off, so no program the repository configures runs. A diff from another folder
+    counts by the paths the command names. One git can't read this way (it compares the worktree, has an option
+    the reader doesn't pass on, or comes from another git command) counts by every file it could reach: its paths, or the
+    whole checkout. One too long or too slow to read whole counts by the files it touches, or, when git can't list those,
+    by every file it could reach. git_env: the command sets a GIT_ variable, which can point git at another repository
+    or index; the diff is not read then."""
+    prog = os.path.basename(before[0])
+    if prog in ("echo", "printf"):
+        return fed_text(before, cwd), []
+    if prog != "git":
+        return None, []
+    sub, where = git_args(before, cwd)
+    cut = sub.index("--") if "--" in sub else len(sub)
+    opts = [a for a in sub[1:cut] if a.startswith("-")]  # every word after -- is a path, one that starts with - too
+    # Only revisions, paths and options that change which diff it is: nothing that writes a file or runs a program.
+    keep = [a for a in sub[1:cut] if not a.startswith("-") or a in ("--cached", "--staged", "-R")] + sub[cut:]
+    names = [a for a in keep if a != "--"]
+    real = os.path.realpath(where)
+    if not checkout or not (real == checkout or real.startswith(os.path.join(checkout, ""))):
+        return "", names
+    if "--" in keep:
+        revs, paths = [a for a in keep[:keep.index("--")] if not a.startswith("-")], keep[keep.index("--") + 1:]
+    else:  # as git reads them: a word that names a file is a path
+        paths = [a for a in names if not a.startswith("-") and os.path.exists(os.path.join(where, a))]
+        revs = [a for a in names if not a.startswith("-") and a not in paths]
+    reach = [os.path.join(where, p) for p in paths] or [checkout]
+    if any(p[:1] == ":" or re.search(r"[*?[\\]", p) for p in paths):  # git's *.py matches tests/a.py too; :!x all but x
+        reach = [checkout]
+    own = before[1:len(before) - len(sub)]  # git's own options, before its subcommand
+    if (git_env or any(a.startswith("-") and a not in ("-C", "--no-pager", "-P") for a in own)
+            or any(a not in ("--cached", "--staged", "-R") for a in opts)):
+        # Not read: git may read another repository or index (GIT_DIR=, --git-dir, -c), or an option the reader doesn't
+        # pass on (--merge-base, -O FILE) may take a word before -- as its value. git takes every word after -- as a path.
+        return "", reach if "--" in keep else [checkout]
+    span = revs[0].split("..", 1) if len(revs) == 1 and ".." in revs[0] and "..." not in revs[0] else []
+    if sub[:1] == ["show"] and len(revs) <= 1:
+        plumbing, operands = ["diff-tree", "--root", "--no-commit-id"], revs or ["HEAD"]
+    elif sub[:1] == ["diff"] and ("--cached" in opts or "--staged" in opts) and len(revs) <= 1:
+        plumbing, operands = ["diff-index", "--cached"], revs or ["HEAD"]
+    elif sub[:1] == ["diff"] and (len(revs) == 2 or span):
+        plumbing, operands = ["diff-tree"], revs if len(revs) == 2 else [r or "HEAD" for r in span]
+    else:
+        return "", reach
+    if any(r.startswith("-") for r in operands):  # HEAD..--output=x: git's error, but an option to diff-tree
+        return "", reach
+    top = F.git_output(["-C", where, "rev-parse", "--show-toplevel"])
+    if top is None:
+        return "", reach
+    if os.path.realpath(top.strip()) != checkout:  # a repository of its own inside the checkout
+        return "", names
+    # A submodule shows as its commit ids, never as a diff git would read from the submodule, and always shows.
+    git = ["-C", where, "-c", "diff.submodule=short", *plumbing, "-r", "--submodule=short", "--ignore-submodules=none",
+           "--no-ext-diff", "--no-textconv", "--no-color", *(["-R"] if "-R" in opts else [])]
+    # The revisions after --end-of-options and the paths after --: no word reads as an option. A git older than 2.24
+    # rejects --end-of-options, and the diff counts by every file it could reach.
+    text = F.git_output([*git, "-p", "--end-of-options", *operands, "--", *paths])
+    if text is not None:
+        return text, []
+    listed = F.git_output([*git, "--name-only", "-z", "--end-of-options", *operands, "--", *paths]) or ""
+    touched = [t for t in listed.split("\0") if t]
+    return "", [os.path.join(checkout, t) for t in touched] or reach
+
+
+def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: bool = True, depth: int = 0,
+                   checkout: str | None = None, git_env: bool = False, cd_unsure: bool = False,
+                   folders: frozenset[str] = frozenset(), budget: list[int] | None = None,
+                   earlier: tuple[frozenset[str], bool] = (frozenset(), False)) -> list[Finding]:
+    """checkout: the event's repository, the only place git runs to read a piped diff (default: cwd's). git_env: the
+    command that runs this one sets a GIT_ variable. cd_unsure: it may make a cd land elsewhere (see CD_UNSURE_RE).
+    folders: the folders it has been in, where a cd - or popd here may return. budget: the folder readings left to the
+    whole command (see FOLDER_BUDGET), and whether it was refused for running out. earlier: the names of the files the
+    parts of that command before this one may write, and whether they may write files the hook can't name (see writes)."""
+    if F.GUARD_MEMO is None:  # nothing changes on disk while a command is read: resolve the guard paths once
+        F.GUARD_MEMO = {}
+        try:
+            return shell_findings(cmd, cwd, cfg, rules, builtins, depth, checkout, git_env, cd_unsure, folders, budget, earlier)
+        finally:
+            F.GUARD_MEMO = None
     out: list[Finding] = []
+    budget = [FOLDER_BUDGET, 0] if budget is None else budget
+    git_env = git_env or "GIT_" in cmd
+    docs = heredocs(cmd)
+    if checkout is None:
+        top = F.repo_root(cwd)
+        checkout = os.path.realpath(top) if top else ""
     shell_rules = [r for r in rules if r.kind == "shell"]
 
     def add(rule: str, text: str) -> None:
         out.append(Finding(rule, cwd, None, text.strip()[:200], BUILTIN[rule]))
 
-    if builtins and "*** Begin Patch" in cmd:
-        out += patch_findings(cmd[cmd.index("*** Begin Patch"):], cwd, cfg, rules)
-        cmd = cmd[:cmd.index("*** Begin Patch")]
-
-    env = dict(ASSIGN_RE.findall(strip_heredocs(cmd)))
+    env = dict(ASSIGN_RE.findall(strip_heredocs(cmd, docs)))
     env.setdefault("HOME", F.HOME)
 
     def expand(t: str) -> str | None:
         t = re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: env.get(m.group(1), "\0"), t)
-        return None if "\0" in t or "$" in t else t
+        return None if "\0" in t or "$" in t or "\x01" in t else t
 
+    def expanded(words: list[str]) -> list[str]:
+        return [x for x in (expand(t) for t in words) if x is not None]
+
+    git_dirs = [expand(a or b or c) for a, b, c in GIT_ENV_RE.findall(strip_heredocs(cmd, docs))]  # on a git or exported
+
+    written: dict[str, str] = {}  # what this command writes to a file through a heredoc, by path
     if builtins:
-        # Files written through heredocs get the same content rules as an edit.
-        for m in HEREDOC_RE.finditer(cmd):
-            target = m.group(1)
-            if not target:
-                t2 = HEREDOC_TARGET_RE.search(cmd[m.end(2):].split("\n", 1)[0])
-                target = t2.group(1) if t2 else None
+        # Files written through heredocs get the same content rules as an edit: cat > FILE <<EOF, tee FILE <<EOF, and
+        # cat <<EOF > FILE, which takes the first file a redirection after it on its line writes.
+        last, line_end, after = 0, -1, []
+        for at, word_end, _, _, body in docs:
+            lead = cmd[max(cmd.rfind("\n", last, at) + 1, last):at]  # its line up to it, from the heredoc before it
+            last = word_end
+            m = HEREDOC_WRITER_RE.search(mask_quoted(lead))
+            target = unquote(lead[m.start(1):m.end(1)]) if m and m.group(1) else None
+            if m and not target:
+                if word_end > line_end:  # once a line: where it starts and ends, and the files its redirections write
+                    line, line_end = cmd.rfind("\n", 0, word_end) + 1, cmd.find("\n", word_end)
+                    line_end = len(cmd) if line_end < 0 else line_end
+                    after = [(line + k, w) for k, w in words_after(cmd[line:line_end], REDIRECT_RE)]
+                k = bisect.bisect_left(after, (word_end, ""))
+                target = after[k][1] if k < len(after) else None
             target = expand(target) if target else None
             if target and target not in ("/dev/null", "-"):
-                p = F.resolve(target, cwd)
-                old, body = F.read_file(p), m.group(3)
-                out += file_change_findings(p, old, body, F.added_lines(old, body), cfg, rules)
+                for p in F.resolve_all(target, cwd, True):
+                    old = F.read_file(p)
+                    written[p] = body
+                    out += file_change_findings(p, old, body, F.added_lines(old, body), cfg, rules)
 
-    shell = strip_heredocs(cmd)
+    shell = strip_heredocs(cmd, docs)
     bare = strip_quoted(shell)
+    plain_words = CONTINUED_RE.sub(r"\1", COMMENT_RE.sub("", bare))
+    cd_unsure = cd_unsure or bool(os.environ.get("CDPATH") or (CD_UNSURE_RE.search(cmd) if SOURCE_RE.search(plain_words)
+                                                                else CD_COMMAND_RE.search(plain_words)))
     bare_segs, _ = split_ops(bare)
+    # A shell rule's finding on a git command counts in every folder a git command runs in too (see gits below): git -C ..
+    # push --force or cd .. && git push --force from an excluded folder.
+    ruled: list[Finding] = []
     for r in shell_rules:
         hit = next((sg for sg in bare_segs if r.pattern.search(sg)), None)
         if hit:
             out.append(Finding(r.id, cwd, None, hit.strip()[:200], r.help, r.mode))
+            if re.search(r"\bgit\b", hit):  # also within ( ), { } or $( )
+                ruled.append(out[-1])
     if not builtins:
         return out
     if masked_exit(bare):
         add("masked-exit", shell)
 
-    for seg in split_ops(shell)[0]:
-        toks = [x for x in (expand(t) for t in tokens(seg)) if x is not None]
-        if not toks:
-            continue
+    def unread(seg: str, raw: list[str], variables: bool = True) -> bool:
+        """Whether a command has a word the hook can't read: one that holds a command's output ($( ), ` `, <( )), which
+        in the shell's reading also ends the command at a $ or < or inside an open quote; or, with variables, one that
+        holds a variable it can't expand. Its redirections count too."""
+        try:
+            words = raw + list(command_parts(seg)[2])
+        except ValueError:
+            return True
+        return ((variables and len(expanded(words)) < len(words)) or any(SUBST_RE.search(w) for w in words)
+                or bool(re.search(r"[<$]\s*$", mask_quoted(seg))))
+
+    def writes(seg: str, raw: list[str], toks: list[str]) -> tuple[set[str], bool]:
+        """The names of the files a command may write, and whether it may write files the hook can't name. Each name in
+        it counts (dd of=x, curl -ox, python3 -c "open('x', 'w')"), or for a program that only reads (cat, test, git apply
+        --check) each a redirection writes; but not the file a heredoc fills as written holds it. It can't name them for
+        a redirection or word it can't read, a patch it applies, a shell, eval or source, or a command xargs or find
+        -exec runs."""
         prog = os.path.basename(toks[0])
+        if prog in READERS and ">" not in seg:
+            return set(), False
+        redirects = [t for _, t in words_after(seg, REDIRECT_RE)]
+        applies = patch_command(toks) if prog in ("git", "patch", "apply_patch", "applypatch") else None
+        preview = applies is None and (prog == "patch" or (prog == "git" and git_args(toks)[0][:1] in (["apply"], ["am"])))
+        reads = prog in READERS or preview
+        text = " ".join(x for x in map(expand, redirects) if x) if reads else seg + " " + " ".join(toks)
+        names = {b for r in PATH_RUN_RE.findall(text) for b in (os.path.basename(r), os.path.basename(r[2:]) if re.match(
+            r"-[A-Za-z].", r) else "") if b}
+        masked = mask_quoted(seg) if prog in ("cat", "tee") else ""
+        if re.search(r"(?<!<)<<(?!<)", masked) and not re.search(r">>|\s-\w*a\b|--append", masked):
+            names -= {os.path.basename(p) for p in written}  # a heredoc it writes (see written)
+        if None in map(expand, redirects):
+            return names, True
+        runs = prog in SHELLS or prog in ("eval", "source", ".") or lead_word(seg) == "xargs" or (
+            prog == "find" and bool({"-exec", "-execdir", "-ok", "-okdir"} & set(toks)))
+        return names, not reads and (unread(seg, raw) or applies is not None or runs)
+
+    def herestrings(seg: str) -> list[str | None]:
+        """The words a command's here-strings (<<< word) feed it, None for one the hook can't read."""
+        return [None if "`" in w else expand(w) for _, w in words_after(seg, HERESTRING_RE)]
+
+    def segment(seg: str, raw: list[str], feed: str | None, xargs: bool, here: str, heredocs: list[str], opened: bool,
+                trusted: bool) -> list[Finding]:
+        """One command, run in folder here. feed: the command piping into it, if any; xargs: it runs under xargs.
+        heredocs: the bodies of its heredocs, and of those of the command piping into it. opened: a ` ` word follows it
+        unquoted. trusted: this reading of the command may refuse a word the hook can't read (see the caller)."""
+        found: list[Finding] = []
+        toks = expanded(raw)
+        prog = os.path.basename(toks[0])
+        before_raw = words_of[feed] if feed is not None else []
+        before = expanded(before_raw)
+        # A here-string is a one-line heredoc, its own or one the command piping into it prints (cat <<< x | sh).
+        strings = herestrings(seg) + (herestrings(feed) if feed is not None else [])
+        heredocs = [*heredocs, *(s for s in strings if s is not None)]
+        fed_unread = trusted and feed is not None and (not before or unread(feed, before_raw))
+        feeder = os.path.basename(before[0]) if before else ""
+        fed_redirs = [x for x in map(expand, parts(feed)[2]) if x is not None] if feed is not None else []
+        cat_files = cat_inputs(before[1:], fed_redirs) if feeder == "cat" else []  # None: a cat that passes on its stdin
+
+        def unsure(a: str) -> bool:
+            """Whether the hook can't read file a as this command will: an earlier part of the command may write it (see
+            writes), or it doesn't exist yet and no heredoc writes it."""
+            return trusted and (named_any or os.path.basename(a) in named or not any(
+                os.path.lexists(p) or p in written for p in F.resolve_all(a, here)))
         args = [t for t in toks[1:] if not t.startswith("-")]
         flags = [t for t in toks[1:] if t.startswith("-")]
-        targets: list[str] = []
-        if prog in MUTATORS:
-            targets = args
-        elif prog == "git" and len(toks) > 1 and toks[1] in ("rm", "mv"):
-            targets = args[1:]
-        elif prog in ("sed", "perl") and any(WRITE_FLAGS_RE.match(t) for t in flags):
-            targets = args[1:] if prog == "sed" else args
-        elif prog in ("cp", "ln", "install") and args:
-            targets = [args[-1]]
-        elif prog == "tee":
-            targets = args
-        elif prog == "chmod" and args:
-            targets = args[1:]
-        targets += [x for x in (expand(t) for t in HEREDOC_TARGET_RE.findall(strip_quoted(seg))) if x]
+        targets, trees, where = file_targets(toks, here)
+        if prog == "find" and ("-delete" in toks or any(  # the words as written: sh -c 'rm "$1"' keeps its code
+                changes(raw[k + 1:next((j for j in range(k + 1, len(raw)) if raw[j] in (";", "+")), len(raw))], here)
+                for k in range(len(raw) - 1) if raw[k] in ("-exec", "-execdir", "-ok", "-okdir"))):
+            targets, trees = find_matches(toks[1:], here, cfg)
+            if "-L" in toks or "-follow" in toks:
+                found.append(Finding("guard-tamper", here, None, seg.strip()[:200], BUILTIN["guard-tamper"] + LINK_FIND))
+        if xargs and changes(xargs_command(seg), here):
+            if before and os.path.basename(before[0]) == "find" and ("-L" in before or "-follow" in before):
+                found.append(Finding("guard-tamper", here, None, seg.strip()[:200], BUILTIN["guard-tamper"] + LINK_FIND))
+            # The names xargs reads: what the command before it prints (echo T | xargs rm), or a heredoc's words and lines.
+            names, name_trees = piped_names(before, here, cfg, fed_redirs) if before else ([], [])
+            lines = [w for body in heredocs for w in (*body.split(), *body.split("\n")) if w.strip()]
+            targets, trees = targets + names + lines, trees + name_trees + lines
+        heredoc_targets = [x for x in (expand(t) for _, t in words_after(seg, REDIRECT_RE)) if x]
         if prog == "cp" and len(args) >= 2 and targets:
             # A copied-in file gets the same content rules as an edit.
-            src, dst = F.resolve(expand(args[-2]) or "", cwd), F.resolve(targets[0], cwd)
-            if os.path.isdir(dst):
-                dst = os.path.join(dst, os.path.basename(src))
-            if os.path.isfile(src):
-                old, new = F.read_file(dst), F.read_file(src)
-                out += file_change_findings(dst, old, new, F.added_lines(old, new), cfg, rules)
-        out += path_findings(targets, seg, cwd, cfg)
-        if prog in ("python", "python3", "node", "bun", "deno", "perl", "ruby") and INLINE_WRITE_RE.search(seg):
-            paths = sorted(set(re.findall(r"~?[\w./@-]*/[\w./@-]+|[\w@-][\w.@-]*\.[A-Za-z]{2,5}\b", seg)))
-            out += path_findings(paths, seg, cwd, cfg)
+            for src in F.resolve_all(expand(args[-2]) or "", here):
+                for dst in F.resolve_all(targets[0], here, True):
+                    if os.path.isdir(dst):
+                        dst = os.path.join(dst, os.path.basename(src))
+                    if os.path.exists(src) and not os.path.isdir(src):  # a device or FIFO it copies can't be checked
+                        old, new = F.read_file(dst), F.read_file(src, True)
+                        found += file_change_findings(dst, old, new, F.added_lines(old, new), cfg, rules)
+        applies = patch_command(toks)
+        if applies:
+            # git apply, patch and apply_patch read their patch from an argument, a file, < file, or a pipe.
+            reverse, pargs, strip = applies
+            folder, top, roots = patch_folders(toks, here)
+            appliers.add(here)
+            for body in heredocs:  # a heredoc patch, its own or one cat pipes into it (apply_patch's: below)
+                if "*** Begin Patch" not in body:
+                    found += patch_findings(body, folder, cfg, rules, reverse, strip, top, roots)
+            pipe_text, names = ("", []) if feeder in ("", "cat") else piped_patch(before, here, checkout, git_env)
+            # A patch the hook can't read: in a word it can't read, in a here-string it can't expand, or from a pipe it
+            # can't read (a program other than cat, echo, printf or git, a printf conversion, a ( ) group, a cat that
+            # passes on its stdin).
+            blank = fed_unread or (trusted and (opened or unread(seg, raw) or None in strings or cat_files is None or
+                                                (feed is not None and pipe_text is None)))
+            pipe_text = pipe_text or ""
+            if prog in ("apply_patch", "applypatch"):  # its own patches: from its heredoc, its arguments or echo (below)
+                own = [p for text in (*heredocs, *pargs) for p in PATCH_BLOCK_RE.findall(text)]
+                for p in own:
+                    applied.add(p)
+                    found += patch_findings(p, here, cfg, rules)
+                fed = PATCH_BLOCK_RE.findall(pipe_text)
+                applied.update(fed)
+                if not own and not fed:
+                    blind.add(here)
+            # The patch files it reads: < file, patch's -i and --input, git's file arguments, and the files cat pipes in.
+            files = [x for fd, op, t in (REDIRECTION_RE.fullmatch(r).groups() for r in parts(seg)[2])
+                     if op == "<" and fd in ("", "0") and (x := expand(t))]
+            files += [a.split("=", 1)[1] for a in pargs if a.startswith("--input=")]
+            files += [b for a, b in itertools.pairwise(pargs) if prog == "patch" and a in ("-i", "--input")]
+            if prog == "git":  # git -C dir apply FILE reads FILE from dir
+                gdir = git_args(toks, here)[1]
+                files += [os.path.join(gdir, os.path.expanduser(a)) for a in patch_file_args(pargs)]
+                pargs = [a if a.startswith("-") else os.path.join(gdir, os.path.expanduser(a)) for a in pargs]
+            if not fed_unread:
+                files += cat_files or []
+            sources = pargs + files
+            missing = next((a for a in files if unsure(a)), None)
+            if blank or missing is not None:
+                found.append(Finding("guard-tamper", here, None, seg.strip()[:200], BUILTIN["guard-tamper"] + (
+                    f" This command applies {missing[:256]}, which an earlier part of the command may write, or which doesn't "
+                    "exist yet, so the hook can't read the patch: "
+                    if missing is not None else " The hook can't read the patch this command applies (from a program other "
+                    "than cat, echo, printf or git, a process substitution, or a word it can't expand), so it can't check "
+                    "it: ") + "write the patch to a file in one command, then apply that file in the next."))
+            if before and feeder != "cat":
+                found += patch_findings(pipe_text, folder, cfg, rules, reverse, strip, top, roots) if pipe_text else []
+                scoped = path_findings(names, seg, here, cfg, names)
+                for f in scoped if names == [checkout] else []:
+                    f.why += (" The hook can't tell which files this piped diff changes, so it counts the whole repository: "
+                              "name the paths after `--` (`git diff -- notes.txt | git apply -R`), or use `git restore <path>`.")
+                found += scoped
+            for a in dict.fromkeys(sources):  # each read as written and where the kernel finds it
+                texts = [a] if PATCH_TEXT_RE.search(a) else [written.get(p) or F.read_file(p, True) for p in F.resolve_all(a, here)]
+                for text in dict.fromkeys(t for t in texts if PATCH_TEXT_RE.search(t)):
+                    if not ("*** Begin Patch" in text and text in cmd):  # read with the command
+                        found += patch_findings(text, folder, cfg, rules, reverse, strip, top, roots)
+                if prog == "patch" and not a.startswith("-") and not any(PATCH_TEXT_RE.search(t) for t in texts):
+                    targets.append(a)  # patch FILE changes FILE
+        found += path_findings(targets, seg, where, cfg, trees, targets[-1:] if prog == "mv" else targets if prog in WRITERS else [],
+                               targets if prog in MODERS else [])
+        if prog in ("cp", "mv", "ln", "install", "rsync") and len(args) >= 2:  # into a folder: what lands there, by name
+            into = [os.path.join(args[-1], os.path.basename(s)) for s in args[:-1] if not s.endswith("/") and
+                    os.path.isdir(d := F.resolve(args[-1], where)) and not os.path.islink(d)]
+            found += path_findings(into, seg, where, cfg, (), into)
+        found += path_findings(heredoc_targets, seg, here, cfg, (), heredoc_targets)
+        if INTERPRETER_RE.match(prog):
+            for text in (seg + "\n" + " ".join(raw), *heredocs):  # its code: in its words, or a heredoc it reads
+                found += inline_findings(text, seg, here, cfg)
+        if (prog in SHELLS or prog in ("eval", "source", ".")) and depth < 20:
+            # bash -c CODE and eval CODE: the code is a command line of its own. A shell with no script (or source
+            # /dev/stdin) reads its commands from stdin: its heredoc or here-string, the one the command piping into it
+            # holds (cat <<EOF | bash), or what that command prints where the hook can read it (echo, printf, cat FILE).
+            sourced = prog in ("source", ".")
+            code, rest = ("", []) if sourced else shell_code(raw)
+            # bash -c "$(curl ...)" and bash -c "$X": code the command builds at run time, which the hook can't read.
+            try:
+                built = prog in SHELLS and trusted and bool(code) and command_parts(seg)[1][-len(rest) - 1] and (
+                    expand(code) is None or "`" in code)
+            except (ValueError, IndexError):
+                built = trusted and bool(code)
+            stdin, startup = reads_stdin(toks) if prog in SHELLS else (sourced and len(toks) > 1 and toks[1] in STDIN_PATHS, False)
+            stdin = stdin and not code
+            stale = any(unsure(a) for a in cat_files or [])
+            fed = fed_text(before, here, written, fed_redirs) if stdin and before and not fed_unread and not stale else None
+            # What it runs that the hook can't read: a pipe it can't read (also from a file an earlier part of the command
+            # may write, or that doesn't exist yet), a here-string it can't expand, or a word that holds a command's output
+            # (bash <<< "$(curl ...)", source <(curl ...)), or for eval a variable.
+            cut = trusted and (opened or unread(seg, raw, prog == "eval"))
+            if ((stdin and (fed_unread or cut or (trusted and (startup or (feed is not None and fed is None) or None in strings))))
+                    or ((prog == "eval" or sourced) and cut) or built):
+                found.append(Finding("guard-tamper", here, None, seg.strip()[:200], BUILTIN["guard-tamper"] + (
+                    " The hook can't read the commands this runs (from a program other than cat, echo or printf, a file an "
+                    "earlier part of the command may write or that doesn't exist yet, a startup file an option runs first, "
+                    "a process substitution, or a word it can't expand), so it can't check them: write them in the command "
+                    "itself.")))
+            for text in [code] if code else [*heredocs, *([fed] if fed else [])] if stdin else []:
+                budget[0] -= len(dirs)
+                found += shell_findings(text, here, cfg, rules, depth=depth + 1, checkout=checkout, git_env=git_env,
+                                        cd_unsure=cd_unsure, folders=frozenset(dirs), budget=budget, earlier=(frozenset(
+                                            named | {os.path.basename(p) for p in written}), named_any))
         # A copy of the repository outside its worktree escapes the gates.
         if (prog == "cp" and any(re.match(r"^-[a-zA-Z]*[rRa]", f) for f in flags)) or prog == "rsync":
-            if len(args) >= 2 and args[-1].startswith("/tmp") and \
-                    any(is_repo_source(a, cwd) for a in args[:-1]):
-                add("repo-copy", seg)
+            if len(args) >= 2 and args[-1].startswith("/tmp") and any(is_repo_source(a, here) for a in args[:-1]):
+                found.append(Finding("repo-copy", cwd, None, seg.strip()[:200], BUILTIN["repo-copy"]))
         if prog == "git" and len(toks) > 2 and (toks[1] == "clone" or toks[1:3] == ["worktree", "add"]):
             if any(a.startswith("/tmp") for a in args):
-                add("repo-copy", seg)
+                found.append(Finding("repo-copy", cwd, None, seg.strip()[:200], BUILTIN["repo-copy"]))
+        return found
+
+    def cd_folders(prog: str, words: list[str], heres: set[str], dirs: set[str]) -> set[str] | None:
+        """The folders cd, pushd or popd with these words may leave the shell in, from heres: None if it stays (pushd -n,
+        popd -n, cd ""), and every folder in dirs where the hook can't tell (cd -, popd, pushd with no folder or with +N
+        or -N, a folder it can't resolve or that doesn't exist). $(git rev-parse --show-toplevel) is the repository
+        holding the folder."""
+        k = next((j for j, w in enumerate(words) if not re.match(r"^-[LPe@n]+$", w)), len(words))
+        flags, rest = "".join(words[:k]), words[k + (words[k:k + 1] == ["--"]):]
+        if prog != "cd" and "n" in flags:
+            return None
+        if prog == "popd" or (prog == "pushd" and (not rest or re.match(r"^[+-]\d+$", rest[0]))) or rest[:1] == ["-"]:
+            return set(dirs)
+        moved, unsure = set(), False
+        for h in heres:
+            d = expand(re.sub("\x01+", (F.repo_root(h) or "$").replace("\\", "\\\\"), rest[0])) if rest else F.HOME
+            if d is None:
+                return set(dirs)
+            if d:
+                p = F.resolve(d, h)  # where a builtin cd lands. cd -P, set -P and zsh's chase_links follow links before a ..,
+                moved.add(p)  # which then may lead elsewhere; without one, either names the same folder
+                if ".." in d.split("/"):
+                    moved.add(os.path.realpath(os.path.join(h, os.path.expanduser(d))))
+                if not os.path.isdir(p) and p not in made:  # cd fails, or a cd function or cdable_vars takes it on
+                    unsure = True
+        return (moved | dirs if unsure else moved) or None
+
+    def reliable(a: int, b: int, blind: bool) -> bool:
+        """Whether a subshell from marked[a] to marked[b] surely ends there: no case inside, whose patterns end in ), and
+        for the quote-blind split no quote, escape or comment character, which could make the two readings differ."""
+        def none(found: list[int], end: int) -> bool:
+            return bisect.bisect_left(found, a + 1) == bisect.bisect_left(found, end)
+
+        return none(cases, b - 3) and (not blind or none(odd, b))
+
+    # The patches an apply_patch reads from its heredoc or arguments; the folders of each apply_patch whose patch the
+    # hook can't see (from a file, say); and the folders every command that applies a patch runs in. A heredoc belongs
+    # to the command holding its opening line; openers: where each opening line stands in shell, and the body.
+    applied: set[str] = set()
+    blind: set[str] = set()
+    appliers: set[str] = set()
+    cuts = [(s, e) for _, _, s, e, _ in docs if e > s]  # the bodies stripped, in order
+    cut_ends, cut_sums = [e for _, e in cuts], [0, *itertools.accumulate(e - s for s, e in cuts)]
+    openers = [at - cut_sums[bisect.bisect_right(cut_ends, at)] for at, _, _, _, _ in docs]  # in order too
+    seen: set[tuple] = set()
+    gits: set[str] = set()  # the folders a git command runs in: from where cd leaves it, and its -C
+    made: set[str] = set()  # the folders a mkdir makes
+    words_of: dict[str, list[str]] = {}
+    writes_of: dict[str, tuple[set[str], bool]] = {}
+    named: set[str] = set()  # set per reading, below
+    named_any, named_key = False, 0
+    pairs: list[tuple[int, int]] = []  # where each ( or ` and its close stand, as the shell's reading finds them
+    # shell for the reading below: a heredoc's delimiter has no quotes, and $(git rev-parse --show-toplevel) is a
+    # marker cd reads. Each keeps its length, so positions hold.
+    plain, last = [], 0
+    for at, word_end, _, _, _ in docs:
+        plain += [cmd[last:at], re.sub(r"[\"'\\]", "_", cmd[at:word_end])]
+        last = word_end
+    marked = TOPLEVEL_RE.sub(lambda m: "\x01" * len(m.group()), strip_heredocs("".join(plain) + cmd[last:], docs))
+    cases = [m.start() for m in re.finditer(r"\bcase\b", marked)]
+    odd = [m.start() for m in re.finditer(r"[\"'`\\#]", marked)]
+    # The shell's reading, then the quote-blind split too, so that a quote this reader gets wrong hides no command.
+    for quote_blind, (segs, ops) in enumerate((split_quoted(marked), split_ops(marked))):
+        # The folders the next command may run in; those it runs in if a cd before it failed (after a ;, || or newline,
+        # not after && or within a pipeline); the folders outside each open ( ), $( ) or ` `, where a cd inside it does
+        # not reach; and every folder the command has been in.
+        lost = budget[0] < 0
+        heres, failed, outer, dirs = {cwd}, set(), [], {cwd} if lost else {cwd, *folders}
+        feeds: list[int | None] = []  # for each open ( ), $( ) or ` `: the command a pipe feeds it from, if any
+        # In the shell's reading, for each open ( ), $( ) or ` `: whether it is a process substitution (<( ), >( ) or zsh's
+        # =( ) at a word's start), whether the command around it reads it as its stdin (< <( )), and proc_fed as it was.
+        # proc_fed: the command reads its stdin from a process substitution, up to its end (< <(cmd) bash).
+        subs: list[tuple[bool, bool, bool]] = []
+        proc_fed, procs = False, 0  # procs: how many of them are process substitutions
+        # The files the commands before this one in this reading may write. named_key changes with named, for seen.
+        named, (_, named_any), named_key = set(earlier[0]), earlier, 0
+        starts = [0, *itertools.accumulate(len(s) + len(o) for s, o in zip(segs, ops, strict=False))]  # where each starts in shell
+        # The quote-blind split has no ( ) or ` `: it ends a subshell where the shell's reading does, if reliable there.
+        # Past any other close, its cds hold (strict).
+        marks = sorted((at, c) for a, b in pairs if reliable(a, b, True) for at, c in ((a, "("), (b, ")")))[::-1]
+        for i, seg in enumerate(segs):
+            op = ops[i - 1] if i else ""
+            while marks and marks[-1][0] < starts[i]:  # a ( or ) the quote-blind split passed before this command
+                at, mark = marks.pop()
+                if mark == "(":
+                    outer.append((heres, failed, at))
+                else:
+                    heres, failed, _ = outer.pop()
+            close = op == ")" or (op == "`" and bool(outer) and marked[outer[-1][2]] == "`")  # ` closes the open `
+            if op in ("(", "$(", "`") and not close:
+                outer.append((heres, failed, starts[i] - 1))
+                at = starts[i] - 1
+                proc = op == "(" and at > 0 and (marked[at - 1] in "<>" or (
+                    marked[at - 1] == "=" and (at < 2 or marked[at - 2] in " \t\n;&|(")))
+                subs.append((proc, proc and marked[at - 1] == "<" and segs[i - 1][:-1].rstrip().endswith("<"), proc_fed))
+                proc_fed, procs = False, procs + proc
+                # A group after a pipe reads what the command before the pipe prints: echo P | (cd docs && apply_patch)
+                piping = op == "(" and i >= 2 and ops[i - 2] in ("|", "|&") and not segs[i - 1].strip()
+                feeds.append(i - 2 if piping else feeds[-1] if feeds else None)
+            elif close and outer:
+                saved, saved_failed, opened = outer.pop()
+                if feeds:
+                    feeds.pop()
+                if subs:
+                    proc, stdin, was = subs.pop()
+                    proc_fed, procs = was or stdin, procs - proc
+                pairs.append((opened, starts[i] - 1))
+                ok = reliable(opened, starts[i] - 1, False)
+                heres, failed = (saved, saved_failed) if ok else (heres | saved, failed | saved_failed)
+            elif op not in ("&&", "|", "|&"):
+                heres, failed = heres | failed, set()
+            if proc_fed and op in (";", "&&", "||", "|", "|&", "&", "\n"):
+                proc_fed = False
+            # Each folder past the first that the command may run in costs a reading. Past the budget, the hook refuses
+            # the command, follows no further cd and reads every command from cwd, so that no command takes too long.
+            budget[0] -= len(heres) + len(failed) - 1
+            if budget[0] < 0 and not lost:
+                lost, outer = True, [({cwd}, set(), at) for _, _, at in outer]
+                if not budget[1]:
+                    budget[1] = 1
+                    out.append(Finding("guard-tamper", cwd, None, cmd.strip()[:200], BUILTIN["guard-tamper"] + (
+                        " This command may change folder in more ways than the hook can follow, so it can't tell which "
+                        "files the rest of it reaches: split it into shorter commands.")))
+            if lost:
+                heres, failed, dirs = {cwd}, set(), {cwd}
+            dirs |= heres
+            if seg not in words_of:  # a command repeats: read its words once
+                words_of[seg] = command_words(seg)
+            raw = words_of[seg]
+            toks = expanded(raw)
+            if not toks:
+                continue
+            prog = os.path.basename(toks[0])
+            if (proc_fed or procs) and (prog in SHELLS or prog in ("eval", "source", ".") or patch_command(toks)):
+                out.append(Finding("guard-tamper", cwd, None, seg.strip()[:200], BUILTIN["guard-tamper"] + PROC_SUB))
+            if prog == "git" and ruled:  # the folders it runs in: where cd leaves it, its -C, --git-dir and --work-tree
+                for where in heres:
+                    sub, d = git_args(toks, where)
+                    opts = toks[1:len(toks) - len(sub)]
+                    gits.add(d)
+                    gits.update(F.resolve(o.partition("=")[2] or (opts[k + 1:k + 2] or [""])[0], d) for k, o in enumerate(opts)
+                                if o.partition("=")[0] in ("--git-dir", "--work-tree"))
+                    gits.update(F.resolve(v, d) for v in git_dirs if v)
+            if prog == "mkdir":  # a folder it makes is one a cd after it may land in
+                made.update(F.resolve(a, where) for where in heres for a in toks[1:] if not a.startswith("-"))
+            if prog in ("cd", "pushd", "popd", "chdir"):  # zsh's chdir is cd
+                piped = op in ("|", "|&") or ops[i:i + 1] in (["|"], ["|&"], ["&"])  # runs in a subshell: moves nothing
+                moved = None if lost or (piped and not cd_unsure) else cd_folders(
+                    "cd" if prog == "chdir" else prog, raw[1:], heres, dirs)
+                if moved is not None:  # the old folders come back after the next ;, || or newline
+                    heres, failed = moved | heres if cd_unsure else moved, failed | heres
+                    dirs |= heres
+                continue
+            feeder = i - 1 if i and ops[i - 1] in ("|", "|&") else feeds[-1] if feeds else None
+            feed = segs[feeder] if feeder is not None else None
+            bodies = [d[4] for k in ([feeder] if feeder is not None else []) + [i] for d in docs[bisect.bisect_left(
+                openers, starts[k]):bisect.bisect_left(openers, starts[k] + len(segs[k]))]]
+            # A word the hook can't read is refused in the shell's reading, and in the quote-blind one where neither
+            # this command nor the one piping into it holds a quote, an escape or a comment, which it may split wrongly.
+            trusted = not quote_blind or not re.search(r"[\"'\\#]", seg + (feed or ""))
+            ticked = ops[i:i + 1] == ["`"] and not (outer and marked[outer[-1][2]] == "`")  # a ` ` word follows, unquoted
+            for where in sorted(heres):
+                key = (seg, feed, where, named_key, named_any, *bodies)  # the same command fed by another is another reading
+                if key not in seen:
+                    seen.add(key)
+                    out += segment(seg, raw, feed, lead_word(seg) == "xargs", where, bodies, ticked, trusted)
+            if trusted and i < len(segs) - 1:  # what the last one writes, nothing after it reads
+                if seg not in writes_of:
+                    writes_of[seg] = writes(seg, raw, toks)
+                wrote, unknown = writes_of[seg]
+                named_any = named_any or unknown
+                for b in wrote - named:
+                    named.add(b)
+                    named_key ^= hash(b)
+    out += [Finding(f.rule, d, None, f.text, f.why, f.mode) for f in ruled for d in sorted(gits - {cwd})]
+    if "*** Begin Patch" in cmd:
+        # A patch an apply_patch reads from its heredoc or arguments was checked from that apply_patch's folders; it is
+        # checked from the folder of each apply_patch whose patch the hook can't see too, which may read any of them.
+        # The rest from the first patch on, one no apply_patch holds and the text around them, is read as a patch from
+        # the event's folder, and each patch no apply_patch holds from every folder a command that applies one runs in.
+        rest = PATCH_BLOCK_RE.sub(lambda m: "\n" if m.group() in applied else m.group(), cmd[cmd.index("*** Begin Patch"):])
+        out += patch_findings(rest, cwd, cfg, rules)
+        for p in PATCH_BLOCK_RE.findall(cmd):
+            for d in sorted(blind if p in applied else appliers - {cwd}):
+                out += patch_findings(p, d, cfg, rules)
     return out

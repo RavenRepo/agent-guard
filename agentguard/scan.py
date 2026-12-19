@@ -36,20 +36,21 @@ def hunks(base: str, repo: str) -> dict[str, dict]:
     files: dict[str, dict] = {}
     cur = None
     new_ln = 0
+    header = False  # before a file's first hunk: past it, "+++ x" is an added line "++ x", not a file
     for raw in diff.splitlines():
         if raw.startswith("diff --git"):
-            cur = None
+            cur, header = None, True
             continue
-        if raw.startswith("+++ "):
+        if header and raw.startswith("+++ "):
             path = raw[4:].strip()
             path = path[2:] if path.startswith("b/") else path
             cur = files.setdefault(path, {"added": [], "removed": []})
             continue
-        if raw.startswith("--- "):
+        if header and raw.startswith("--- "):
             continue
         m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", raw)
         if m:
-            new_ln = int(m.group(1))
+            new_ln, header = int(m.group(1)), False
             continue
         if cur is None:
             continue

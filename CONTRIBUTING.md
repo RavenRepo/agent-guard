@@ -14,7 +14,7 @@ agent-guard runs inside other people's agent sessions, and its installer runs as
 
 - **Standard library only.** agent-guard runs inside every agent session and on CI runners, so it takes no runtime dependencies.
 - **A rule must prove it can fail.** Every pattern rule ships with `refuse` examples (the fault) and `allow` examples (the clean twin), and `agent-guard rules check` runs them. A built-in rule gets the same pair as tests.
-- **Fail open, and say so.** A bug in the guard must never stop every agent. Errors are logged and the action proceeds. Don't add a code path that swallows an error silently; the guard's own rules apply to its code (`tests/test_rules.py`).
+- **Never let an unchecked call through in silence.** An error in the PreToolUse hook is logged, and in `enforce` mode the call is refused, as nothing checked it; `warn` mode and the Stop hook log it and let the action proceed (refusing a stop could loop). Don't add a code path that swallows an error silently; the guard's own rules apply to its code (`tests/test_rules.py`).
 - **No inline escape hatches.** An override written in a comment is a comment an agent can write. Exceptions belong in the operator's policy file.
 - **No network, no telemetry.** agent-guard's own code never calls out. The hooks and the runner scan use no network at all. `prove` serves a scripted model over HTTP on loopback (127.0.0.1) and points the clients it tests at it. The Claude Code client that a guarded build launches talks to the model the operator configured. Tests that need a model use the scripted one on loopback.
 

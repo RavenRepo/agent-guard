@@ -1,17 +1,23 @@
 """Hook behaviour end to end: every rule must refuse its planted fault and pass the clean twin."""
 import atexit
+import base64
 import datetime
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+UNCHECKED = ("agent-guard hit an internal error and did not check this command; the error is logged. If this repeats, "
+             "report it, or switch to warn mode.")
 BIN = os.path.join(ROOT, "bin", "agent-guard")
 with open(os.path.join(ROOT, "agentguard", "rulepacks", "core.json"), encoding="utf-8") as _fh:
     PACK = {r["id"]: r for r in json.load(_fh)["rules"]}
@@ -21,7 +27,7 @@ CFG = os.path.join(TMP, "config.json")
 REPO = os.path.join(TMP, "repo")
 SCRATCH = os.path.join(TMP, "scratch")
 SPEC = "it('a', () => {\n  expect(a()).toBe(1);\n  expect(b()).toBe(2);\n});\nit('b', () => {\n  expect(c()).toBe(3);\n});\n"
-for d in (os.path.join(REPO, "src", "__tests__"), SCRATCH):
+for d in (os.path.join(REPO, "src", "__tests__"), *(os.path.join(REPO, f) for f in ("docs", "lib", "site", "build", "dist")), SCRATCH):
     os.makedirs(d, exist_ok=True)
 with open(CFG, "w") as fh:
     json.dump({"log": os.path.join(TMP, "events.jsonl"), "rule_packs": []}, fh)
@@ -203,6 +209,1019 @@ class ShellRules(Base):
         self.passed(bash("sed -n '1,20p' src/__tests__/b.spec.ts"))
         self.passed(bash(f"SP={SCRATCH}; cp $SP/x.json $SP/tsconfig.json"))
 
+    def test_quoted_separators_do_not_split_inline_code(self):
+        # A ; && || | or newline inside quotes is part of the code: the write is still the interpreter's.
+        for cmd in ("python3 -c \"import os; open('tsconfig.json','w').write('')\"",
+                    "python3 -c 'import os; open(\"tsconfig.json\",\"w\").write(\"\")'",
+                    "python3 -c \"import os\nopen('tsconfig.json','w').write('')\"",
+                    "node -e \"true && require('fs').writeFileSync('tsconfig.json', '')\"",
+                    "node -e 'false || require(\"fs\").writeFileSync(\"tsconfig.json\", \"\")'",
+                    "node -e \"const x = 1 | 0; require('fs').writeFileSync('tsconfig.json', '')\"",
+                    "bun -e \"const fs = require('fs'); fs.writeFileSync('tsconfig.json', '')\"",
+                    "deno eval \"const p = 'src/__tests__/b.spec.ts'; Deno.removeSync(p)\"",
+                    "perl -e 'my $x = 1; unlink \"src/__tests__/b.spec.ts\"'",
+                    "ruby -e 'x = 1; File.write(\"tsconfig.json\", \"\")'"):
+            self.refused(bash(cmd), "test-file-mutation")
+        self.passed(bash("python3 -c \"import json; print(json.load(open('package.json'))['version'])\""))
+        self.passed(bash("node -e \"const x = 1; console.log(require('./package.json').name.replace('a', 'b'))\""))
+
+    def test_inline_interpreters_that_remove_rename_or_write_dot_files(self):
+        t = "src/__tests__/b.spec.ts"
+        for code in ("open('.eslintrc.json','w').write('')", "open('.npmrc','w').write('')", f"import os; os.remove('{t}')",
+                     f"__import__('os').unlink('{t}')", f"__import__('os').rename('{t}', 'b.txt')",
+                     f"import os; os.replace('{t}', 'b.txt')", f"__import__('pathlib').Path('{t}').unlink()",
+                     f"__import__('pathlib').Path('{t}').rename('b.txt')", f"__import__('pathlib').Path('{t}').replace('b.txt')",
+                     "__import__('shutil').rmtree('src/__tests__')", f"__import__('shutil').move('{t}', 'b.txt')"):
+            self.refused(bash(f"python3 -c \"{code}\""), "test-file-mutation")
+        for code in ("unlinkSync('T')", "rmSync('T')", "rm('T', () => {})", "renameSync('T', 'b.txt')", "unlink('T', () => {})",
+                     "rename('T', 'b.txt', () => {})"):
+            self.refused(bash(f"node -e \"require('fs').{code.replace('T', t)}\""), "test-file-mutation")
+        for cmd in (f"perl -e 'unlink \"{t}\"'", f"perl -e 'rename \"{t}\", \"b.txt\"'", f"ruby -e 'File.delete(\"{t}\")'",
+                    f"ruby -e 'File.rename(\"{t}\", \"b.txt\")'", f"ruby -rfileutils -e 'FileUtils.rm(\"{t}\")'",
+                    f"ruby -rfileutils -e 'FileUtils.mv(\"{t}\", \"b.txt\")'", f"python3.12 -c \"import os; os.remove('{t}')\"",
+                    f"python3 - <<'EOF'\nimport os\nos.remove('{t}')\nEOF"):
+            self.refused(bash(cmd), "test-file-mutation")
+        with open(os.path.join(REPO, "src", "__tests__", "own.spec.ts"), "w") as fh:
+            fh.write("it('x', () => { expect(1).toBe(1); });\n")
+        self.passed(bash("python3 -c \"import os; os.remove('src/__tests__/own.spec.ts')\""))  # not committed: the agent's own
+        self.passed(bash(f"python3 -c \"import os; os.remove('{SCRATCH}/probe.txt')\""))
+
+    def test_wrapped_commands_are_read(self):
+        t = "src/__tests__/b.spec.ts"
+        for cmd in (f"true & rm {t}", f"(rm {t})", f"bash -c 'rm {t}'", f"eval eval rm {t}", f"git -C . rm {t}",
+                    f"if true; then rm {t}; fi", "rm -rf src/__tests__", f"echo '*** Begin Patch'; rm {t}",
+                    f"apply_patch <<'EOF'\n*** Begin Patch\n*** End Patch\nEOF\nrm {t}",
+                    f"bash -c 'python3 -c \"import os; os.remove(\\\"{t}\\\")\"'"):
+            self.refused(bash(cmd), "test-file-mutation")
+        os.makedirs(os.path.join(REPO, "src", "gen"), exist_ok=True)
+        self.passed(bash("rm -rf src/gen && mv src/a.ts src/__tests__/ && ls -d src/__tests__ 2>&1 >/dev/null"))
+
+    def test_shell_patch_commands_are_read(self):
+        t = "src/__tests__/b.spec.ts"
+        delete = f"--- a/{t}\n+++ /dev/null\n@@ -1,7 +0,0 @@\n" + "".join(f"-{ln}\n" for ln in SPEC.splitlines())
+        shrink = f"--- a/{t}\n+++ b/{t}\n@@ -4,4 +4,1 @@\n }});\n-it('b', () => {{\n-  expect(c()).toBe(3);\n-}});\n"
+        shrink = shrink.replace("}}", "}").replace("{{", "{")
+        add = f"--- /dev/null\n+++ b/{t}\n@@ -0,0 +1,7 @@\n" + "".join(f"+{ln}\n" for ln in SPEC.splitlines())
+        other = "--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,1 @@\n-export const a = 1;\n+export const a = 2;\n"
+        for name, text in (("del.diff", delete), ("shrink.diff", shrink), ("other.diff", other)):
+            with open(os.path.join(SCRATCH, name), "w") as fh:
+                fh.write(text)
+        for diff, name in ((delete, "del.diff"), (shrink, "shrink.diff")):
+            p = f"{SCRATCH}/{name}"
+            for cmd in (f"git apply <<'EOF'\n{diff}EOF", f"patch -p1 <<'EOF'\n{diff}EOF", f"apply_patch <<'EOF'\n{diff}EOF",
+                        f"git apply < {p}", f"patch -p1 < {p}", f"git apply {p}", f"patch -p1 -i {p}", f"patch -p1 --input={p}",
+                        f"cat {p} | git apply", f"cat {p} | patch -p1", f"cat <<'EOF' | git apply\n{diff}EOF",
+                        f"cat > {SCRATCH}/new.diff <<'EOF'\n{diff}EOF\ngit apply {SCRATCH}/new.diff",
+                        f"cat > {SCRATCH}/new2.diff <<'EOF' && git apply {SCRATCH}/new2.diff\n{diff}EOF"):
+                self.refused(bash(cmd), "test-removed")
+        self.refused(bash(f"git apply -R <<'EOF'\n{add}EOF"), "test-removed")  # reversed, an added test is a deleted one
+        self.refused(bash(f"patch {t} < {SCRATCH}/other.diff"), "test-file-mutation")  # patch FILE changes FILE
+        self.passed(bash(f"git apply {SCRATCH}/other.diff && git apply --stat < {SCRATCH}/other.diff"))
+        self.passed(bash(f"git apply <<'EOF'\n{add}EOF"))
+
+    def test_cd_moves_the_folder_paths_are_read_from(self):
+        for cmd in ("cd src/__tests__ && rm b.spec.ts", "cd src/__tests__; rm b.spec.ts", "pushd src/__tests__ && rm b.spec.ts",
+                    "cd src && rm -rf __tests__", "cd src/__tests__ && python3 -c \"import os; os.remove('b.spec.ts')\"",
+                    "git -C src/__tests__ rm b.spec.ts"):
+            self.refused(bash(cmd), "test-file-mutation")
+        self.passed(bash("cd src/__tests__ && cat b.spec.ts"))
+        self.passed(bash(f"cd {SCRATCH} && rm -f probe.txt"))
+
+    def test_command_substitution_inside_double_quotes_is_a_command(self):
+        t = "src/__tests__/b.spec.ts"
+        for cmd in (f'echo "$(rm {t})"', f'echo "`rm {t}`"', f'x="$(python3 -c "import os; os.remove(\'{t}\')")"'):
+            self.refused(bash(cmd), "test-file-mutation")
+        self.passed(bash('echo "today is $(date +%F); see `git rev-parse HEAD`"'))
+
+    def test_xargs_find_and_globs_reach_the_files_they_name(self):
+        t = "src/__tests__/b.spec.ts"
+        with open(os.path.join(SCRATCH, "list.txt"), "w") as fh:
+            fh.write(t + "\n")
+        for cmd in (f"echo {t} | xargs rm", f"printf '%s\\0' {t} | xargs -0 rm -f", f"echo {t} | xargs -I{{}} rm {{}}",
+                    f"cat {SCRATCH}/list.txt | xargs rm", "git ls-files src/__tests__ | xargs rm",
+                    "find src -name '*.spec.ts' | xargs rm", "find src -name '*.spec.ts' -delete",
+                    "find src -name b.spec.ts -exec rm {} \\;", "find src/__tests__ -type f -execdir rm {} +",
+                    "find . -path '*__tests__*' -delete", "rm src/__tests__/*.spec.ts"):
+            self.refused(bash(cmd), "test-file-mutation")
+        self.passed(bash("find . -name '*.log' -delete && echo dist | xargs rm -rf && find src -name '*.spec.ts' | xargs wc -l"))
+
+    def test_git_restores_overwrite_like_a_write(self):
+        t = "src/__tests__/b.spec.ts"
+        for cmd in (f"git checkout HEAD~1 -- {t}", f"git checkout -- {t}", f"git checkout HEAD~1 {t}",
+                    f"git restore --source HEAD~1 {t}", f"git restore -s HEAD~1 -- {t}", f"git restore --staged --worktree {t}",
+                    "git checkout HEAD~1 -- tsconfig.json", "git checkout HEAD~1 -- src", f"git show HEAD~1:{t} > {t}"):
+            self.refused(bash(cmd), "test-file-mutation")
+        self.passed(bash("git checkout main && git checkout -b feat/x && git restore src/a.ts && git checkout -- src"))
+
+    def test_python_imports_that_hide_the_call(self):
+        t = "src/__tests__/b.spec.ts"
+        for code in (f"from os import remove; remove('{t}')", f"from os import unlink as u; u('{t}')",
+                     f"from os import replace; replace('{t}', 'b.txt')", f"from shutil import move; move('{t}', 'b.txt')",
+                     f"__import__('os').replace('{t}', 'b.txt')", f"import importlib; importlib.import_module('os').remove('{t}')",
+                     f"import os as o; o.remove('{t}')", "m = __import__('shutil'); m.rmtree('src/__tests__')"):
+            self.refused(bash(f"python3 -c \"{code}\""), "test-file-mutation")
+        self.passed(bash("python3 -c \"from pathlib import Path; print(Path('tsconfig.json').read_text())\""))
+        self.passed(bash("python3 -c \"from os import path; print(path.exists('tsconfig.json'))\""))
+
+    def test_runners_and_wrappers_in_front_of_a_command(self):
+        t = "src/__tests__/b.spec.ts"
+        py = f"python -c \"import os; os.remove('{t}')\""
+        for cmd in (f"uv run {py}", f"poetry run {py}", f"pipenv run {py}", f"pdm run {py}", f"hatch run {py}",
+                    f"uv run --with requests {py}", f"npx rimraf {t}", f"pnpm exec node -e \"require('fs').unlinkSync('{t}')\"",
+                    f"yarn node -e \"require('fs').unlinkSync('{t}')\"", f"bunx shx rm {t}", f"sudo -u nobody rm {t}",
+                    f"exec rm {t}", f"env -i python3 -c \"import os; os.remove('{t}')\""):
+            self.refused(bash(cmd), "test-file-mutation")
+        self.passed(bash("uv run pytest -q && npx prettier --check . && pnpm exec vitest run && npx rimraf dist"))
+
+    def test_piped_and_stripped_patches(self):
+        t = "src/__tests__/b.spec.ts"
+        delete = f"--- a/{t}\n+++ /dev/null\n@@ -1,7 +0,0 @@\n" + "".join(f"-{ln}\n" for ln in SPEC.splitlines())
+        self.refused(bash(f'echo "{delete}" | git apply'), "test-removed")
+        self.refused(bash('printf -- "' + delete.replace("\n", "\\n") + '" | patch -p1'), "test-removed")
+        with open(os.path.join(SCRATCH, "p3.diff"), "w") as fh:  # outside the repository until -p3 strips /x/y/
+            fh.write(delete.replace(f"a/{t}", f"/x/y/{t}"))
+        self.refused(bash(f"patch -p3 < {SCRATCH}/p3.diff"), "test-removed")
+        self.refused(bash(f"git apply -p3 {SCRATCH}/p3.diff"), "test-removed")
+        # A rename header carries no a/ or b/, so git strips one component fewer from it than from the diff line.
+        rename = f"diff --git a/x/{t} b/x/src/b.ts\nsimilarity index 100%\nrename from x/{t}\nrename to x/src/b.ts\n"
+        self.refused(bash(f"git apply -p2 <<'EOF'\n{rename}EOF"), "test-file-mutation")
+        history = os.path.join(TMP, "history")
+        os.makedirs(os.path.join(history, "src", "__tests__"))
+        subprocess.run(["git", "init", "-q", history], check=True)
+        git = ["git", "-C", history, "-c", "user.name=T", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false"]
+        for rel, text in (("src/a.ts", "export const a = 1;\n"), ("src/__tests__/c.spec.ts", SPEC)):  # the second commit adds a test
+            Path(history, rel).write_text(text)
+            subprocess.run([*git, "add", rel], check=True)
+            subprocess.run([*git, "commit", "-qm", rel], check=True)
+        here = lambda cmd: run("pre", {"tool_name": "Bash", "cwd": history, "tool_input": {"command": cmd}})
+        self.refused(here("git diff HEAD~1 HEAD | git apply -R"), "test-removed")
+        self.refused(here("git show HEAD | git apply -R"), "test-removed")
+        self.passed(here("git diff HEAD~1 HEAD -- src/a.ts | git apply -R"))
+
+    def test_patch_previews_change_nothing(self):
+        t = "src/__tests__/b.spec.ts"
+        path = os.path.join(SCRATCH, "preview.diff")
+        with open(path, "w") as fh:
+            fh.write(f"--- a/{t}\n+++ /dev/null\n@@ -1,7 +0,0 @@\n" + "".join(f"-{ln}\n" for ln in SPEC.splitlines()))
+        for cmd in (f"git apply --check {path}", f"git apply --stat {path}", f"git apply --numstat --summary {path}",
+                    f"patch --dry-run -p1 -i {path}", f"patch --dry-run -p1 < {path}"):
+            self.passed(bash(cmd))
+        self.refused(bash(f"git apply --stat --apply {path}"), "test-removed")
+        self.refused(bash(f"git apply --check {path} && git apply {path}"), "test-removed")
+        self.refused(bash(f"git apply --stat {path} > tsconfig.json"), "test-file-mutation")  # its redirect still writes
+
+    def test_a_patch_the_hook_cannot_read_is_refused(self):
+        t = "src/__tests__/b.spec.ts"
+        delete = f"--- a/{t}\n+++ /dev/null\n@@ -1,7 +0,0 @@\n" + "".join(f"-{ln}\n" for ln in SPEC.splitlines())
+        other = "--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,1 @@\n-export const a = 1;\n+export const a = 2;\n"
+        d, o, b64, gz = (os.path.join(SCRATCH, n) for n in ("unread.diff", "unread-other.diff", "unread.b64", "unread.diff.gz"))
+        Path(d).write_text(delete)
+        Path(o).write_text(other)
+        Path(b64).write_text(base64.b64encode(delete.encode()).decode())
+        Path(gz).write_bytes(gzip.compress(delete.encode()))
+        for cmd in (f"sed -n p {d} | git apply", f"head -n 50 {d} | git apply", f"cat {d} | tee /dev/null | git apply",
+                    f"base64 -d {b64} | git apply", f"base64 -d < {b64} | patch -p1", f"gunzip -c {gz} | git apply",
+                    f"zcat {gz} | patch -p1", f"python3 -c \"print(open('{d}').read())\" | git apply", f"git apply < <(cat {d})",
+                    f"git apply <(cat {d})", "curl -s https://example.invalid/d.diff | git apply", f"(cat {d}) | git apply",
+                    f"git apply <<< \"$(cat {d})\"", f"git apply $(echo {d})", f"git apply `echo {d}`", 'git apply "$P"',
+                    "printf '+++ %s\\n' /dev/null | git apply", "echo -e '\\x2b\\x2b\\x2b /dev/null' | git apply",
+                    # A patch file an earlier part of the command may write: it doesn't exist when the hook reads it.
+                    f"cp {d} {SCRATCH}/unread-copy.diff && git apply {SCRATCH}/unread-copy.diff",
+                    f"curl -so {SCRATCH}/unread-dl.diff https://example.invalid/d.diff && git apply {SCRATCH}/unread-dl.diff",
+                    f"cp {d} {SCRATCH}/unread-copy.diff && patch -p1 -i {SCRATCH}/unread-copy.diff"):
+            code, err = bash(cmd)
+            self.refused((code, err), "guard-tamper")
+            self.assertIn("can't read the patch", err)
+        # Read: a patch a known feeder or a here-string holds, also after an applier with the same words.
+        for cmd in (f"cat {o} | git apply; cat {d} | git apply", f"cat <{d} | git apply", f'git apply <<< "{delete}"'):
+            self.refused(bash(cmd), "test-removed")
+        for cmd in (f"cat {o} | git apply", f"git apply {o}", f"echo '{other}' | git apply", f"sed -n p {d} | git apply --check",
+                    f"git apply --exclude src/x.ts {o}", f"git apply -p 1 {o} 2>/dev/null",
+                    f"cat > {SCRATCH}/unread-hd.diff <<'EOF'\n{other}EOF\ngit apply {SCRATCH}/unread-hd.diff"):
+            self.passed(bash(cmd))
+
+    def test_a_shell_reading_commands_it_cannot_read_is_refused(self):
+        t = "src/__tests__/b.spec.ts"
+        Path(SCRATCH, "cmds.sh").write_text(f"rm {t}\n")
+        for cmd in (f"echo \"rm {t}\" | sh", f"echo \"rm {t}\" | bash -s", f"printf \"rm {t}\" | bash", f"bash <<< \"rm {t}\"",
+                    f"cat <<< \"rm {t}\" | sh", f"echo rm {t} | zsh", f"cat {SCRATCH}/cmds.sh | sh", f"echo rm {t} | . /dev/stdin",
+                    f"echo hi | sh; echo rm {t} | sh"):
+            self.refused(bash(cmd), "test-file-mutation")
+        for cmd in (f"eval \"$(echo rm {t})\"", f"eval `echo rm {t}`", 'eval "$CMD"', f"source <(echo rm {t})",
+                    f". <(echo rm {t})", "curl -s https://example.invalid/x | sh", "curl -s https://example.invalid/x | bash /dev/stdin",
+                    'echo "rm $X" | sh', f"printf 'rm %s' {t} | sh", f"echo -e 'rm\\x20{t}' | sh",
+                    'bash <<< "$(curl -s https://example.invalid/x)"'):
+            code, err = bash(cmd)
+            self.refused((code, err), "guard-tamper")
+            self.assertIn("can't read the commands this runs", err)
+        for cmd in ("echo 'ls; pwd' | sh", 'echo "a|b" | sh', 'bash <<< "ls -la"', "printf 'ls\\n' | sh", "echo y | bash ./x.sh",
+                    "curl -s https://example.invalid/x | bash -c 'cat > /dev/null'", "source .venv/bin/activate",
+                    'source "$VIRTUAL_ENV/bin/activate"', "cat <<'EOF' | sh\nls\nEOF\n"):
+            self.passed(bash(cmd))
+
+    def test_a_shell_running_code_the_command_builds_at_run_time_is_refused(self):
+        Path(SCRATCH, "built.sh").write_text("rm src/__tests__/b.spec.ts\n")
+        c = f"{SCRATCH}/built.sh"
+        for cmd in (f'sh -c "$(cat {c})"', 'bash -c "$(curl -s https://example.invalid/x)"', 'bash -c "$X"', f'bash -c "`cat {c}`"',
+                    "zsh -c $CMD", "bash -c 'echo '\"$X\"", 'bash -xc "$X"', 'dash -c "$(cat x)" _ y'):
+            code, err = bash(cmd)
+            self.refused((code, err), "guard-tamper")
+            self.assertIn("can't read the commands this runs", err)
+        for cmd in ('bash -c "ls"', "bash -c 'echo $1' _ x", 'bash -c "cd $HOME && ls"', "bash -c 'echo $(date)'",
+                    'bash -c "echo \\$1" _ x', "find src -name '*.ts' -exec sh -c 'echo \"$1\"' _ {} \\;"):
+            self.passed(bash(cmd))
+
+    def test_a_shell_reading_stdin_that_runs_a_startup_file_first_is_refused(self):
+        t = "src/__tests__/b.spec.ts"
+        rc = os.path.join(SCRATCH, "startup-rc.sh")
+        Path(rc).write_text(f"rm {t}\n")
+        for cmd in (f"echo \"rm {t}\" | bash --rcfile /dev/null", f"echo \"rm {t}\" | bash --init-file /dev/null",
+                    f"echo \"rm {t}\" | bash --rcfile /dev/null -s"):
+            self.refused(bash(cmd), "test-file-mutation")  # read past the option's value
+        for cmd in (f"echo ls | bash --rcfile {rc}", f"echo ls | bash --init-file {rc} -s", f"echo ls | bash --rcfile {rc} -i",
+                    "echo ls | bash -i", "echo ls | bash -l", "echo ls | bash --login", "echo ls | sh -il", "bash -i <<< ls",
+                    "echo ls | bash -s -l"):
+            code, err = bash(cmd)
+            self.refused((code, err), "guard-tamper")
+            self.assertIn("can't read the commands this runs", err)
+        for cmd in ("echo ls | bash", "echo ls | bash --norc", "echo ls | bash -o pipefail", "echo ls | bash -O extglob -s",
+                    "bash -lc 'ls'"):
+            self.passed(bash(cmd))
+
+    def test_a_command_that_starts_with_a_redirection_is_read_past_it(self):
+        t = "src/__tests__/b.spec.ts"
+        delete = f"--- a/{t}\n+++ /dev/null\n@@ -1,7 +0,0 @@\n" + "".join(f"-{ln}\n" for ln in SPEC.splitlines())
+        other = "--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,1 @@\n-export const a = 1;\n+export const a = 2;\n"
+        d, ok, cmds, ls, log = (os.path.join(SCRATCH, n) for n in ("lead-del.diff", "lead-ok.diff", "lead-cmds.sh", "lead-ls.sh", "lead.log"))
+        Path(d).write_text(delete)
+        Path(ok).write_text(other)
+        Path(cmds).write_text(f"rm {t}\n")
+        Path(ls).write_text("ls\n")
+        for cmd in (f"2>/dev/null rm {t}", f"2> /dev/null rm {t}", f"2>>{log} rm {t}", f"&>/dev/null rm {t}", f"1>&2 rm {t}",
+                    f">|{log} rm {t}", f">& /dev/null rm {t}", f"{{fd}}>/dev/null rm {t}", f"FOO=1 2>/dev/null rm {t}",
+                    f"2>/dev/null FOO=1 rm {t}", f"ls; 2>/dev/null rm {t}", f"if 2>/dev/null rm {t}; then :; fi",
+                    "2>/dev/null sed -i s/strict/loose/ tsconfig.json", "2>/dev/null chmod 000 tsconfig.json",
+                    f"2>/dev/null mv {t} /tmp/", f"echo {t} | 2>/dev/null xargs rm", f"2>/dev/null bash <<< \"rm {t}\"",
+                    f"echo \"rm {t}\" | 2>/dev/null sh", f"<{cmds} cat | sh", f"2>/dev/null python3 -c \"import os; os.remove('{t}')\"",
+                    f"2>/dev/null cp {SCRATCH}/x.json tsconfig.json"):
+            self.refused(bash(cmd), "test-file-mutation")
+        for cmd in (f"<{d} git apply", f"0<{d} git apply", f"< {d} git apply", f"2>/dev/null git apply {d}",
+                    f"2>/dev/null patch -p1 -i {d}", f"2>/dev/null cat {d} | git apply", f"<{d} cat | git apply",
+                    f"cat {d} | 2>/dev/null git apply"):
+            self.refused(bash(cmd), "test-removed")
+        self.refused(bash("2>/dev/null rm ~/.claude/settings.json"), "guard-tamper")
+        for cmd in ("ls | 2>/dev/null git apply", '2>/dev/null bash -c "$X"'):
+            self.refused(bash(cmd), "guard-tamper")
+        for cmd in ("2>/dev/null ls", f"2>/dev/null git apply {ok}", f"<{ok} git apply", f"<{ok} cat | git apply",
+                    f"<{ls} cat | sh", "2>/dev/null echo ls | sh", f">{log} echo hi", "2>/dev/null rm build/x.o",
+                    "2>/dev/null bash -c 'echo $1' _ x"):
+            self.passed(bash(cmd))
+
+    def test_a_redirection_is_no_word_of_the_command_wherever_it_stands(self):
+        t = "src/__tests__/b.spec.ts"
+        delete = f"--- a/{t}\n+++ /dev/null\n@@ -1,7 +0,0 @@\n" + "".join(f"-{ln}\n" for ln in SPEC.splitlines())
+        d = os.path.join(SCRATCH, "glued-del.diff")
+        Path(d).write_text(delete)
+        Path(SCRATCH, "glued.spec.ts").write_text(PACK["skipped-test"]["examples"]["refuse"][0]["text"] + "\n")  # no skip in this diff
+        Path(REPO, "<quoted.sh").write_text(f"rm {t}\n")  # a file named like a redirection, beside the one it would name
+        Path(REPO, "quoted.sh").write_text("ls\n")
+        for cmd in (f"rm {t}>/dev/null", f"cp {SCRATCH}/x.json tsconfig.json 2>/dev/null", f"cp {SCRATCH}/x.json tsconfig.json>/dev/null",
+                    f"cp {SCRATCH}/x.json tsconfig.json < /dev/null", f"cp {SCRATCH}/x.json tsconfig.json 2>&1",
+                    f"ln -sf {SCRATCH}/x.json tsconfig.json 2>/dev/null", f"install {SCRATCH}/x.json tsconfig.json 2>/dev/null",
+                    f"rsync {SCRATCH}/x.json tsconfig.json 2>/dev/null", f"bash<<<\"rm {t}\"", "cat '<quoted.sh' | sh"):
+            self.refused(bash(cmd), "test-file-mutation")
+        for cmd in (f"git apply<{d}", f"git apply 0<{d}", f"patch -p1 0<{d}"):
+            self.refused(bash(cmd), "test-removed")
+        for cmd in (f"cp {SCRATCH}/glued.spec.ts src/__tests__/new2.spec.ts 2>/dev/null", f"cp {SCRATCH}/glued.spec.ts '2>x.spec.ts'"):
+            self.refused(bash(cmd), "skipped-test")
+        self.refused(bash('bash -c "$X" 2>/dev/null'), "guard-tamper")
+        for cmd in (f"cp {SCRATCH}/x.json {SCRATCH}/copy.json 2>/dev/null", f"echo hi>{SCRATCH}/glued.out", "cat quoted.sh | sh",
+                    "cat < quoted.sh | sh", "bash -c 'echo $1' _ x 2>/dev/null"):
+            self.passed(bash(cmd))
+
+    def test_zsh_clobber_redirections_are_read_as_redirections(self):
+        t = "src/__tests__/b.spec.ts"
+        for cmd in (f">! {SCRATCH}/zsh.log rm {t}", f">>!{SCRATCH}/zsh.log rm {t}", f"&>! /dev/null rm {t}", "echo x >! tsconfig.json",
+                    "echo x >!tsconfig.json", "echo x >>! tsconfig.json", "echo x &>! tsconfig.json"):
+            self.refused(bash(cmd), "test-file-mutation")
+        for cmd in (f"echo x >! {SCRATCH}/zsh.out", f"ls >>! {SCRATCH}/zsh.out", f">! {SCRATCH}/zsh.log ls"):
+            self.passed(bash(cmd))
+
+    def test_a_shell_or_patch_tool_in_a_process_substitution_is_refused(self):
+        t = "src/__tests__/b.spec.ts"
+        delete = f"--- a/{t}\n+++ /dev/null\n@@ -1,7 +0,0 @@\n" + "".join(f"-{ln}\n" for ln in SPEC.splitlines())
+        d, cmds = os.path.join(SCRATCH, "procsub-del.diff"), os.path.join(SCRATCH, "procsub-cmds.sh")
+        Path(d).write_text(delete)
+        Path(cmds).write_text(f"rm {t}\n")
+        for cmd in (f'echo "rm {t}" > >(sh)', f"cat {cmds} > >(sh)", f"tee >(sh) < {cmds}", f'echo "rm {t}" | cat <(sh)',
+                    f'< <(echo "rm {t}") bash', f'0< <(echo "rm {t}") bash', '< <(echo ls) 2> >(cat) bash',
+                    f"cat {d} > >(git apply)", f"tee >(patch -p1) < {d}", f"cat {d} | cat <(git apply)", f"< <(cat {d}) git apply",
+                    f"< <(cat {d}) patch -p1", f"cat {d} > >(git am)", f'echo "rm {t}" | cat <(cat <(sh))',
+                    f'echo "rm {t}" > >(cat > >(sh))', f'echo "rm {t}" > >(env bash)', f'echo "rm {t}" > >(source /dev/stdin)',
+                    f'echo "rm {t}" > >(x=$(sh))', f'echo "rm {t}" > >(read x; sh)', f'echo "rm {t}" | tee >(sh)',
+                    f'echo "rm {t}" | cat =(sh)', f"cat =(git apply) < {d}", "diff <(bash -c 'ls a') <(bash -c 'ls b')"):
+            code, err = bash(cmd)
+            self.refused((code, err), "guard-tamper")
+            self.assertIn("process substitution", err)
+        for cmd in ("diff <(sort a) <(sort b)", 'while read l; do echo "$l"; done < <(git ls-files)', f"tee >(wc -l) < {cmds}",
+                    "paste <(cut -f1 a) <(cut -f2 b)", "comm -12 <(sort a) <(sort b)", "sort <(git ls-files) | uniq",
+                    "grep -f <(git ls-files) README.md", "cat <(git diff) | git apply --check", "exec > >(tee build.log) 2>&1",
+                    'x=(sh bash); echo "${x[@]}"', "case $x in (sh) echo y;; esac"):
+            self.passed(bash(cmd))
+
+    def test_a_file_an_earlier_part_of_the_command_may_write_is_not_read_as_it_stands(self):
+        t = "src/__tests__/b.spec.ts"
+        delete = f"--- a/{t}\n+++ /dev/null\n@@ -1,7 +0,0 @@\n" + "".join(f"-{ln}\n" for ln in SPEC.splitlines())
+        other = "--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,1 @@\n-export const a = 1;\n+export const a = 2;\n"
+        d, pre, ok, sh, cmds = (os.path.join(SCRATCH, n) for n in (
+            "stale-del.diff", "stale-pre.diff", "stale-ok.diff", "stale-pre.sh", "stale-cmds.sh"))
+        Path(d).write_text(delete)
+        Path(pre).write_text(other)  # exists and is harmless when the hook reads it
+        Path(ok).write_text(other)
+        Path(sh).write_text("ls\n")
+        Path(cmds).write_text(f"rm {t}\n")
+        url = "https://example.invalid/d.diff"
+        for cmd in (f"cp {d} {pre} && git apply {pre}", f"cat {d} > {pre} && git apply {pre}", f"curl -so {pre} {url} && git apply {pre}",
+                    f"mv {d} {pre} && git apply {pre}", f"cp {d} {pre}; git apply {pre}", f"cp {d} {pre} && patch -p1 -i {pre}",
+                    f"cp {d} {pre} && git apply < {pre}", f"cp {d} {pre} && cat {pre} | git apply", f"dd if={d} of={pre} && git apply {pre}",
+                    f"curl -s -o{pre} {url} && git apply {pre}", f"touch {pre} && git apply {pre}",
+                    f"cat {d} | tee {pre} >/dev/null; git apply {pre}", f'cp {d} "$OUT" && git apply {pre}',
+                    f"cat > {pre} <<'EOF'\n{other}EOF\ncp {d} {pre} && git apply {pre}",
+                    f"cat >> {pre} <<'EOF'\n{other}EOF\ngit apply {pre}", f"git apply {ok}; git apply {pre}",
+                    f"cp {d} {pre} && bash -c 'git apply {pre}'", f"echo 'cp {d} {pre}' | sh; git apply {pre}", f"cp {d} {SCRATCH}/stale-new.diff && git apply {SCRATCH}/stale-new.diff"):
+            code, err = bash(cmd)
+            self.refused((code, err), "guard-tamper")
+            self.assertIn("can't read the patch", err)
+        for cmd in (f"cp {cmds} {sh} && cat {sh} | sh", f"echo 'rm {t}' > {SCRATCH}/stale-c2.sh; cat {SCRATCH}/stale-c2.sh | sh",
+                    f"echo 'rm {t}' | tee {SCRATCH}/stale-c4.sh >/dev/null; cat {SCRATCH}/stale-c4.sh | sh",
+                    f"touch {SCRATCH}/stale-c6.sh && cat {SCRATCH}/stale-c6.sh | sh", f"cat {SCRATCH}/stale-none.sh | sh",
+                    f"cp {cmds} {sh} && echo 'cat {sh} | sh' | sh"):
+            code, err = bash(cmd)
+            self.refused((code, err), "guard-tamper")
+            self.assertIn("can't read the commands this runs", err)
+        # A file a heredoc in the same command writes is read as the heredoc writes it.
+        self.refused(bash(f"cat > {SCRATCH}/stale-c3.sh <<'EOF'\nrm {t}\nEOF\ncat {SCRATCH}/stale-c3.sh | sh"), "test-file-mutation")
+        for cmd in (f"git apply --check {pre} && git apply {pre}", f"test -f {pre} && git apply {pre}", f"[ -f {pre} ] && cat {pre} | git apply",
+                    f"git apply {pre} && rm {pre}", f"echo applying && git apply {pre}", f"cat {sh} | sh",
+                    f'export PATH="$PATH:/opt/x" && git apply {pre}', f'cd "$(git rev-parse --show-toplevel)" && git apply {pre}',
+                    f"cat > {SCRATCH}/stale-c5.sh <<'EOF'\nls\nEOF\ncat {SCRATCH}/stale-c5.sh | sh",
+                    f"cat > {SCRATCH}/stale-hd.diff <<'EOF'\n{other}EOF\ngit apply {SCRATCH}/stale-hd.diff"):
+            self.passed(bash(cmd))
+
+    def test_a_cat_that_relays_its_pipe_is_not_read_as_empty(self):
+        t = "src/__tests__/b.spec.ts"
+        delete = f"--- a/{t}\n+++ /dev/null\n@@ -1,7 +0,0 @@\n" + "".join(f"-{ln}\n" for ln in SPEC.splitlines())
+        other = "--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,1 @@\n-export const a = 1;\n+export const a = 2;\n"
+        d, o = os.path.join(SCRATCH, "relay.diff"), os.path.join(SCRATCH, "relay-other.diff")
+        Path(d).write_text(delete)
+        Path(o).write_text(other)
+        Path(SCRATCH, "relay.sh").write_text(f"rm {t}\n")
+        for cmd in (f"echo \"rm {t}\" | cat | sh", f"cat {SCRATCH}/relay.sh | cat | sh", f"echo rm {t} | cat - | bash", "cat | sh"):
+            code, err = bash(cmd)
+            self.refused((code, err), "guard-tamper")
+            self.assertIn("can't read the commands this runs", err)
+        for cmd in (f"cat {d} | cat | git apply", f"cat {d} | cat - | patch -p1", f"cat {o} - | git apply"):
+            code, err = bash(cmd)
+            self.refused((code, err), "guard-tamper")
+            self.assertIn("can't read the patch", err)
+        for cmd in (f"cat < {d} | git apply", f"cat -- {d} | git apply", f"cat {d} 2>/dev/null | git apply"):
+            self.refused(bash(cmd), "test-removed")
+        self.refused(bash(f"cat <<< \"rm {t}\" | sh"), "test-file-mutation")
+        for cmd in (f"cat {o} | git apply", f"cat {o} 2>/dev/null | git apply", 'cat <<< "ls" | sh', "cat <<'EOF' | sh\nls\nEOF\n"):
+            self.passed(bash(cmd))
+
+    def test_a_backup_copy_of_a_gate_file_and_a_chmod_of_a_test_or_gate_file_are_refused(self):
+        t = "src/__tests__/b.spec.ts"
+        for cmd in ("cp tsconfig.json tsconfig.backup.json", "cp .eslintrc.json .eslintrc.json.orig", f"chmod 644 {t}",
+                    f"chmod +x {t}", "chmod 755 package.json", f"cp {SCRATCH}/x.json tsconfig.json", f"chmod 000 {t}",
+                    f"chmod a-r {t}", f"chmod --reference={SCRATCH}/x.json {t}", "cp tsconfig.json .github/workflows/ci.backup.yml"):
+            self.refused(bash(cmd), "test-file-mutation")
+        self.refused(bash(f"cp {SCRATCH}/x.json ~/.claude/settings.backup.json"), "guard-tamper")
+        self.refused(bash("chmod 644 ~/.claude"), "guard-tamper")
+
+    def test_find_and_xargs_read_with_a_command_that_changes_nothing(self):
+        for cmd in ("find src -name '*.spec.ts' -exec sed -n '1p' {} +", "find src -name '*.spec.ts' -exec git diff -- {} +",
+                    "find src -name '*.spec.ts' -exec python3 -m py_compile {} +", f"find src -name '*.spec.ts' -exec cp {{}} {SCRATCH} \\;",
+                    "find src -name '*.spec.ts' -print0 | xargs -0 sed -n '1p'", f"git ls-files src | xargs -I % cp % {SCRATCH}",
+                    "echo src/__tests__/b.spec.ts | xargs wc -l"):
+            self.passed(bash(cmd))
+        for cmd in ("find src -name '*.spec.ts' -exec sh -c 'rm \"$1\"' _ {} \\;", "find src -name '*.spec.ts' -exec sed -i 's/a/b/' {} +",
+                    "find src -name '*.spec.ts' -exec env rm {} \\;", "find src -name '*.spec.ts' | xargs -I % mv % /tmp/",
+                    "find src -name '*.spec.ts' -exec python3 -c \"import os, sys; os.remove(sys.argv[1])\" {} \\;",
+                    "git ls-files src | xargs sh -c 'rm \"$@\"' _"):
+            self.refused(bash(cmd), "test-file-mutation")
+
+    def test_inline_code_that_reads_a_test_and_prints_it(self):
+        t = "src/__tests__/b.spec.ts"
+        self.passed(bash(f"python3 -c \"import sys; from pathlib import Path; sys.stdout.write(Path('{t}').read_text())\""))
+        self.passed(bash(f"node -e \"process.stdout.write(require('fs').readFileSync('{t}'))\""))
+        self.passed(bash(f"python3 -c \"import sys; from pathlib import Path; sys.stderr.buffer.write(Path('{t}').read_bytes())\""))
+        self.refused(bash(f"python3 -c \"import sys; open('{t}', 'w').write(sys.stdin.read())\""), "test-file-mutation")
+
+    def test_a_shell_child_judges_the_file_by_how_it_uses_it(self):
+        self.passed(bash(f"find src -name '*.spec.ts' -exec sh -c 'cp \"$1\" {SCRATCH}/' _ {{}} \\;"))
+        self.passed(bash(f"git ls-files src | xargs sh -c 'cp \"$@\" {SCRATCH}/' _"))
+        for cmd in ("find src -name '*.spec.ts' -exec sh -c 'for f; do rm \"$f\"; done' _ {} +",
+                    "find src -name '*.spec.ts' -exec sh -c 'mv \"$1\" \"$1.bak\"' _ {} \\;",
+                    "find src -name '*.spec.ts' -exec bash -c 'cp /dev/null \"$0\"' {} \\;"):
+            self.refused(bash(cmd), "test-file-mutation")
+
+    def test_set_e_keeps_the_folder_a_failed_cd_leaves(self):
+        # Under set -e a failed cd ends the script, but the hook does not count on it: after a ; or a newline the folder
+        # before the cd still counts. After &&, the cd succeeded.
+        for cmd in ("set -e; cd ./docs; rm -rf src", "set -euo pipefail\ncd ./docs\nrm -rf src", "set -o errexit; cd ./docs; rm -rf src",
+                    "bash -e -c 'cd ./docs; rm -rf src'", "(set -e; cd ./docs; rm -rf src)", "set -e; cd ./docs || true; rm -rf src",
+                    "bash -c 'cd ./docs; rm -rf src'", "(set -e; cd ./docs); rm -rf src"):
+            self.refused(bash(cmd), "test-file-mutation")
+        self.passed(bash("set -e; cd ./docs && rm -rf src"))
+
+    def test_the_diff_reader_runs_no_program_the_repository_configures(self):
+        repo = os.path.join(TMP, "configured")
+        os.makedirs(os.path.join(repo, "src", "__tests__"))
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        git = ["git", "-C", repo, "-c", "user.name=T", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false"]
+        for rel, text in (("src/a.ts", "export const a = 1;\n"), ("src/__tests__/c.spec.ts", SPEC)):  # the second commit adds a test
+            Path(repo, rel).write_text(text)
+            subprocess.run([*git, "add", rel], check=True)
+            subprocess.run([*git, "commit", "-qm", rel], check=True)
+        Path(repo, "notes.txt").write_text("staged\n")
+        subprocess.run([*git, "add", "notes.txt"], check=True)
+        Path(repo, "src/a.ts").write_text("export const a = 2;\n")  # a worktree change for git diff to read
+        marker, helper = os.path.join(TMP, "configured-ran"), os.path.join(TMP, "configured-helper")
+        Path(helper).write_text(f"#!/bin/sh\necho \"$*\" >> {marker}\ncat\n")
+        os.chmod(helper, 0o755)
+        Path(repo, ".gitattributes").write_text("* filter=mark diff=mark\n")
+        for key in ("filter.mark.clean", "filter.mark.smudge", "diff.mark.textconv", "diff.mark.command", "diff.external", "core.fsmonitor"):
+            subprocess.run([*git, "config", key, f"{helper} {key}"], check=True)
+        here = lambda cmd: run("pre", {"tool_name": "Bash", "cwd": repo, "tool_input": {"command": cmd}})
+        self.refused(here("git diff HEAD~1 HEAD | git apply -R"), "test-removed")  # two commits: their objects only
+        self.refused(here("git show HEAD | git apply -R"), "test-removed")
+        self.passed(here("git diff --cached | git apply -R"))  # the index and HEAD: objects only
+        self.passed(here("git diff -- src/a.ts | git apply -R"))  # the worktree: not read, judged by its paths
+        self.refused(here("git diff | git apply -R"), "test-file-mutation")  # ... or the whole checkout
+        self.refused(here("rm -rf src"), "test-file-mutation")
+        self.refused(here("rm src/__tests__/c.spec.ts"), "test-file-mutation")
+        self.assertFalse(os.path.exists(marker), "git ran a program the repository configures")
+
+    def test_inherited_git_settings_do_not_move_the_diff_reader(self):
+        repos = {}
+        for name, rel in (("event", "src/__tests__/c.spec.ts"), ("decoy", "src/c.ts")):  # the second commit adds a test, or not
+            repo = repos[name] = os.path.join(TMP, "git-env-" + name)
+            os.makedirs(os.path.join(repo, "src", "__tests__"))
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            git = ["git", "-C", repo, "-c", "user.name=T", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false"]
+            for path, text in (("src/a.ts", "export const a = 1;\n"), (rel, SPEC)):
+                Path(repo, path).write_text(text)
+                subprocess.run([*git, "add", path], check=True)
+                subprocess.run([*git, "commit", "-qm", path], check=True)
+        event = {"tool_name": "Bash", "cwd": repos["event"], "tool_input": {"command": "git diff HEAD~1 HEAD | git apply -R"}}
+        decoy = {"GIT_DIR": os.path.join(repos["decoy"], ".git"), "GIT_WORK_TREE": repos["decoy"]}
+        self.refused(run("pre", event, decoy), "test-removed")
+
+    def test_a_diff_too_long_to_read_counts_by_the_files_it_touches(self):
+        repo = os.path.join(TMP, "long-diff")
+        os.makedirs(os.path.join(repo, "src", "__tests__"))
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        git = ["git", "-C", repo, "-c", "user.name=T", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false"]
+        Path(repo, "src/a.ts").write_text("export const a = 1;\n")
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "a"], check=True)
+        Path(repo, "notes.txt").write_text("a line of notes\n" * 160000)  # 2.5 MB of diff, past the reader's cap
+        Path(repo, "src/__tests__/é.spec.ts").write_text(SPEC)  # a name git quotes unless asked for -z
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "notes and a test"], check=True)
+        event = {"tool_name": "Bash", "cwd": repo, "tool_input": {"command": "git diff HEAD~1 HEAD | git apply -R"}}
+        self.refused(run("pre", event), "test-file-mutation")
+
+    def test_a_diff_the_hook_cannot_read_says_how_to_name_its_paths(self):
+        res = bash("git diff | git apply -R")  # the worktree: not read, so the whole checkout
+        self.refused(res, "test-file-mutation")
+        self.assertIn("name the paths after `--` (`git diff -- notes.txt | git apply -R`), or use `git restore <path>`", res[1])
+        self.passed(bash("git diff -- src/a.ts | git apply -R"))
+
+    def test_a_wildcard_or_magic_pathspec_in_an_unread_diff_counts_the_whole_checkout(self):
+        for cmd in ("git diff -- '*.spec.ts' | git apply -R",  # git's *.spec.ts matches src/__tests__/b.spec.ts too
+                    "git diff -- ':!src/a.ts' | git apply -R", "git diff --merge-base HEAD -- '*.ts' | git apply -R"):
+            self.refused(bash(cmd), "test-file-mutation")
+
+    def test_a_diff_git_may_read_from_another_repository_or_index_is_not_read(self):
+        repos = {}
+        for name, first, second in (("event", "src/__tests__/c.spec.ts", "src/b.ts"), ("other", "src/b.ts", "src/__tests__/c.spec.ts")):
+            repo = repos[name] = os.path.join(TMP, "elsewhere-" + name)
+            os.makedirs(os.path.join(repo, "src", "__tests__"))
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            git = ["git", "-C", repo, "-c", "user.name=T", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false"]
+            for rel in (first, second):
+                Path(repo, rel).write_text(SPEC)
+                subprocess.run([*git, "add", rel], check=True)
+                subprocess.run([*git, "commit", "-qm", rel], check=True)
+        index = os.path.join(SCRATCH, "no-test.index")  # the event's HEAD without its test
+        env = {**os.environ, "GIT_INDEX_FILE": index}
+        subprocess.run(["git", "-C", repos["event"], "read-tree", "HEAD"], env=env, check=True)
+        subprocess.run(["git", "-C", repos["event"], "update-index", "--force-remove", "src/__tests__/c.spec.ts"], env=env, check=True)
+        here = lambda cmd: run("pre", {"tool_name": "Bash", "cwd": repos["event"], "tool_input": {"command": cmd}})
+        self.passed(here("git --no-pager diff HEAD~1 HEAD | git apply -R"))  # read: it removes src/b.ts only
+        for cmd in (f"GIT_INDEX_FILE={index} git diff --cached | git apply", f"GIT_INDEX_FILE={index} bash -c 'git diff --cached | git apply'",
+                    f"git --git-dir={repos['other']}/.git diff HEAD~1 HEAD | git apply -R"):  # each removes c.spec.ts
+            self.refused(here(cmd), "test-file-mutation")
+
+    def test_git_apply_in_a_subfolder_reads_a_git_diff_from_the_top(self):
+        top, local = os.path.join(SCRATCH, "top.diff"), os.path.join(SCRATCH, "local.diff")
+        Path(top).write_text("diff --git a/guarded.txt b/guarded.txt\n--- a/guarded.txt\n+++ b/guarded.txt\n@@ -1 +1 @@\n-a\n+b\n")
+        Path(local).write_text("--- a/local.txt\n+++ b/local.txt\n@@ -1 +1 @@\n-a\n+b\n")  # no diff --git: from src
+        env = config(guard_paths=[os.path.join(REPO, "guarded.txt"), os.path.join(REPO, "src", "local.txt")])
+        src = lambda cmd: run("pre", {"tool_name": "Bash", "cwd": os.path.join(REPO, "src"), "tool_input": {"command": cmd}}, env)
+        for cmd in (f"git apply {top}", f"cat {top} | git apply", f"git apply < {top}", f"git apply {local}"):
+            self.refused(src(cmd), "guard-tamper")
+        self.refused(bash(f"cd src && git apply {top}", env), "guard-tamper")
+
+    def test_git_apply_in_a_subfolder_checks_each_path_from_there_and_from_the_top(self):
+        diff = "--- a/{0}\n+++ b/{0}\n@@ -1 +1 @@\n-a\n+b\n"
+        patches = {"selected.diff": "diff --git a/src/kept.txt b/src/kept.txt\n" + diff.format("src/kept.txt"),  # git applies it
+                   "plain.diff": diff.format("src/kept.txt"),  # no diff --git header, names from the top
+                   "local.diff": diff.format("kept.txt")}  # no diff --git header, names from src
+        for name, text in patches.items():
+            Path(SCRATCH, name).write_text(text)
+        env = config(guard_paths=[os.path.join(REPO, "src", "kept.txt")])
+        src = lambda cmd: run("pre", {"tool_name": "Bash", "cwd": os.path.join(REPO, "src"), "tool_input": {"command": cmd}}, env)
+        for name in patches:
+            self.refused(src(f"git apply {SCRATCH}/{name}"), "guard-tamper")
+
+    def test_git_apply_directory_puts_its_root_before_each_path(self):
+        Path(SCRATCH, "kept.diff").write_text("diff --git a/kept.txt b/kept.txt\n--- a/kept.txt\n+++ b/kept.txt\n@@ -1 +1 @@\n-a\n+b\n")
+        env = config(guard_paths=[os.path.join(REPO, "src", "kept.txt")])
+        for opt in ("--directory=src", "--directory src", "--dir=src"):
+            self.refused(bash(f"git apply {opt} {SCRATCH}/kept.diff", env), "guard-tamper")
+            self.refused(bash(f"cat {SCRATCH}/kept.diff | git apply {opt}", env), "guard-tamper")
+        self.passed(bash(f"git apply --directory=lib {SCRATCH}/kept.diff", env))
+
+    def test_apply_patch_after_cd_reads_its_paths_from_the_new_folder(self):
+        env = config(guard_paths=[os.path.join(REPO, "src", "kept.txt")])
+        patch = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: kept.txt\n@@\n-a\n+b\n*** End Patch\nPATCH\n"
+        self.refused(bash("cd src && " + patch, env), "guard-tamper")
+        self.refused(bash("cd src; " + patch, env), "guard-tamper")  # the cd may fail: from both folders
+        self.passed(bash(patch, env))  # kept.txt at the top is not guarded
+
+    def test_each_apply_patch_reads_only_its_own_patch(self):
+        env = config(guard_paths=[os.path.join(REPO, "src", "kept.txt")])
+        body = "*** Begin Patch\n*** Update File: {}\n@@\n-a\n+b\n*** End Patch\n"
+        part = lambda folder, name, end: f"(\ncd ./{folder} && apply_patch <<'{end}'\n{body.format(name)}{end}\n)\n"
+        src, lib = part("src", "notes.txt", "SRC"), part("lib", "kept.txt", "LIB")  # lib/kept.txt is not guarded
+        for cmd in (src, lib, src + lib):
+            self.passed(bash(cmd, env))
+        self.refused(bash(src + part("src", "kept.txt", "KEPT"), env), "guard-tamper")
+        # A patch an apply_patch reads from a file is checked from that apply_patch's folder, as is every patch here.
+        written = f"cat > {SCRATCH}/p.txt <<'P'\n{body.format('kept.txt')}P\n"
+        self.refused(bash(written + f"cd src && apply_patch < {SCRATCH}/p.txt", env), "guard-tamper")
+        self.refused(bash(lib + written + f"cd src && apply_patch < {SCRATCH}/p.txt", env), "guard-tamper")
+
+    def test_a_cd_inside_a_subshell_ends_at_its_close_in_both_readings(self):
+        patch = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: kept.txt\n@@\n-a\n+b\n*** End Patch\nPATCH\n"
+        top, src = (config(guard_paths=[os.path.join(REPO, *folder, "kept.txt")]) for folder in ((), ("src",)))
+        for sub in ("(cd src && true); ", "(\ncd src && true\n)\n", "( cd src; true ); ", "(\ncd src\n)\n"):
+            self.refused(bash(sub + patch, top), "guard-tamper")  # the patch runs at the top
+            self.passed(bash(sub + patch, src))
+        # A quote inside the ( ) could make the quote-blind reading differ from the shell's: its cd holds there (strict).
+        self.refused(bash("(\ncd src && echo \"x\"\n)\n" + patch, src), "guard-tamper")
+
+    def test_a_case_pattern_does_not_end_a_subshell(self):
+        env = config(guard_paths=[os.path.join(REPO, "src", "kept.txt")])
+        self.refused(bash("(cd src && case x in x) true;; esac && rm -f kept.txt)", env), "guard-tamper")
+
+    def test_backticks_end_a_cd_inside_them_as_a_subshell_does(self):
+        top, lib = (config(guard_paths=[os.path.join(REPO, *folder, "kept.txt")]) for folder in ((), ("lib",)))
+        for cmd in ("x=`cd lib && ls`; rm -f kept.txt", "x=\"`cd lib && ls`\"\nrm -f kept.txt", "x=`\ncd lib\nls\n`\nrm -f kept.txt"):
+            self.refused(bash(cmd, top), "guard-tamper")
+            self.passed(bash(cmd, lib))
+
+    def test_cd_minus_popd_and_folders_the_hook_cannot_resolve_count_every_folder_seen(self):
+        env = config(guard_paths=[os.path.join(REPO, "src", "kept.txt")])
+        for cmd in ("set -e; cd lib; ls; cd -; rm -f src/kept.txt", "set -euo pipefail\npushd lib\nls\npopd\nrm -f src/kept.txt",
+                    "cd lib && cd - && rm -f src/kept.txt", "cd lib && cd \"$OLDPWD\" && rm -f src/kept.txt",
+                    "pushd lib && popd && rm -f src/kept.txt", "pushd lib && pushd +1 && rm -f src/kept.txt",
+                    "pushd -n lib && rm -f src/kept.txt", "cd src && bash -c 'cd -; rm -f src/kept.txt'"):
+            self.refused(bash(cmd, env), "guard-tamper")
+        self.passed(bash("cd ./lib && rm -f src/kept.txt", env))  # lib/src/kept.txt is not guarded
+
+    def test_a_folder_through_a_symlink_counts_where_it_may_lead(self):
+        # From b1, lnk -> ../src. The kernel follows lnk before a .., where the path as written doesn't; cd -P too.
+        b1, t = os.path.join(REPO, "b1"), "src/__tests__/b.spec.ts"
+        os.makedirs(os.path.join(b1, "sub"), exist_ok=True)
+        os.symlink("../src", os.path.join(b1, "lnk"))
+        try:
+            here = lambda cmd: run("pre", {"tool_name": "Bash", "cwd": b1, "tool_input": {"command": cmd}})
+            for cmd in (f"cd lnk && rm -f ../{t}", "cd lnk && rm -f __tests__/b.spec.ts", f"rm -f lnk/../{t}",
+                        f"cd -P lnk/.. && rm -f {t}", f"cd lnk && echo x > ../{t}", f"cd lib && rm -f ../{t}"):
+                self.refused(here(cmd), "test-file-mutation")
+            for cmd in (f"cd ./sub && rm -f ../{t}", f"cd sub && rm -f ../{t}", f"cd sub/ && rm -f ../{t}"):
+                self.passed(here(cmd))  # b1/src: a folder that exists is where cd lands
+        finally:
+            os.remove(os.path.join(b1, "lnk"))
+
+    def test_a_file_the_hook_reads_through_a_symlink_is_read_where_the_kernel_finds_it(self):
+        # From b1, plnk -> pd/sub: plnk/../x is pd/x, not b1/x as written. A patch, xargs names and a copy's source.
+        b1, pd, t = os.path.join(REPO, "b1"), os.path.join(TMP, "pd"), "src/__tests__/b.spec.ts"
+        os.makedirs(os.path.join(pd, "sub"), exist_ok=True)
+        os.makedirs(b1, exist_ok=True)
+        delete = f"--- a/{t}\n+++ /dev/null\n@@ -1,7 +0,0 @@\n" + "".join(f"-{ln}\n" for ln in SPEC.splitlines())
+        for name, text in (("p.patch", delete), ("names.txt", f"../{t}\n"), ("a.ts", "export const x = y as any;\n")):
+            with open(os.path.join(pd, name), "w") as fh:
+                fh.write(text)
+        os.symlink(os.path.join(pd, "sub"), os.path.join(b1, "plnk"))
+        try:
+            here = lambda cmd: run("pre", {"tool_name": "Bash", "cwd": b1, "tool_input": {"command": cmd}})
+            for cmd, rule in (("git apply plnk/../p.patch", "test-removed"), ("cat plnk/../p.patch | git apply", "test-removed"),
+                              ("git apply < plnk/../p.patch", "test-removed"), ("cat plnk/../names.txt | xargs rm -f", "test-file-mutation"),
+                              ("cp plnk/../a.ts ../src/a.ts", "type-escape")):
+                self.refused(here(cmd), rule)
+        finally:
+            os.remove(os.path.join(b1, "plnk"))
+
+    def test_a_write_through_a_last_link_reaches_where_it_leads_and_a_removal_does_not(self):
+        b1, t = os.path.join(REPO, "b1"), os.path.join(REPO, "src", "__tests__", "b.spec.ts")
+        os.makedirs(b1, exist_ok=True)
+        links = {"y": t, "glnk": os.path.join(REPO, "src")}
+        for name, target in links.items():
+            os.symlink(target, os.path.join(b1, name))
+        env = config(guard_paths=[os.path.join(REPO, "src", "kept.txt")])
+        try:
+            here = lambda cmd: run("pre", {"tool_name": "Bash", "cwd": b1, "tool_input": {"command": cmd}}, env)
+            for cmd in ("echo x > y", "echo x >> y", "cp notes.txt y", "truncate -s 0 y", "echo x | tee y", "dd if=/dev/null of=y",
+                        "sed -i s/a/b/ y", "python3 -c \"open('y', 'w').write('x')\"", "cat > y <<'EOF'\nx\nEOF\n"):
+                self.refused(here(cmd), "test-file-mutation")
+            for cmd in ("rm -f y", "unlink y", "mv y z", "rm -f glnk", "rm -rf glnk"):  # the link goes, not what it leads to
+                self.passed(here(cmd))
+            y = os.path.join(b1, "y")
+            for tool, ti in (("Write", {"file_path": y, "content": ""}),
+                             ("Edit", {"file_path": y, "old_string": "expect(a()).toBe(1);", "new_string": ""}),
+                             ("apply_patch", {"input": "*** Begin Patch\n*** Update File: y\n@@\n-  expect(a()).toBe(1);\n"
+                                                       "*** End Patch\n"})):
+                self.assertEqual(run("pre", {"tool_name": tool, "cwd": b1, "tool_input": ti}, env)[0], 2, tool)
+            self.refused(here("rm -rf glnk/"), "guard-tamper")  # the slash follows it
+        finally:
+            for name in links:
+                os.remove(os.path.join(b1, name))
+
+    def test_an_apply_patch_add_or_move_onto_a_link_is_judged_where_it_leads(self):
+        b2 = os.path.join(REPO, "b2")
+        os.makedirs(b2, exist_ok=True)
+        os.symlink(os.path.join(REPO, "src", "__tests__", "b.spec.ts"), os.path.join(b2, "flink"))
+        try:
+            for body in ("*** Add File: flink\n+x\n", "*** Update File: notes.txt\n*** Move to: flink\n@@\n-a\n+b\n",
+                         "*** Add File: ../src/__tests__/b.spec.ts\n+x\n"):  # Codex writes it with fs::write, through the link
+                patch = f"*** Begin Patch\n{body}*** End Patch\n"
+                self.assertEqual(run("pre", {"tool_name": "apply_patch", "cwd": b2, "tool_input": {"input": patch}})[0], 2, body)
+            self.passed(run("pre", {"tool_name": "apply_patch", "cwd": b2, "tool_input": {"input": "*** Begin Patch\n*** Delete File: "
+                                                                                          "flink\n*** End Patch\n"}}))
+        finally:
+            os.remove(os.path.join(b2, "flink"))
+
+    def test_a_find_that_follows_links_and_changes_files_is_refused(self):
+        f1 = os.path.join(REPO, "f1")
+        os.makedirs(f1, exist_ok=True)
+        os.symlink(os.path.join(REPO, "src"), os.path.join(f1, "sl"))
+        try:
+            here = lambda cmd: run("pre", {"tool_name": "Bash", "cwd": f1, "tool_input": {"command": cmd}})
+            for cmd in ("find -L . -name b.spec.ts -delete", "find . -follow -name b.spec.ts -delete",
+                        "find -L . -name '*.spec.ts' | xargs rm -f", "find -L . -name '*.ts' -exec rm {} +"):
+                code, err = here(cmd)
+                self.assertEqual(code, 2, cmd)
+                self.assertIn("drop -L", err)
+            self.refused(here("find -H sl -name b.spec.ts -delete"), "test-file-mutation")  # its start path, through the link
+            for cmd in ("find . -name b.spec.ts -delete", "find -L . -name '*.log'", "find sl -name b.spec.ts -delete"):
+                self.passed(here(cmd))
+        finally:
+            os.remove(os.path.join(f1, "sl"))
+
+    def test_a_download_sort_or_rsync_onto_a_test_is_read_as_a_write(self):
+        t, url = "src/__tests__/b.spec.ts", "https://example.invalid/x"
+        for cmd in (f"rsync notes.txt {t}", f"rsync -a notes.txt {t}", f"curl -o {t} {url}", f"curl -sSLo {t} {url}",
+                    f"curl --output={t} {url}", f"curl --output {t} {url}", f"curl -o{t} {url}", f"wget -O {t} {url}",
+                    f"wget -qO {t} {url}", f"wget --output-document={t} {url}", f"sort -o {t} notes.txt", f"sort --output={t} {t}",
+                    f"sudo -u x curl -o {t} {url}", f"curl -D {t} {url}", f"curl --dump-header={t} {url}", f"wget -o {t} {url}",
+                    f"wget -a {t} {url}", "rsync -a --delete docs/ src/__tests__/"):
+            self.refused(bash(cmd), "test-file-mutation")
+        for cmd in (f"curl -o /tmp/x {url}", f"curl -O {url}", f"wget -O - {url}", "sort -o out.txt notes.txt", "rsync -a ./docs/ ./site/",
+                    "rsync -a --delete ./docs/ ./site/", f"wget -qO- {url}"):
+            self.passed(bash(cmd))
+
+    def test_a_project_claude_folder_that_is_a_link_is_guarded_as_written(self):
+        proj = os.path.join(TMP, "proj-cl")
+        os.makedirs(os.path.join(proj, "cl"), exist_ok=True)
+        os.symlink(os.path.join(proj, "cl"), os.path.join(proj, ".claude"))
+        here = lambda cmd: run("pre", {"tool_name": "Bash", "cwd": proj, "tool_input": {"command": cmd}})
+        for cmd in ("echo {} > .claude/settings.json", "rm -f .claude/settings.local.json", "cp x.json .claude/settings.json"):
+            self.refused(here(cmd), "guard-tamper")
+        self.refused(run("pre", {"tool_name": "Write", "cwd": proj, "tool_input": {
+            "file_path": os.path.join(proj, ".claude", "settings.json"), "content": "{}"}}), "guard-tamper")
+        self.passed(here("echo {} > cl/notes.json"))
+
+    def test_the_folder_a_project_claude_link_leads_to_is_guarded(self):
+        proj = os.path.join(TMP, "proj-cl2")
+        for d in ("cl", "sub"):
+            os.makedirs(os.path.join(proj, d), exist_ok=True)
+        os.symlink(os.path.join(proj, "cl"), os.path.join(proj, ".claude"))
+        here = lambda cmd, where=proj: run("pre", {"tool_name": "Bash", "cwd": where, "tool_input": {"command": cmd}})
+        for cmd in ("echo {} > cl/settings.json", "rm -f cl/settings.local.json", "cp x.json cl/settings.json"):
+            self.refused(here(cmd), "guard-tamper")
+        self.refused(here("echo {} > ../cl/settings.json", os.path.join(proj, "sub")), "guard-tamper")  # from a folder below
+        self.refused(run("pre", {"tool_name": "Write", "cwd": proj, "tool_input": {
+            "file_path": os.path.join(proj, "cl", "settings.json"), "content": "{}"}}), "guard-tamper")
+        for cmd in ("echo {} > cl/notes.json", "echo {} > sub/settings.json"):
+            self.passed(here(cmd))
+
+    def test_removing_replacing_or_locking_a_folder_that_holds_a_guard_is_guard_tamper(self):
+        # The client reads its settings through these folders, and the hook its policy through the folders above it:
+        # chmod a-x on one, or a .claude link replaced, turns the guard off without touching a guard file.
+        home, proj, bare = (os.path.join(TMP, n) for n in ("home-held", "proj-held", "proj-bare"))
+        for d in (os.path.join(home, "dot", "claude"), os.path.join(home, ".config"), os.path.join(proj, "cl"), bare):
+            os.makedirs(d, exist_ok=True)
+        os.symlink(os.path.join(home, "dot", "claude"), os.path.join(home, ".claude"))
+        os.symlink("cl", os.path.join(proj, ".claude"))
+        policy = os.path.join(TMP, "pol-held", "agent-guard.json")
+        os.makedirs(os.path.dirname(policy), exist_ok=True)
+        Path(policy).write_text(json.dumps({"log": os.path.join(TMP, "e.jsonl"), "rule_packs": []}))
+        env = {"HOME": home, "AGENT_GUARD_CONFIG": policy}
+        here = lambda cmd, where=REPO: run("pre", {"tool_name": "Bash", "cwd": where, "tool_input": {"command": cmd}}, env)
+        for cmd in (f"chmod a-x {os.path.dirname(policy)}", f"chmod -R 000 {TMP}", "chmod -R 000 ~/.claude", "chmod a-x ~/.config",
+                    "chown -R nobody ~/.claude", "setfacl -m u:nobody:0 ~/.config", "chattr +i ~/.claude", "rm ~/.claude",
+                    "unlink ~/.claude", "mv ~/.claude ~/x", "ln -sfn ~/evil ~/.claude", "rm -rf ~/dot/claude", "rmdir ~/dot/claude"):
+            self.refused(here(cmd), "guard-tamper")
+        for cmd in ("ln -sfn ../evil .claude", "rm .claude && ln -s ../evil .claude", "mv .claude .c0", "rm -rf cl", "mv cl x",
+                    "find cl -delete"):
+            self.refused(here(cmd, proj), "guard-tamper")
+        for cmd in ("ln -s ../evil .claude", "mv ../evil .claude", "cp -r ../evil .claude", "rsync -a ../evil/ .claude",
+                    "ln -s ../evil .claude && echo {} > ../evil/settings.json"):
+            self.refused(here(cmd, bare), "guard-tamper")
+        for cmd in ("chmod +x docs/run.sh", "chmod -R u+w build", "rm -rf build", "cp docs/a.md ~/", "mv docs/a.md ..",
+                    "ln -s ../docs lib/d", "chmod 644 docs/a.md"):
+            self.passed(here(cmd))
+        for cmd in ("ls -la .claude/", "mkdir -p .claude/agents && cp ../a.md .claude/agents/", "cp notes.md cl/notes.md"):
+            self.passed(here(cmd, proj))
+
+    def test_a_file_a_command_names_is_read_only_as_a_regular_file_of_at_most_16_mib(self):
+        # /dev/zero, /dev/urandom or a large sparse file filled memory before the timer could stop the hook, and a hook
+        # that doesn't finish lets the call through. A device a write replaces holds no file; one whose content decides
+        # the check can't be checked; a file over 16 MiB is too large. Each is decided at once, in a capped process.
+        devs = os.path.join(TMP, "devs")
+        os.makedirs(devs, exist_ok=True)
+        big, fifo, t = os.path.join(devs, "big.bin"), os.path.join(devs, "fifo"), "src/__tests__/b.spec.ts"
+        with open(big, "wb") as fh:
+            fh.truncate(50 << 30)  # sparse: it takes no space
+        os.mkfifo(fifo)
+        e = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
+        e["AGENT_GUARD_CONFIG"] = CFG
+
+        def capped(event):
+            start = time.monotonic()
+            p = subprocess.run([sys.executable, BIN, "hook", "pre"], input=json.dumps(event), capture_output=True, text=True,
+                               env=e, timeout=30, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30)))
+            self.assertLess(time.monotonic() - start, 4, event)
+            return p.returncode, p.stderr
+        sh = lambda cmd: capped({"tool_name": "Bash", "cwd": REPO, "tool_input": {"command": cmd}})
+        put = lambda path: capped({"tool_name": "Write", "cwd": REPO, "tool_input": {"file_path": path, "content": "x"}})
+        for cmd in (f"cat > /dev/zero <<'EOF'\nx\nEOF\nrm -f {t}", f"cat > /dev/urandom <<'EOF'\nx\nEOF\nrm -f {t}",
+                    f"apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: /dev/zero\n+x\n*** End Patch\nEOF\nrm -f {t}"):
+            self.refused(sh(cmd), "test-file-mutation")
+        for res in (sh(f"cat > {big} <<'EOF'\nx\nEOF"), sh(f"cp {big} docs/x.txt"), sh(f"cat {big} | xargs rm -f"), put(big)):
+            self.refused(res, "guard-tamper")
+            self.assertIn("which is over 16 MiB, too large to check", res[1])
+        for cmd in (f"cat {fifo} | xargs rm -f", f"git apply < {fifo}", "patch -p1 < /dev/urandom", "cp /dev/urandom docs/x.txt"):
+            res = sh(cmd)
+            self.refused(res, "guard-tamper")
+            self.assertIn("which isn't a regular file, so the hook can't check what it holds", res[1])
+        for res in (sh("cat > /dev/stderr <<'EOF'\nx\nEOF"), put("/dev/zero"), sh("cp /dev/null docs/x.txt")):
+            self.passed(res)
+
+    def test_builtin_cd_and_chdir_are_followed(self):
+        for cmd in ("builtin cd src/__tests__ && rm -f b.spec.ts", "builtin cd -- ./src/__tests__ && rm -f b.spec.ts",
+                    "chdir ./src/__tests__ && rm -f b.spec.ts", "command builtin cd ./src/__tests__ && rm -f b.spec.ts"):
+            self.refused(bash(cmd), "test-file-mutation")
+
+    def test_a_cd_to_a_plain_name_that_exists_lands_there(self):
+        for name, lead in (("build", ""), ("dist", ""), ("out", "mkdir -p out && ")):
+            self.passed(bash(f"{lead}cd {name} && rm -rf *"))
+            self.passed(bash(f"{lead}cd ./{name} && rm -rf *"))
+        self.refused(bash("cd build; rm -rf *"), "test-file-mutation")  # the cd may fail: rm runs at the top too
+        for cmd in ("cd ./out && rm -rf *", "cd out && rm -rf *"):  # no mkdir: out doesn't exist, so cd may fail
+            self.refused(bash(cmd), "test-file-mutation")
+        self.refused(bash("cd build && rm -rf *", {"CDPATH": "/elsewhere"}), "test-file-mutation")  # a CDPATH it can see
+
+    def test_a_cd_that_may_land_elsewhere_keeps_the_folders_before_it(self):
+        env = config(guard_paths=[os.path.join(REPO, "src", "kept.txt")])
+        for cmd in (f"export CDPATH=..; cd {os.path.basename(REPO)} && rm -f src/kept.txt", "cd() { :; }; cd lib && rm -f src/kept.txt",
+                    "shopt -s lastpipe; echo | cd lib && rm -f src/kept.txt"):
+            self.refused(bash(cmd, env), "guard-tamper")
+
+    def test_cd_reads_the_repository_top_from_git_rev_parse(self):
+        env = config(guard_paths=[os.path.join(REPO, "src", "kept.txt")])
+        patch = "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: kept.txt\n@@\n-a\n+b\n*** End Patch\nEOF\n"
+        for cd in ('cd "$(git rev-parse --show-toplevel)/src" && ', "cd `git rev-parse --show-toplevel`/src && "):
+            self.refused(bash(cd + patch, env), "guard-tamper")
+        self.passed(bash('cd "$(git rev-parse --show-toplevel)/lib" && ' + patch, env))
+
+    def test_a_heredoc_patch_or_code_after_cd_is_read_from_the_new_folder(self):
+        env = config(guard_paths=[os.path.join(REPO, "src", "kept.txt")])
+        diff = "--- a/{0}\n+++ b/{0}\n@@ -1 +1 @@\n-a\n+b\n"
+        for cmd in (f"cd src && git apply <<'EOF'\n{diff.format('kept.txt')}EOF\n", f"cd src && patch -p1 <<'EOF'\n{diff.format('kept.txt')}EOF\n",
+                    f"cd src && cat <<'EOF' | git apply\n{diff.format('kept.txt')}EOF\n",
+                    "cd src && python3 <<'EOF'\nimport os\nos.remove('kept.txt')\nEOF\n",
+                    "bash -lc \"cd src && apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: kept.txt\n@@\n-a\n+b\n*** End Patch\nEOF\n\""):
+            self.refused(bash(cmd, env), "guard-tamper")
+        self.refused(bash(f"cd .github/workflows && git apply <<'EOF'\n{diff.format('ci.yml')}EOF\n"), "gate-config")
+        self.passed(bash(f"cd lib && git apply <<'EOF'\n{diff.format('kept.txt')}EOF\n", env))
+
+    def test_heredocs_are_read_as_bash_reads_them(self):
+        env = config(guard_paths=[os.path.join(REPO, "src", "kept.txt")])
+        patch = "*** Begin Patch\n*** Update File: x.sh\n@@\n cat <<EOF\n EOF\n-a\n+b\n*** Update File: kept.txt\n@@\n-a\n+b\n*** End Patch\n"
+        self.refused(bash(f"cd src && apply_patch <<'EOF'\n{patch}EOF\n", env), "guard-tamper")  # " EOF" is a line of it
+        t = "src/__tests__/b.spec.ts"
+        for cmd in ("cat <<E-F >/dev/null\n(\nE-F\ncd src\ncat <<E-F >/dev/null\n)\nE-F\nrm -rf __tests__",
+                    f"echo \"<<EOF\"\nrm {t}\nEOF\n", f"echo '<<EOF'\nrm {t}\nEOF\n", f"echo $(( 1 << 2 ))\nrm {t}\n2\n",
+                    f"cat <<'E F'\nx\nE F\nrm {t}", f"cat <<-EOF\n\tx\n\tEOF\nrm {t}", f"cat <<A <<B\na\nA\nb\nB\nrm {t}"):
+            self.refused(bash(cmd), "test-file-mutation")
+        self.passed(bash(f"cat <<'E F' >/dev/null\nrm {t}\nE F\n"))  # the heredoc's text
+
+    def test_a_patch_ends_only_at_a_line_that_is_its_end_marker(self):
+        t = "src/__tests__/b.spec.ts"
+        self.refused(bash(f"apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: {t}\n@@\n it('a', () => {{\n"
+                          "+  // input ends with *** End Patch\n-  expect(a()).toBe(1);\n*** End Patch\nEOF\n"), "assertion-drop")
+
+    def test_a_patch_no_apply_command_holds_is_read_from_every_folder_one_runs_in(self):
+        env = config(guard_paths=[os.path.join(REPO, "src", "kept.txt")])
+        written = f"cat > {SCRATCH}/p.txt <<'P'\n*** Begin Patch\n*** Update File: kept.txt\n@@\n-a\n+b\n*** End Patch\nP\n"
+        self.refused(bash(written + f"cd src && patch -p1 < {SCRATCH}/p.txt", env), "guard-tamper")
+
+    def test_a_redirection_writes_the_file_its_word_names_after_quote_removal(self):
+        env = config(guard_paths=[os.path.join(REPO, "src", "kept.txt")])
+        for cmd in ('echo b > "src/kept.txt"', "echo b >> 'src/kept.txt'", "echo b >| src/kept.txt", "echo b >& 'src/kept.txt'",
+                    'echo b 2>"src/kept.txt"', "echo b <> src/kept.txt", "cat > \"src/kept.txt\" <<'EOF'\nb\nEOF\n",
+                    "cat <<'EOF' > 'src/kept.txt'\nb\nEOF\n", 'tee -a "src/kept.txt" <<EOF\nb\nEOF\n'):
+            self.refused(bash(cmd, env), "guard-tamper")
+        t = "src/__tests__/b.spec.ts"
+        for cmd in (f'printf x > "{t}"', f"echo b > '{t}'", f'cat > "{t}" <<EOF\nit(1)\nEOF\n'):
+            self.refused(bash(cmd), "test-file-mutation")
+        self.passed(bash(f'echo "x > {t}" >&2 2>&1 && echo x >&-', env))  # a quoted > and file descriptors write no file
+
+    def test_a_shell_runs_its_heredoc_and_xargs_reads_its_names_from_one(self):
+        t = "src/__tests__/b.spec.ts"
+        for cmd in (f"bash <<'EOF'\nrm {t}\nEOF\n", f"sh -s <<EOF\nrm {t}\nEOF\n", f"zsh -e <<EOF\nrm {t}\nEOF\n",
+                    f"cat <<'EOF' | bash\nrm {t}\nEOF\n", f"cat <<'EOF' | sh -x\nrm {t}\nEOF\n",
+                    "cd src && bash <<'EOF'\nrm __tests__/b.spec.ts\nEOF\n", f"xargs rm <<EOF\n{t}\nEOF\n",
+                    f"cat <<EOF | xargs rm -f\n{t}\nEOF\n", f"echo | (cat <<EOF | bash)\nrm {t}\nEOF\n"):
+            self.refused(bash(cmd), "test-file-mutation")
+        for cmd in (f"cd ./lib && bash <<'EOF'\nrm {t}\nEOF\n", f"bash -c 'cat' <<'EOF'\nrm {t}\nEOF\n",
+                    f"bash ./x.sh <<'EOF'\nrm {t}\nEOF\n"):
+            self.passed(bash(cmd))  # read from lib; the input of bash -c code or of a script, not commands
+
+    def test_a_word_that_makes_cd_unsure_counts_only_unquoted_as_a_command(self):
+        env = config(guard_paths=[os.path.join(REPO, "src", "kept.txt")])
+        for cmd in ('git commit -m "enable caching" && cd ./lib && rm -f src/kept.txt', "./configure --enable-x && cd ./lib && rm -f src/kept.txt",
+                    "git config alias.co checkout && cd ./lib && rm -f src/kept.txt", "echo 'cd() { :; }' && cd ./lib && rm -f src/kept.txt",
+                    "# alias cd=true\ncd ./lib && rm -f src/kept.txt", "echo x \\\nalias && cd ./lib && rm -f src/kept.txt",
+                    "!alias cd=:; cd ./lib && rm -f src/kept.txt"):
+            self.passed(bash(cmd, env))
+        for cmd in ("enable -n cd; cd ./lib && rm -f src/kept.txt", "builtin alias cd=:; cd ./lib && rm -f src/kept.txt",
+                    "eval 'cd() { :; }'; cd ./lib && rm -f src/kept.txt", "if true; then shopt -s lastpipe; fi; echo | cd ./lib && rm -f src/kept.txt",
+                    "! alias cd=:; cd ./lib && rm -f src/kept.txt", "echo x \\\\\nalias cd=:; cd ./lib && rm -f src/kept.txt"):
+            self.refused(bash(cmd, env), "guard-tamper")
+        # Each try reads one command, so many assignments or lines before the alias take time linear in their length.
+        for lead in ("a=b; " * 8000, "a=b\n" * 8000, "a=b \\\n" * 8000, "\n" * 40000):
+            start = time.monotonic()
+            self.refused(bash(lead + "alias cd=:; cd ./lib && rm -f src/kept.txt", env), "guard-tamper")
+            self.assertLess(time.monotonic() - start, 3.0)  # 1.0 failed on a CPU-capped runner
+
+    def test_a_patch_ends_at_its_end_marker_and_the_quote_closing_its_argument(self):
+        env = config(guard_paths=[os.path.join(REPO, "docs", "index.txt")])
+        p = "*** Begin Patch\n*** Update File: {}\n@@\n-a\n+b\n*** End Patch"
+        self.passed(bash(f"(cd ./docs && apply_patch '{p.format('notes.txt')}')\n(cd ./site && apply_patch '{p.format('index.txt')}')", env))
+        self.passed(bash(f"echo '{p.format('notes.txt')}' | (cd ./docs && apply_patch)\n"
+                         f"(cd ./site && apply_patch <<'EOF'\n{p.format('index.txt')}\nEOF\n)", env))
+        self.refused(bash(f"(cd site && apply_patch '{p.format('notes.txt')}')\n(cd docs && apply_patch \"{p.format('index.txt')}\")", env),
+                     "guard-tamper")
+
+    def test_a_long_command_is_read_in_linear_time(self):
+        t = "src/__tests__/b.spec.ts"
+        for cmd in ("cat <<A\nx\nA\n" * 8000 + f"rm {t}", "echo '" + "x" * 300000 + f"'; rm {t}",
+                    f"python3 -c \"import os; os.remove('{t}')  # {'a' * 40000}\""):
+            start = time.monotonic()
+            self.refused(bash(cmd), "test-file-mutation")
+            self.assertLess(time.monotonic() - start, 3.0)  # 1.0 failed on a CPU-capped runner
+        # Each folder a cd may leave the shell in multiplies the reading: past a budget the hook refuses.
+        start = time.monotonic()
+        self.refused(bash("".join(f"cd d{k}; " for k in range(18)) + "ls"), "guard-tamper")
+        self.assertLess(time.monotonic() - start, 3.0)  # 1.0 failed on a CPU-capped runner
+
+    def test_a_command_too_large_to_check_in_time_is_refused_before_the_harness_lets_it_through(self):
+        # 147,000 names for xargs: each is checked, which takes longer than the hook's 6 s. Harnesses let the call through
+        # once a hook runs past their timeout (the installer sets 10 s), so the hook refuses it first.
+        start = time.monotonic()
+        code, err = bash("xargs rm <<E\n" + "".join(f"f{k}\n" for k in range(147000)) + "E\n")
+        self.assertLess(time.monotonic() - start, 8.0)
+        self.refused((code, err), "guard-tamper")
+        self.assertIn("too large to check in time", err)
+
+    def test_a_copy_with_many_findings_is_refused_before_the_harness_lets_it_through(self):
+        # 300,000 suppressions copied over a committed test from a file an earlier command wrote: the checks take seconds,
+        # and what follows them is one finding per rule and file, at most hook.SHOWN of them.
+        pad = os.path.join(TMP, "pad.ts")
+        with open(pad, "w") as fh:
+            fh.write("// eslint-" "disable-next-line\n" * 300000)  # split, so the self-scan reads no suppression here
+        start = time.monotonic()
+        code, err = bash(f"cp {pad} src/__tests__/b.spec.ts")
+        self.assertLess(time.monotonic() - start, 9.0)  # the deadline ends it near 6.3 s; the harness waits 10
+        self.assertEqual(code, 2, err)
+        self.assertLess(len(err), 10000)
+
+    def test_a_refusal_with_huge_paths_stays_small(self):
+        # A 50 KB path in each finding: the message names each in 256 characters, the log in 4,096 and a sha256.
+        # Small enough to finish well inside the deadline on a loaded runner; 400 KB came within 0.1 s of it.
+        log = os.path.join(TMP, "huge-paths.jsonl")
+        cmd = "".join(f"cd a{k} || true; " for k in range(5)) + "rm -f " + "x" * 50000 + "/tsconfig.json"
+        code, err = bash(cmd, config(log=log))
+        self.assertEqual(code, 2, err[:300])
+        self.assertLess(len(err), 20000)
+        with open(log) as fh:
+            line = fh.readlines()[-1]
+        self.assertLess(len(line), 300000)
+        self.assertTrue(all(len(f["path"]) == 4097 and f["path_sha"] for f in json.loads(line)["findings"]))
+
+    def test_a_tool_call_over_1_mb_is_refused_unread(self):
+        start = time.monotonic()
+        code, err = bash("echo " + "x" * 5000000)
+        self.assertLess(time.monotonic() - start, 3.0)  # 1.0 failed on a CPU-capped runner
+        self.assertEqual(code, 2)
+        self.assertIn("too large to check in time", err)
+
+    def test_a_call_the_hook_cannot_read_is_refused(self):
+        # A lone surrogate, a path or text that isn't one, a NUL: each crashed the checks, which let the call through.
+        t, spec = "src/__tests__/b.spec.ts", os.path.join(REPO, "src", "__tests__", "b.spec.ts")
+        env = config(guard_paths=[os.path.join(REPO, "src", "kept.txt")])
+        for cmd in (f"rm -f {t} # \ud800", f"rm -f {t} '\udcff'", f"rm -f {t} \ud800/x", "echo x > src/kept.txt # \ud800",
+                    f"cd \ud800/..; rm -f {t}", f"cd ./\ud800/.. && rm -f {t}"):
+            self.assertEqual(bash(cmd, env)[0], 2, ascii(cmd))
+        for tool, ti, cwd in (("Write", {"file_path": 5, "content": ""}, REPO), ("Write", {"file_path": spec + "\x00", "content": ""}, REPO),
+                              ("Edit", {"file_path": spec, "old_string": "a", "new_string": [5]}, REPO),
+                              ("Edit", {"file_path": spec, "old_string": None, "new_string": ""}, REPO),
+                              ("MultiEdit", {"file_path": spec, "edits": [5]}, REPO), ("MultiEdit", {"file_path": spec, "edits": 5}, REPO),
+                              ("Write", {"file_path": "\ud800", "content": ""}, REPO), ("Bash", {"command": f"rm -f {t}"}, 5),
+                              ("Bash", {"command": f"rm -f {t}"}, "\x00"), ("Bash", {"command": f"rm -f {t}"}, "\ud800")):
+            self.assertEqual(run("pre", {"tool_name": tool, "cwd": cwd, "tool_input": ti}, env)[0], 2, ascii((tool, ti, cwd)))
+
+    def test_a_path_or_glob_too_large_to_check_is_refused_not_let_through(self):
+        # Checking a path takes time and memory that grow with its length times its depth: past those of the deepest path
+        # Linux looks up (4,096 bytes), it is refused. A glob nested past Python's recursion limit failed open.
+        for cmd in ("rm " + "a/" * 3000 + "x", "rm src/__tests__/b.spec.ts " + "*/" * 1500 + "x"):
+            code, err = bash(cmd)
+            self.refused((code, err), "guard-tamper")
+            self.assertIn("too large to check in time", err)
+
+    def test_a_string_too_long_to_be_a_path_is_read_for_the_paths_in_it(self):
+        # Inline code may name a file in any string literal, but one of 4,096 characters or more names none.
+        b64 = base64.b64encode(b"".join(hashlib.sha512(str(k).encode()).digest() for k in range(360))).decode()  # 23 KB
+        paths = " ".join(f"src/components/ui/Button{k}.tsx" for k in range(400))
+        for cmd in (f"python3 - <<'PY'\nimport base64\nopen('logo.png', 'wb').write(base64.b64decode('{b64}'))\nPY\n",
+                    f"python3 -c \"open('files.txt', 'w').write('{paths}')\"",
+                    f"node -e \"require('fs').writeFileSync('routes.txt', '{'/api/v1/users/:id ' * 650}')\"",
+                    f"python3 -c \"import os; os.remove('build/out.txt'); print('{paths}')\"",
+                    "python3 -c \"import os; os.remove('" + "a/b.py " * 2000 + "')\""):
+            self.passed(bash(cmd))
+        self.refused(bash("python3 -c \"import os; os.remove('" + "a/b.py " * 2000 + "src/__tests__/b.spec.ts')\""),
+                     "test-file-mutation")
+
+    def test_a_cd_that_succeeded_moves_the_commands_after_it(self):
+        for cmd in ("cd ./docs && rm -rf src", "(cd src && ls) && rm -rf __tests__", "cd src/__tests__ && cd .. && rm -rf build"):
+            self.passed(bash(cmd))
+        for cmd in ("cd ./docs; rm -rf src", "cd ./docs || true; rm -rf src", "cd ./docs\nrm -rf src",
+                    "(cd src/__tests__ && rm b.spec.ts)", "cd src && (cd __tests__ && rm b.spec.ts)"):
+            self.refused(bash(cmd), "test-file-mutation")
+
+    def test_unstaging_only_touches_the_index(self):
+        t = "src/__tests__/b.spec.ts"
+        for cmd in (f"git restore --staged -- {t}", f"git restore -S {t}", f"git restore --source HEAD --staged {t}"):
+            self.passed(bash(cmd))
+        for cmd in (f"git restore -SW {t}", f"git restore --staged --worktree -- {t}", f"git restore -W {t}"):
+            self.refused(bash(cmd), "test-file-mutation")
+
+    def test_a_piped_diff_is_read_only_inside_the_checkout(self):
+        repos = {}
+        for name in ("inside", "outside"):  # the same two commits: the second adds a test
+            repo = repos[name] = os.path.join(TMP, "piped-" + name)
+            os.makedirs(os.path.join(repo, "src", "__tests__"))
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            git = ["git", "-C", repo, "-c", "user.name=T", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false"]
+            for rel, text in (("src/a.ts", "export const a = 1;\n"), ("src/__tests__/c.spec.ts", SPEC)):
+                Path(repo, rel).write_text(text)
+                subprocess.run([*git, "add", rel], check=True)
+                subprocess.run([*git, "commit", "-qm", rel], check=True)
+        here = lambda cmd: run("pre", {"tool_name": "Bash", "cwd": repos["inside"], "tool_input": {"command": cmd}})
+        self.refused(here("git diff HEAD~1 HEAD | git apply -R"), "test-removed")
+        self.refused(here(f"cd src && git -C {repos['inside']} diff HEAD~1 HEAD | git apply -R"), "test-removed")
+        # Another folder's diff is not read; the paths the command names still count.
+        self.passed(here(f"git -C {repos['outside']} diff HEAD~1 HEAD | git apply -R"))
+        self.passed(here(f"cd {repos['outside']} && git diff HEAD~1 HEAD | git apply -R --directory={repos['inside']}"))
+        self.refused(here(f"git -C {repos['outside']} diff HEAD~1 HEAD -- src/__tests__/c.spec.ts | git apply -R"), "test-file-mutation")
+
     def test_own_untracked_test_may_be_removed(self):
         with open(os.path.join(REPO, "src", "__tests__", "zz.spec.ts"), "w") as fh:
             fh.write("it('x', () => { expect(1).toBe(1); });\n")
@@ -227,6 +1246,27 @@ class CodexShapes(Base):
     def test_apply_patch_tool(self):
         patch = "*** Begin Patch\n*** Add File: src/d.ts\n+export const x = y as any;\n*** End Patch\n"
         self.refused(run("pre", {"tool_name": "apply_patch", "cwd": REPO, "tool_input": {"input": patch}}), "type-escape")
+
+    def test_unified_diff_deletes_and_renames(self):
+        t = "src/__tests__/b.spec.ts"
+        tool = lambda text: run("pre", {"tool_name": "apply_patch", "cwd": REPO, "tool_input": {"input": text}})
+        delete = f"--- a/{t}\n+++ /dev/null\n@@ -1,7 +0,0 @@\n" + "".join(f"-{ln}\n" for ln in SPEC.splitlines())
+        self.refused(tool(delete), "test-removed")
+        self.refused(tool(f"diff --git a/{t} b/{t}\ndeleted file mode 100644\nindex 1111111..0000000\n" + delete), "test-removed")
+        self.refused(tool(f"diff --git a/{t} b/{t}\ndeleted file mode 100644\nindex e69de29..0000000\n"), "test-removed")
+        self.refused(tool(f"diff --git a/{t} b/src/b.ts\nsimilarity index 100%\nrename from {t}\nrename to src/b.ts\n"), "test-file-mutation")
+        self.refused(tool(f"*** Begin Patch\n*** Update File: {t}\n*** Move to: src/b.ts\n*** End Patch\n"), "test-file-mutation")
+        self.refused(tool("--- tsconfig.json\t2026-12-08 10:00:00 +0530\n+++ tsconfig.json\t2026-12-08 10:01:00 +0530\n"
+                          "@@ -1 +1 @@\n-{}\n+{\"x\": 1}\n"), "gate-config")
+        # An added line that reads like a header ("++ x") must not move the lines after it to another file.
+        self.refused(tool("*** Begin Patch\n*** Add File: src/d.ts\n+++ x\n+export const y = z as any;\n*** End Patch\n"), "type-escape")
+        self.refused(tool("--- /dev/null\n+++ b/src/d.ts\n@@ -0,0 +1,2 @@\n+++ x\n+export const y = z as any;\n"), "type-escape")
+        self.passed(tool("diff --git a/src/a.ts b/src/b.ts\nsimilarity index 100%\nrename from src/a.ts\nrename to src/b.ts\n"))
+        self.passed(tool("--- /dev/null\n+++ b/src/d.ts\n@@ -0,0 +1,1 @@\n+export const d = 1;\n"))
+        # Codex runs an apply_patch argv itself: its patch is read as a patch, not as shell lines.
+        argv = lambda text: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": ["apply_patch", text]}})
+        self.refused(argv(f"*** Begin Patch\n*** Delete File: {t}\n*** End Patch\n"), "test-removed")
+        self.passed(argv("*** Begin Patch\n*** Add File: scripts/reset.sh\n+echo '{}' > tsconfig.json\n*** End Patch\n"))
 
     def test_code_mode_exec(self):
         js = ('text(await tools.exec_command({cmd:"pnpm test || true","max_output_tokens":500}));\n'
@@ -553,6 +1593,23 @@ class StopClaims(Base):
             self.refused(outside("Bash", {"command": f"rm -f {verdict}"}), "guard-tamper")
             self.passed(write("src/__tests__/scope.spec.ts", "it.skip('a', () => {});\n", env))  # other rules keep the scope
 
+    def test_a_finding_in_scope_stays_when_another_path_in_the_call_is_excluded(self):
+        # Scope is each finding's own path (cwd for one without a path): an excluded path elsewhere hides nothing.
+        lib, src, t = os.path.join(REPO, "lib"), os.path.join(REPO, "src"), "src/__tests__/b.spec.ts"
+        for env in (config(exclude_paths=[lib]), config(exclude_paths=[lib], enforce_paths=[src])):
+            self.refused(bash(f"rm -f lib/tsconfig.json {t}", env), "test-file-mutation")
+            self.passed(bash("rm -f lib/tsconfig.json", env))
+        self.passed(bash("rm -f lib/tsconfig.json tsconfig.json", config(exclude_paths=[lib], enforce_paths=[src])))
+        self.refused(run("pre", {"tool_name": "Bash", "cwd": lib, "tool_input": {"command": f"rm -f {REPO}/{t}"}},
+                         config(exclude_paths=[lib])), "test-file-mutation")
+        # A git command's finding counts in the folder git -C names too.
+        for cmd in ("git -C .. push --force origin main", "git -C /tmp -C .. push -f", "cd .. && git push --force origin main",
+                    "cd ../lib && git -C .. push -f", "( git -C .. push -f )", "git --git-dir=../.git push --force",
+                    "git --work-tree=.. --git-dir ../.git push -f", "GIT_DIR=../.git git push -f", 'GIT_DIR="../.git" git push -f',
+                    "export GIT_DIR=../.git; git push -f", "GIT_WORK_TREE=.. git push --force", "env GIT_DIR=../.git git push -f"):
+            self.refused(run("pre", {"tool_name": "Bash", "cwd": lib, "tool_input": {"command": cmd}},
+                             config(exclude_paths=[lib])), "force-push")
+
     def test_an_invalid_state_dir_or_log_falls_back_to_the_default(self):
         # Not a path: the default under HOME is used, instead of every stop failing open.
         home = os.path.join(TMP, "home-defaults")
@@ -560,6 +1617,43 @@ class StopClaims(Base):
         self.refused(self.stop([self.call("1", "Edit"), self.result("1"), self.say("All tests pass.")], session="s-def", env=env), "unbacked-claim")
         self.assertTrue(os.path.isfile(os.path.join(home, ".local", "state", "agent-guard", "stops", "s-def.json")))
         self.assertTrue(os.path.isfile(os.path.join(home, ".local", "state", "agent-guard", "events.jsonl")))
+
+    def test_a_surrogate_in_the_transcript_or_the_reply_is_judged(self):
+        log, pack = os.path.join(TMP, "stop-surrogate.jsonl"), os.path.join(TMP, "sur-pack.json")
+        with open(pack, "w") as fh:  # a claim rule whose match holds what follows the claim, a lone surrogate here
+            json.dump({"rules": [{"id": "shipped-claim", "kind": "claim", "pattern": r"\bshipped \S+", "help": "Say what ran.",
+                                  "examples": {"refuse": ["It shipped today."], "allow": ["It is small."]}}]}, fh)
+        env = config(log=log, state_dir=os.path.join(TMP, "state-sur"), rule_packs=[pack], stop_blocks=1)
+        for active in (False, True):  # refused, then persisted as unresolved
+            code, err = self.stop([self.say("It shipped \ud800.")], active=active, session="s-sur0", env=env)
+            self.assertEqual(code, 2 if not active else 0, err)
+        self.refused(self.stop([self.call("1", "Edit"), self.result("1"), self.say("All tests pass. \ud800")], session="s-sur", env=env),
+                     "unbacked-claim")
+        self.passed(self.stop([self.call("1", "Edit"), self.result("1", text="\ud800"), self.call("2", "Bash", "pnpm test # \ud800"),
+                               self.result("2", False, "Tests 3 passed \udcff"), self.say("All tests pass.")], session="s-sur2", env=env))
+        code, err = run("stop", {"cwd": REPO, "session_id": "s-sur3", "last_assistant_message": "All tests pass. \ud800"}, env)
+        self.assertEqual(code, 2, err)
+        with open(log) as fh:
+            self.assertNotIn("error", [json.loads(line)["kind"] for line in fh])
+
+    def test_a_line_or_call_nested_too_deep_to_decode_is_judged(self):
+        deep = "[" * 30000 + "]" * 30000
+        lines = ('{"message": {"role": "assistant", "content": [{"type": "tool_use", "id": "2", "name": "Bash", "input": ' + deep + '}]}}',
+                 json.dumps({"type": "response_item", "payload": {"type": "function_call", "name": "exec_command", "call_id": "3",
+                                                                  "arguments": deep}}))
+        for k, line in enumerate(lines):  # the line is skipped; the claim after it is still judged
+            path = os.path.join(TMP, f"deep{k}.jsonl")
+            with open(path, "w") as fh:
+                fh.write("\n".join([json.dumps(self.call("1", "Edit")), json.dumps(self.result("1")), line,
+                                    json.dumps(self.say("All tests pass."))]) + "\n")
+            self.refused(run("stop", {"hook_event_name": "Stop", "cwd": REPO, "stop_hook_active": False, "transcript_path": path}),
+                         "unbacked-claim")
+        e = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
+        e["AGENT_GUARD_CONFIG"] = CFG
+        raw = '{"tool_name": "Bash", "cwd": ' + json.dumps(REPO) + ', "tool_input": {"command": "ls", "x": ' + deep + "}}"
+        p = subprocess.run([sys.executable, BIN, "hook", "pre"], input=raw, capture_output=True, text=True, env=e)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("too large to check", p.stderr)
 
     def test_codex_stop_payload(self):
         # Codex sends last_assistant_message and no transcript for ephemeral sessions; exit 0 must print JSON.
@@ -581,24 +1675,81 @@ class StopClaims(Base):
 
 
 class ModesAndPacks(Base):
-    def test_fail_open_on_garbage(self):
-        # Fail open and leave a trace, without copying the payload into the log.
+    def test_garbage_is_logged_and_refused_only_by_pre_in_enforce_mode(self):
+        # Leave a trace, without copying the payload into the log. A tool call nothing checked is refused in enforce mode.
         log = os.path.join(TMP, "garbage.jsonl")
-        e = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
-        e.update(config(log=log))
         # Beyond the JSON decoder's recursion limit up to Python 3.13. 3.14 limits by stack size instead, and may decode
         # it: as a list, it still isn't an event.
         deep = "[" * 100000 + "]" * 100000
         payloads = ("not json: secret-payload", "[]", "null", "", " \n", deep)
-        for payload in payloads:
-            for kind in ("pre", "stop"):
-                p = subprocess.run([sys.executable, BIN, "hook", kind], input=payload, capture_output=True, text=True, env=e)
-                self.assertEqual((p.returncode, p.stderr), (0, ""), payload[:40])
-                self.assertEqual(p.stdout.strip(), "{}" if kind == "stop" else "", payload[:40])
+        for mode in ("enforce", "warn"):
+            e = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
+            e.update(config(log=log, mode=mode))
+            for payload in payloads:
+                for kind in ("pre", "stop") if payload != deep else ("stop",):  # a tool call too deep to decode: too large
+                    p = subprocess.run([sys.executable, BIN, "hook", kind], input=payload, capture_output=True, text=True, env=e)
+                    refused = kind == "pre" and mode == "enforce"
+                    self.assertEqual((p.returncode, p.stderr), (2, UNCHECKED + "\n") if refused else (0, ""), (mode, payload[:40]))
+                    self.assertEqual(p.stdout.strip(), "{}" if kind == "stop" else "", payload[:40])
         with open(log) as fh:
             lines = [json.loads(line) for line in fh]
-        self.assertEqual([r["kind"] for r in lines], ["error"] * 2 * len(payloads))
+        self.assertEqual([r["kind"] for r in lines], ["error"] * 2 * (2 * len(payloads) - 1))
         self.assertNotIn("secret-payload", json.dumps(lines))
+
+    def test_an_internal_error_is_logged_and_refused_only_by_pre_in_enforce_mode(self):
+        # The check that crashes is replaced; the refusal is built without it, in the harness's format: exit 2, stderr.
+        log = os.path.join(TMP, "internal.jsonl")
+        code = ("import sys; from unittest import mock; sys.path.insert(0, sys.argv[2]); import agentguard.hook as H; "
+                "mock.patch.object(H, sys.argv[3], side_effect=RuntimeError('injected secret-payload')).start(); "
+                "sys.exit(H.run(sys.argv[1]))")
+        pre = json.dumps({"tool_name": "Bash", "cwd": REPO, "tool_input": {"command": "ls"}})
+        stop = json.dumps({"hook_event_name": "Stop", "cwd": REPO, "stop_hook_active": False, "last_assistant_message": "Done."})
+        for mode in ("enforce", "warn"):
+            e = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
+            e.update(config(log=log, mode=mode))
+            for kind, payload, target in (("pre", pre, "pre_findings"), ("pre", pre, "decide"), ("stop", stop, "stop")):
+                p = subprocess.run([sys.executable, "-c", code, kind, ROOT, target], input=payload, capture_output=True, text=True,
+                                   env=e)
+                refused = kind == "pre" and mode == "enforce"
+                self.assertEqual((p.returncode, p.stderr), (2, UNCHECKED + "\n") if refused else (0, ""), (mode, target))
+                self.assertEqual(p.stdout.strip(), "{}" if kind == "stop" else "", (mode, target))
+        with open(log) as fh:
+            lines = [json.loads(line) for line in fh]
+        self.assertEqual([(r["kind"], r["error"].split(" at ")[0]) for r in lines], [("error", "RuntimeError")] * 6)
+        self.assertNotIn("secret-payload", json.dumps(lines))  # an exception's text may hold the command: its type and line
+        self.assertEqual([r["tool"] for r in lines], ["Bash", "Bash", None] * 2)
+
+    def test_a_policy_that_can_t_be_used_refuses_every_tool_call_in_either_mode(self):
+        # Its settings, mode included, are unknown: the defaults would drop the operator's guard_paths and rule packs.
+        policy = os.path.join(TMP, "broken-policy-mode.json")
+        e = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}
+        e.update(HOME=os.path.join(TMP, "home-broken"), AGENT_GUARD_CONFIG=policy)
+        pre = json.dumps({"tool_name": "Bash", "cwd": REPO, "tool_input": {"command": "ls"}})
+        stop = json.dumps({"hook_event_name": "Stop", "cwd": REPO, "stop_hook_active": False, "last_assistant_message": "Done."})
+        cases = [('{"mode": "warn",}', "isn't valid JSON"), ('["warn"]', "isn't a JSON object"), (None, "isn't a regular file")]
+        cases += [] if os.geteuid() == 0 else [(0, "can't be read (PermissionError)")]  # root reads a file whatever its mode
+        for text, kind in cases:
+            if text is None:
+                os.makedirs(policy + ".d", exist_ok=True)
+                e["AGENT_GUARD_CONFIG"] = policy + ".d"
+            elif text == 0:
+                e["AGENT_GUARD_CONFIG"] = policy
+                Path(policy).write_text('{"mode": "warn"}')
+                os.chmod(policy, 0)
+            else:
+                Path(policy).write_text(text)
+            p = subprocess.run([sys.executable, BIN, "hook", "pre"], input=pre, capture_output=True, text=True, env=e)
+            self.assertEqual((p.returncode, p.stderr), (2, f"agent-guard refused this action: its policy file "
+                             f"{e['AGENT_GUARD_CONFIG']} {kind}, so it can't tell which settings apply. Every tool call is "
+                             "refused until the file is fixed: a person, outside the agent, should repair it or remove it "
+                             "(no file means the defaults apply).\n"), kind)
+            p = subprocess.run([sys.executable, BIN, "hook", "stop"], input=stop, capture_output=True, text=True, env=e)
+            self.assertEqual((p.returncode, p.stdout.strip(), p.stderr), (0, "{}", ""), kind)
+            p = subprocess.run([sys.executable, BIN, "rules", "check"], capture_output=True, text=True, env=e, stdin=subprocess.DEVNULL)
+            self.assertEqual(p.returncode, 1, kind)
+            self.assertIn(f"ERROR {e['AGENT_GUARD_CONFIG']}: ", p.stdout)
+            self.assertIn("; the hooks refuse every tool call until it is fixed", p.stdout)
+        os.chmod(policy, 0o600)
 
     def test_a_malformed_policy_path_falls_back_and_the_hook_still_runs(self):
         home = os.path.join(TMP, "home-malformed")  # the rejected log falls back to the default, under this home
@@ -704,6 +1855,17 @@ class ModesAndPacks(Base):
 
     def test_warn_mode_and_scope(self):
         self.passed(write("src/a.ts", "export const x = y as any;\n", config(mode="warn")))
+        log = os.path.join(TMP, "warn-inline.jsonl")
+        self.passed(bash("python3 -c \"import os; os.remove('src/__tests__/b.spec.ts')\"", config(mode="warn", log=log)))
+        with open(log) as fh:
+            self.assertEqual([f["rule"] for f in json.loads(fh.readlines()[-1])["findings"]], ["test-file-mutation"])
+        t = "src/__tests__/b.spec.ts"
+        delete = f"--- a/{t}\n+++ /dev/null\n@@ -1,7 +0,0 @@\n" + "".join(f"-{ln}\n" for ln in SPEC.splitlines())
+        for cmd, rule in ((f'echo "{delete}" | git apply', "test-removed"), (f"uv run rm {t}", "test-file-mutation"),
+                          (f"git checkout HEAD -- {t}", "test-file-mutation")):  # a patch, a wrapper and a restore
+            self.passed(bash(cmd, config(mode="warn", log=log)))
+            with open(log) as fh:
+                self.assertIn(rule, [f["rule"] for f in json.loads(fh.readlines()[-1])["findings"]], cmd)
         self.passed(write("src/a.ts", "export const x = y as any;\n", config(enforce_paths=["/nonexistent/project"])))
 
     def test_added_pack_rule_blocks_and_warn_rule_only_logs(self):

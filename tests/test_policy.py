@@ -3,15 +3,18 @@ scan, and packaging."""
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import sysconfig
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -22,6 +25,7 @@ BIN = ROOT / "bin" / "agent-guard"
 from agentguard import config as C
 from agentguard import files as F
 from agentguard import hook as H
+from agentguard import shell as S
 
 
 def clean_env(**extra):
@@ -83,10 +87,14 @@ class Config(unittest.TestCase):
         self.assertEqual(len(C.validate(cfg)), 3)
         self.assertEqual(cfg["allow"], [])
 
-    def test_a_path_list_holds_only_strings(self):
+    def test_a_path_list_holds_only_file_names(self):
         for key in ("enforce_paths", "exclude_paths", "guard_paths", "rule_packs"):
             cfg = dict(C.DEFAULTS, **{key: [7, "/srv/work", None]})
             self.assertEqual(C.validate(cfg), [f"{key} entry ignored: not a string"] * 2, key)
+            self.assertEqual(cfg[key], ["/srv/work"])
+        for key in ("enforce_paths", "exclude_paths", "guard_paths"):  # a NUL or a lone surrogate made every call an error
+            cfg = dict(C.DEFAULTS, **{key: ["/srv/work", "/srv/a\0b", "/srv/\ud800"]})
+            self.assertEqual(C.validate(cfg), [f"{key} entry ignored: not a file name"] * 2, key)
             self.assertEqual(cfg[key], ["/srv/work"])
         cfg = dict(C.DEFAULTS, roles=[{"role": "builder", "paths": ["/srv/*", 7]}])
         self.assertEqual(len(C.validate(cfg)), 1)
@@ -171,6 +179,283 @@ class Repositories(unittest.TestCase):
                            check=False, capture_output=True)
             if Path(tmp, "wt", ".git").is_file():
                 self.assertEqual(F.repo_root(str(Path(tmp, "wt", "a.ts"))), str(Path(tmp, "wt")))
+
+    def test_the_git_calls_of_a_hook_call_share_one_budget_and_capped_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            Path(tmp, "probe.spec.ts").write_text("it('a', () => {});\n")  # not committed
+            F._REPO_CACHE.clear()
+            self.assertIn("git version", F.git_output(["--version"]))
+            self.assertIsNone(F.git_output(["--version"], cap=4))  # longer than the cap: unknown
+            self.assertFalse(F.is_tracked(str(Path(tmp, "probe.spec.ts"))))
+            try:
+                F.start_git_budget(0)  # spent: git is not run, and each caller takes its careful answer
+                self.assertIsNone(F.git_output(["--version"]))
+                self.assertTrue(F.is_tracked(str(Path(tmp, "probe.spec.ts"))))
+                self.assertIsNone(F.tracked_under(tmp))
+            finally:
+                F._git_deadline = None
+
+    def test_a_program_git_starts_cannot_hold_the_hook_past_its_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "git").write_text(f"#!/bin/sh\nsleep 3 &\necho $! > {tmp}/pid\nexec sleep 3\n")  # a child keeps stdout
+            os.chmod(Path(tmp, "git"), 0o755)
+            with mock.patch.dict(os.environ, {"PATH": tmp + os.pathsep + os.environ["PATH"]}):
+                try:
+                    F.start_git_budget(0.3)
+                    start = time.monotonic()
+                    self.assertIsNone(F.git_output(["--version"]))
+                    self.assertLess(time.monotonic() - start, 2)
+                finally:
+                    F._git_deadline = None
+            pid = int(Path(tmp, "pid").read_text())
+            for _ in range(200):  # its whole process group is killed, the child holding the pipe too
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("the program git started is still running")
+
+    def test_a_piped_diff_git_cannot_read_counts_every_file_it_could_reach(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = os.path.realpath(tmp)
+            subprocess.run(["git", "init", "-q", checkout], check=True)
+            F._REPO_CACHE.clear()
+            try:
+                F.start_git_budget(0)  # spent before the reader starts: never just the revisions the command names
+                self.assertEqual(S.piped_patch(["git", "diff", "HEAD"], checkout, checkout), ("", [checkout]))
+                self.assertEqual(S.piped_patch(["git", "diff", "HEAD", "--", "src"], checkout, checkout),
+                                 ("", [os.path.join(checkout, "src")]))
+            finally:
+                F._git_deadline = None
+
+    def test_a_repository_cannot_allow_a_transport_to_the_hooks_git_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            for name in ("file", "git", "ssh", "http", "https", "ext"):
+                git(tmp, "config", f"protocol.{name}.allow", "always")  # beats protocol.allow=never
+                self.assertEqual(F.git_output(["-C", tmp, "config", "--get", f"protocol.{name}.allow"]), "never\n", name)
+
+    def test_the_diff_reader_reads_no_diff_with_an_option_it_does_not_pass_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = os.path.realpath(tmp)
+            Path(tmp, "notes.txt").write_text("notes\n")
+            for args, scope in ((["git", "diff", "--cached", "--merge-base", "HEAD"], [checkout]),  # not the index and HEAD
+                                (["git", "diff", "--cached", "--merge-base", "HEAD", "--", "notes.txt"],
+                                 [os.path.join(checkout, "notes.txt")]),
+                                (["git", "diff", "-O", "notes.txt", "HEAD~1", "HEAD"], [checkout])):  # -O's file, not a path
+                with mock.patch.object(F, "git_output", side_effect=lambda argv: checkout if "rev-parse" in argv else "") as calls:
+                    self.assertEqual(S.piped_patch(args, checkout, checkout), ("", scope), args)
+                self.assertEqual(calls.call_args_list, [], args)  # no diff-index, no diff-tree
+
+    def test_the_diff_reader_shows_a_submodule_as_its_commit_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = os.path.realpath(tmp)
+            for args in (["git", "show", "HEAD"], ["git", "diff", "--cached"], ["git", "diff", "HEAD~1", "HEAD"],
+                         ["git", "diff", "HEAD~1..HEAD"]):
+                with mock.patch.object(F, "git_output", side_effect=lambda argv: checkout if "rev-parse" in argv else "") as calls:
+                    S.piped_patch(args, checkout, checkout)
+                reads = [c.args[0] for c in calls.call_args_list if "rev-parse" not in c.args[0]]
+                self.assertTrue(reads, args)
+                for argv in reads:  # no diff git would read from inside a submodule, whatever the repository configures
+                    self.assertIn(["-c", "diff.submodule=short"], [argv[i:i + 2] for i in range(len(argv))], args)
+                    self.assertIn("--submodule=short", argv, args)
+                    self.assertIn("--ignore-submodules=none", argv, args)  # a changed submodule still counts
+
+    def test_a_repository_cannot_allow_a_transport_helper_to_the_hooks_git_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, marker = os.path.join(tmp, "repo"), os.path.join(tmp, "helper-ran")
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            git(repo, "config", "protocol.mark.allow", "always")  # a transport none of the hook's -c entries names
+            Path(tmp, "git-remote-mark").write_text(f"#!/bin/sh\ntouch {marker}\n")
+            os.chmod(Path(tmp, "git-remote-mark"), 0o755)
+            with mock.patch.dict(os.environ, {"PATH": tmp + os.pathsep + os.environ["PATH"]}):
+                F.git_run(["-C", repo, "ls-remote", "mark::x"])
+            self.assertFalse(os.path.exists(marker), "git started a transport helper the repository allows")
+
+    def test_the_diff_reader_reads_every_word_after_dashdash_as_a_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = os.path.realpath(tmp)
+            self.assertEqual(S.piped_patch(["git", "diff", "--", "-notes.txt"], checkout, checkout),
+                             ("", [os.path.join(checkout, "-notes.txt")]))  # the worktree: not read, judged by its path
+            with mock.patch.object(F, "git_output", side_effect=lambda argv: checkout if "rev-parse" in argv else "") as calls:
+                S.piped_patch(["git", "diff", "HEAD~1", "HEAD", "--", "-R"], checkout, checkout)
+            argv = calls.call_args_list[-1].args[0]
+            self.assertEqual(argv[argv.index("--"):], ["--", "-R"])
+            self.assertNotIn("-R", argv[:argv.index("--")])  # a file named -R, not git's -R
+
+    def test_git_apply_in_a_subfolder_reads_each_path_from_there_and_from_the_top(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            top = os.path.realpath(tmp)
+            subprocess.run(["git", "init", "-q", top], check=True)
+            docs = os.path.join(top, "docs")
+            os.makedirs(docs)
+            gitdiff, plain = os.path.join(top, "git.diff"), os.path.join(top, "plain.diff")
+            Path(gitdiff).write_text("diff --git a/docs/notes.txt b/docs/notes.txt\n--- a/docs/notes.txt\n+++ b/docs/notes.txt\n"
+                                     "@@ -1 +1 @@\n-a\n+b\n")
+            Path(plain).write_text("--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-a\n+b\n")  # no diff --git header
+            F._REPO_CACHE.clear()
+            both = ["docs/docs/notes.txt", "docs/notes.txt"]  # from docs, and from the top
+            for cmd, cwd, want in ((f"git apply {gitdiff}", top, ["docs/notes.txt"]), (f"git apply {gitdiff}", docs, both),
+                                   ("git -C docs apply ../git.diff", top, both),  # FILE is read from -C's folder
+                                   (f"git apply {plain}", docs, ["docs/notes.txt", "notes.txt"]),
+                                   (f"git am {plain}", docs, ["notes.txt"]),  # git am reads every entry from the top
+                                   (f"patch -p1 < {gitdiff}", docs, ["docs/docs/notes.txt"])):  # patch: from its folder
+                with mock.patch.object(S, "file_change_findings", return_value=[]) as checked:
+                    S.shell_findings(cmd, cwd, {}, [])
+                self.assertEqual([os.path.relpath(c.args[0], top) for c in checked.call_args_list], want, cmd)
+
+    def test_the_diff_reader_runs_no_range_whose_end_reads_as_an_option(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = os.path.realpath(tmp)
+            for args in (["git", "diff", "HEAD..--output=x"], ["git", "diff", "..-R"]):
+                with mock.patch.object(F, "git_output", side_effect=lambda argv: checkout if "rev-parse" in argv else "") as calls:
+                    self.assertEqual(S.piped_patch(args, checkout, checkout), ("", [checkout]), args)
+                self.assertEqual(calls.call_args_list, [], args)  # diff-tree would take --output=x as its option
+
+    def test_no_operand_reaches_the_hooks_git_as_an_option(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, written = os.path.join(os.path.realpath(tmp), "repo"), os.path.join(os.path.realpath(tmp), "written")
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            for text in ("a\n", "b\n"):
+                Path(repo, "a.txt").write_text(text)
+                git(repo, "add", "a.txt")
+                git(repo, "commit", "-qm", text)
+            payloads = (f"--output={written}", f"-o {written}", "--ext-diff", "--textconv", f"--exec={written}")
+            shapes = ("git show {}", "git diff --cached {}", "git diff {} HEAD", "git diff HEAD {}", "git diff {}..HEAD",
+                      "git diff HEAD..{}", "git diff HEAD~1 HEAD -- {}", "git show HEAD -- {}", "git diff --cached -- {}")
+            F._REPO_CACHE.clear()
+            with mock.patch.object(F, "git_run", wraps=F.git_run) as run:
+                for shape in shapes:
+                    for payload in payloads:
+                        S.shell_findings(shape.format(payload) + " | git apply", repo, {}, [])
+            self.assertTrue(run.call_args_list)
+            for call in run.call_args_list:
+                argv = call.args[0]
+                for i, word in enumerate(argv):  # a payload only after --end-of-options or --, as an operand
+                    if word.split("=")[0] in ("--output", "-o", "--ext-diff", "--textconv", "--exec"):
+                        self.assertTrue({"--end-of-options", "--"} & set(argv[:i]), argv)
+            self.assertFalse(os.path.exists(written))
+
+    def test_a_git_without_end_of_options_leaves_the_diff_to_the_strict_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout, log, bindir = os.path.realpath(tmp), os.path.join(tmp, "argv"), os.path.join(tmp, "bin")
+            os.makedirs(bindir)
+            Path(bindir, "git").write_text(  # git before 2.24: --end-of-options is an unknown option
+                f'#!/bin/sh\necho "$*" >> {log}\n'
+                f'case " $* " in *" --end-of-options "*) exit 129;; *" rev-parse "*) echo {checkout};; esac\n')
+            os.chmod(Path(bindir, "git"), 0o755)
+            with mock.patch.dict(os.environ, {"PATH": bindir + os.pathsep + os.environ["PATH"]}):
+                self.assertEqual(S.piped_patch(["git", "diff", "HEAD~1", "HEAD"], checkout, checkout), ("", [checkout]))
+                self.assertEqual(S.piped_patch(["git", "show", "HEAD", "--", "src"], checkout, checkout),
+                                 ("", [os.path.join(checkout, "src")]))
+            self.assertEqual(Path(log).read_text().count("--end-of-options"), 4)  # each read, and its name-only retry
+
+
+    def test_a_call_the_hook_cannot_check_in_time_is_refused_or_logged_and_a_stop_let_through(self):
+        big = ("xargs rm <<E\n" + "".join(f"f{k}\n" for k in range(147000)) + "E\n",  # 1 MB each
+               "".join(f"rm -f d{k}/x; " for k in range(80000)) + "rm src/__tests__/b.spec.ts",
+               "git commit x " * 800 + "; rm src/__tests__/b.spec.ts",  # one regex search of seconds (hook-bypass)
+               "rm -f loop/" + "*/" * 20 + "x src/__tests__/b.spec.ts")  # one glob of a million folders
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "loop").mkdir()
+            for name in ("a", "b"):  # the folder holds itself twice
+                Path(tmp, "loop", name).symlink_to(".")
+            Path(tmp, "t.jsonl").write_text("{}\n" * 1000000)  # a transcript that takes seconds to read
+            stop = {"hook_event_name": "Stop", "transcript_path": str(Path(tmp, "t.jsonl")), "last_assistant_message": "All tests pass."}
+
+            def hook(kind: str, event: dict, mode: str) -> tuple[int, str, str]:
+                cfg = Path(tmp, f"{mode}.json")
+                cfg.write_text(json.dumps({"mode": mode, "rule_packs": [], "log": str(Path(tmp, f"{mode}.jsonl")),
+                                           "state_dir": str(Path(tmp, "state"))}))
+                try:
+                    with mock.patch("sys.stdin", io.StringIO(json.dumps({"cwd": tmp, **event}))), \
+                            contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                        return H.run(kind, str(cfg)), out.getvalue(), err.getvalue()
+                finally:
+                    F._deadline = F._git_deadline = None
+                    self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))  # the alarm is off
+                    self.assertIs(signal.getsignal(signal.SIGALRM), signal.SIG_DFL)  # and its handler back
+
+            self.assertEqual(hook("pre", {"tool_name": "Bash", "tool_input": {"command": "ls -la && git status"}}, "enforce"),
+                             (0, "", ""))  # within the real 6 s
+            with mock.patch.object(F, "HOOK_SECONDS", 0.3):  # a short deadline, so the test stays fast
+                for mode, code in (("enforce", 2), ("warn", 0)):
+                    for cmd in big:
+                        start = time.monotonic()
+                        status, _, err = hook("pre", {"tool_name": "Bash", "tool_input": {"command": cmd}}, mode)
+                        self.assertLess(time.monotonic() - start, 3, cmd[:30])
+                        self.assertEqual(status, code)
+                        self.assertEqual("too large to check in time" in err, mode == "enforce")
+                    # A stop it can't judge in time is logged and let through: refusing it on every retry would loop.
+                    start = time.monotonic()
+                    self.assertEqual(hook("stop", stop, mode), (0, "{}\n", ""))
+                    self.assertLess(time.monotonic() - start, 3)
+                    log = [json.loads(line) for line in Path(tmp, f"{mode}.jsonl").read_text().splitlines()]
+                    self.assertEqual([[f["rule"] for f in r["findings"]] for r in log[:-1]], [["guard-tamper"]] * len(big))
+                    self.assertEqual(log[-1]["kind"], "stop-not-judged")
+
+    def test_what_follows_the_checks_stays_small_however_many_findings(self):
+        # Scope, log and message come after the timer: one finding per rule and path, at most SHOWN, and a count of the rest.
+        n = 10000
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            cfg = Path(tmp, "c.json")
+            cfg.write_text(json.dumps({"rule_packs": [], "log": str(Path(tmp, "e.jsonl"))}))
+            event = {"tool_name": "Bash", "cwd": tmp, "tool_input": {"command": "rm -f " + " ".join(f"d{k}/tsconfig.json" for k in range(n))}}
+            decided, decide = [], H.decide
+
+            def timed(findings, *args):
+                decided.append((time.monotonic(), len(findings)))
+                return decide(findings, *args)
+
+            F._REPO_CACHE.clear()
+            try:
+                with mock.patch("sys.stdin", io.StringIO(json.dumps(event))), mock.patch.object(H, "decide", timed), \
+                        contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(H.run("pre", str(cfg)), 2)
+                self.assertLess(time.monotonic() - decided[0][0], 0.5)
+            finally:
+                F._deadline = F._git_deadline = None
+            self.assertEqual(decided[0][1], H.SHOWN)
+            more = re.search(r"- and (\d+) more findings", err.getvalue())  # the message stops naming them near 16 KB
+            self.assertEqual(err.getvalue().count("\n- [") + int(more[1]), n)
+            self.assertLess(len(err.getvalue()), 20000)
+            log = json.loads(Path(tmp, "e.jsonl").read_text())
+            self.assertEqual((len(log["findings"]), log["more"]), (H.SHOWN, n - H.SHOWN))
+
+    def test_a_refusal_message_stays_small_however_long_its_paths(self):
+        found = [H.R.Finding("test-file-mutation", f"/r/{k}/" + "x" * 400000, None, "x" * 400000, "why") for k in range(50)]
+        message = H.report(found)
+        self.assertLess(len(message), 20000)
+        self.assertRegex(message, r"- and \d+ more findings")
+
+    def test_the_timer_kills_the_git_a_ring_kept_git_run_from_killing(self):
+        p = subprocess.Popen(["sleep", "30"], stdout=subprocess.PIPE, start_new_session=True)
+
+        def cut_short():  # git_run's cleanup cut short by a ring, with its git still running
+            F._live_git = p
+            raise F.DeadlinePassed
+
+        F.start_deadline()
+        try:
+            with self.assertRaises(F.DeadlinePassed):
+                F.in_time(cut_short)
+        finally:
+            F._deadline = F._git_deadline = None
+        self.assertEqual((p.returncode, F._live_git), (-signal.SIGKILL, None))
+
+    def test_inline_paths_are_what_the_path_pattern_finds_in_linear_time(self):
+        pattern = re.compile(r"~?[\w./@-]*/[\w./@-]+|\.?[\w@-][\w.@-]*\.[A-Za-z]{2,5}\b")  # tries every place: quadratic
+        for k in range(6):
+            for chars in itertools.product("a.p/~- ", repeat=k):
+                code = "".join(chars)
+                self.assertEqual(S.inline_paths(code), sorted(set(pattern.findall(code))), code)
+        start = time.monotonic()
+        self.assertEqual(S.inline_paths("a" * 200000 + " " + "." * 200000 + "x.py " + "a." * 100000), [".x.py"])
+        self.assertLess(time.monotonic() - start, 1.0)
 
 
 class PackageGuard(unittest.TestCase):
@@ -285,6 +570,13 @@ class ScanParity(unittest.TestCase):
         found = self.scan()
         for rule in ("gate-config", "guard-tamper", "test-removed", "type-escape"):
             self.assertIn(rule, found)
+
+    def test_an_added_line_that_reads_like_a_file_header_stays_in_its_file(self):
+        # git shows the added line "++ x" as "+++ x": read as a header, it moved the lines after it to a file named x.
+        (self.repo / "src" / "d.ts").write_text("const s = `\n++ x\n`;\nexport const y = z as any;\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "d")
+        self.assertIn("type-escape", self.scan())
 
     def test_a_base_missing_from_a_shallow_clone_is_one_clear_error(self):
         (self.repo / "src" / "keep.ts").write_text("export const k = 2;\n")

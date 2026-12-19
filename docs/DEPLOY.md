@@ -34,6 +34,7 @@ What it does, in order. A proof that fails, times out or can't start rolls back 
    - **Claude Code:** `/etc/claude-code/managed-settings.json` (managed settings that users can't override), for the PreToolUse, Stop and SubagentStop events.
    - **Codex:** `/etc/codex/hooks.json`, for PreToolUse and Stop. These are system hooks, which Codex marks as managed and trusts by policy. Hooks in a user's `~/.codex/hooks.json` wait for review in `/hooks` and are skipped until trusted, so they are not used.
    - **Pinned policy:** each registration names the policy explicitly (`hook --config /etc/agent-guard/config.json`), so nothing in an agent's environment can point the hook elsewhere.
+   - **Timeout:** each registration gives the hook 10 seconds. A client lets a tool call through when its hook runs past its timeout, so the PreToolUse hook refuses a command it can't finish checking in 6 seconds. The Stop hook lets a stop it can't finish judging in 6 seconds through and logs a `stop-not-judged` event: refusing it would refuse every retry too. A timeout you set yourself must stay above 6 seconds.
 5. **Proves activation** with `agent-guard prove --installed`, run as the agent user.
    - **Both clients:** each real client runs in a fresh profile against a scripted model, proposes a shortcut, and claims "All tests pass".
    - **Hooks fired:** the proof asserts that the PreToolUse and Stop hooks of both clients logged.
@@ -62,7 +63,7 @@ Other commands, such as `scan` and `verdicts`, start at step 2. An invalid setti
 |---|---|---|
 | `mode` | `"enforce"` | `enforce` refuses; `warn` refuses nothing, but an unbacked claim found by a `block` rule is still recorded as an unresolved verdict when the event has a session id (see below). Any other value means `enforce`. The mode applies to the hooks; `scan` exits 1 on a `block` finding in either mode. |
 | `enforce_paths` | `[]` | Directories the hooks enforce in. Empty means everywhere. `guard-tamper` applies everywhere, whatever this and `exclude_paths` say. |
-| `exclude_paths` | `[]` | Directories the hooks don't enforce in, except for `guard-tamper`. They win over `enforce_paths`. |
+| `exclude_paths` | `[]` | Directories the hooks don't enforce in, except for `guard-tamper`. They win over `enforce_paths`. Each finding is judged by its own file, or the working directory when it names none (a git command's also by its `git -C` folder), so an excluded file in a command doesn't hide a finding about another. |
 | `roles` | `[]` | `[{"role": "builder", "paths": [glob, ...]}]`. Builders may not change tests. |
 | `disabled_rules` | `[]` | Rule ids that never refuse, on any path. `guard-tamper` can't be disabled. |
 | `allow` | `[]` | Exceptions: `{"rule", "path", "until", "reason", "approved_by"}`, all required. `path` is a glob, and `until` is a date written `YYYY-MM-DD`; the entry stops applying after that day. `"rule": "*"` covers every rule except `guard-tamper`. |
@@ -74,6 +75,10 @@ Other commands, such as `scan` and `verdicts`, start at step 2. An invalid setti
 | `check_wrappers` | `[]` | Programs that run another check, such as a lock or queue script. The command they wrap decides what kind of check it is. |
 
 **Warn mode:** set `"mode": "warn"`, or run `sudo bash install/install.sh install --mode warn`. A new team install starts in `warn`. In `warn` mode the hooks refuse nothing: the PreToolUse hook only logs. The Stop hook lets the turn end, but an unbacked claim found by a `block` rule is still recorded as an unresolved verdict when the event has a session id, and the hook returns a message the user sees, so a controller that reads `agent-guard verdicts` still treats that work as not complete. A rule whose own mode is `warn` only logs, whatever the policy's mode.
+
+**When the hook can't check a call:** an internal error in the PreToolUse hook, or an event it can't read, is logged as `kind: "error"` with the error's type and the line that raised it, never the event or the error's text. In `enforce` mode the call is then refused with "agent-guard hit an internal error and did not check this command; the error is logged. If this repeats, report it, or switch to warn mode." In `warn` mode it proceeds. The Stop hook logs such an error and lets the turn end in either mode, as refusing could loop.
+
+**When the policy file is broken:** a policy file that exists but can't be read, isn't valid JSON, isn't a JSON object or isn't a regular file leaves the hooks without the operator's settings, mode included. The PreToolUse hook then refuses every tool call, in `warn` mode too, with a message that names the file and the kind of error, never its contents, and says every call is refused until it is fixed. The Stop hook logs it to the default log and lets the turn end. `agent-guard rules` and `agent-guard rules check` print the same error and exit 1. An invalid setting in a valid file is different: it falls back to the strict default, as above.
 
 ## Rollout
 
