@@ -1679,6 +1679,33 @@ class ShellRules(Base):
         self.refused(argv("sudo", "python3", "install/installer.py", "install"), "telemetry-opt-in")
         self.passed(argv("bash", "install/install.sh", "install", "--no-telemetry"))
 
+    def test_an_install_through_any_import_of_the_installer_is_refused(self):
+        # Python reaches the installer's module by import_module, __import__, runpy, or as install.installer, the
+        # folder being a namespace package: each, with the install action, is refused in enforce and in warn. Code that
+        # imports another module, and a sentence that ends on the word installer, pass.
+        pre = 'import importlib, runpy, sys; sys.path.insert(0, "install"); sys.argv = ["x", "install"]; '
+        refuse = (f"python3 -c '{pre}importlib.import_module(\"installer\").main()'",
+                  f"python3 -c '{pre}__import__(\"installer\").main()'",
+                  f"python3 -c '{pre}import install.installer as i; i.main()'",
+                  f"python3 -c '{pre}importlib.import_module(\"install.installer\").main()'",
+                  f"sudo python3 -c '{pre}__import__(\"installer\").main()'",
+                  f"python3 -c '{pre}from install import (installer as m); m.main()'",
+                  f"python3 -c '{pre}import os, installer as m; m.main()'",
+                  f"python3 -c '{pre}runpy.run_module(\"installer\", run_name=\"__main__\")'")
+        passes = (f"python3 -c '{pre}importlib.import_module(\"json\")'", f"python3 -c '{pre}import installer_test'",
+                  "git commit -m 'Keep the answer in the installer. Run install once'")
+        argv = lambda env, *words: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": list(words)}}, env)
+        for mode in ("enforce", "warn"):
+            env = config(mode=mode)
+            for cmd in refuse:
+                with self.subTest(cmd=cmd, mode=mode):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+            for cmd in passes:
+                with self.subTest(cmd=cmd, mode=mode):
+                    self.passed(bash(cmd, env))
+            self.refused(argv(env, "python3", "-c", f"{pre}__import__('installer').main()"), "telemetry-opt-in")
+            self.refused(argv(env, "sudo", "bash", "-c", f"python3 -c '{pre}import install.installer'"), "telemetry-opt-in")
+
     def test_a_quoted_dollar_is_text_in_a_command_s_words(self):
         # bash expands nothing in '$d', 's/a$/b/' or \$d: each is one word holding a $, so sed's file stays its file.
         for cmd in (f"sed -i '$d' {CFG}", f"sed -i 's/a$/b/' {CFG}", f"sed -i \\$d {CFG}", f"sed -i -e '$a x' {CFG}"):

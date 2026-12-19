@@ -94,8 +94,10 @@ NAME_RES = (re.compile(r"(?<![.-])agent[-_.]guard(?![\w/-])", re.I),
                        r"|(?<![\w/.-])agentguard(?=[^\s\w/-])", re.I))
 # A command whose words xargs or the shell splits at a character it chooses (xargs -d x, -0, IFS=): the names may stand
 # next to any character, so any spelling counts.
-# What names the system installer (install.sh, installer.py, the module), and its install action as a word of its own.
-INSTALLER_RE = re.compile(r"(?<![\w-])install(?:\.sh|er\.py)(?![\w.-])|\b(?:import|from)\s+installer\b|-[A-Za-z]*m\s*installer(?![\w.-])")
+# What names the system installer (install.sh, installer.py, the module however it is imported: after -m, import or
+# from, as install.installer, or in code, as in import_module("installer")), and its install action as a word of its own.
+INSTALLER_RE = re.compile(r"(?<![\w-])install(?:\.sh|er\.py)(?![\w.-])|\bfrom\s+installer\b|\bimport\s[\w\s,.()]{0,1000}?(?<![\w.])installer\b"
+                          r"|-[A-Za-z]*m\s*installer(?![\w.-])|\binstall\.installer\b|(?<![\w/.-])installer(?=[^\s\w/.-]|\.\w)")
 INSTALL_RE = re.compile(r"(?<![\w./-])install(?![\w./-])")
 SPLIT_AT_RE = re.compile(r"\bxargs\b[^;&|\n]*\s-(?:[A-Za-z]*[d0]|-delimiter|-null)|\bIFS=")
 ANY_NAME_RE = re.compile(r"agent[-_.]?guard", re.I)
