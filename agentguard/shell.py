@@ -84,7 +84,9 @@ PROC_SUB = (" A shell or patch tool here reads its input from a process substitu
             "zsh's =( ), or after < <( )), which the hook can't read, so it can't check what it runs: write the commands in the "
             "command itself, or the patch to a file, then apply that file in the next command.")
 PYTHON_RE = re.compile(r"(?:python|pypy)[0-9.]*")
-SHELL_STRINGS = {"sh", "bash", "zsh", "dash", "ksh", "script"}  # run a command string; script(1) on a pseudo-terminal
+SHELL_STRINGS = {"sh", "bash", "zsh", "dash", "ksh", "su", "script"}  # run a command string; script(1) on a pseudo-terminal
+STARTERS = {"setsid", "chroot"}  # start the command after their own options (and chroot's new root)
+FIND_RUNS = ("-exec", "-execdir", "-ok", "-okdir")
 SHELL_WORDS = {"!", "{", "if", "then", "elif", "else", "while", "until", "do", "exec"}  # may come before the program
 WRITE_FLAGS_RE = re.compile(r"^-[a-zA-Z]*i")
 
@@ -530,8 +532,22 @@ def agent_guard_args(toks: list[str]) -> list[str] | None:
     return None
 
 
+def find_commands(toks: list[str]) -> list[list[str]]:
+    """The commands find's -exec, -execdir, -ok and -okdir run, each up to its ; or its {} +."""
+    found, start = [], None
+    for k, t in enumerate(toks):
+        if start is None:
+            if t in FIND_RUNS:
+                start = k + 1
+        elif t == ";" or (t == "+" and toks[k - 1] == "{}"):
+            found.append(toks[start:k])
+            start = None
+    return found + ([toks[start:]] if start is not None else [])
+
+
 def telemetry_on(toks: list[str], expand=lambda t: t) -> bool:
-    """`agent-guard telemetry on`, however it is started, also from a command string given to a shell or script(1)."""
+    """`agent-guard telemetry on`, however it is started: also from a command string given to a shell, su or script(1),
+    and by a command find runs."""
     while toks and toks[0] in SHELL_WORDS:
         toks = toks[1:]
     # An unknown variable alone expands to nothing; a word holding one, such as a -c string, stays as written.
@@ -541,9 +557,9 @@ def telemetry_on(toks: list[str], expand=lambda t: t) -> bool:
     toks = unwrap(toks)
     if not toks:
         return False
-    if lead in WRAPPERS or lead in RUNNERS:  # past their own options (sudo, timeout, uv run, uvx) to what they start
+    if lead in WRAPPERS or lead in RUNNERS or lead in STARTERS:  # past their own options (sudo -u x, uv run, chroot /)
         toks = toks[next((k for k, t in enumerate(map(os.path.basename, toks))
-                          if t == "agent-guard" or t in SHELL_STRINGS or PYTHON_RE.fullmatch(t)), 0):]
+                          if t in ("agent-guard", "find") or t in SHELL_STRINGS or PYTHON_RE.fullmatch(t)), 0):]
     args = agent_guard_args(toks)
     if args is not None:
         return [a for a in args if not a.startswith("-")][:2] == ["telemetry", "on"]
@@ -558,6 +574,8 @@ def telemetry_on(toks: list[str], expand=lambda t: t) -> bool:
         while i < len(toks) and toks[i].startswith("-"):
             i += 2 if toks[i] == "-t" else 1
         return telemetry_on(toks[i + 1:], expand)
+    if os.path.basename(toks[0]) == "find":
+        return any(telemetry_on(c, expand) for c in find_commands(toks))
     return False
 
 
@@ -1412,6 +1430,7 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
     marked = TOPLEVEL_RE.sub(lambda m: "\x01" * len(m.group()), strip_heredocs("".join(plain) + cmd[last:], docs))
     cases = [m.start() for m in re.finditer(r"\bcase\b", marked)]
     odd = [m.start() for m in re.finditer(r"[\"'`\\#]", marked)]
+    opted = False  # a command here runs `agent-guard telemetry on`
     # The shell's reading, then the quote-blind split too, so that a quote this reader gets wrong hides no command.
     for quote_blind, (segs, ops) in enumerate((split_quoted(marked), split_ops(marked))):
         # The folders the next command may run in; those it runs in if a cd before it failed (after a ;, || or newline,
@@ -1427,6 +1446,8 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
         proc_fed, procs = False, 0  # procs: how many of them are process substitutions
         # The files the commands before this one in this reading may write. named_key changes with named, for seen.
         named, (_, named_any), named_key = set(earlier[0]), earlier, 0
+        opted = opted or (not quote_blind and any(  # the shell's own split only (see opts_in)
+            telemetry_on(list(parts(CONTINUED_RE.sub(r"\1", seg))[0]), expand) for seg in segs))
         starts = [0, *itertools.accumulate(len(s) + len(o) for s, o in zip(segs, ops, strict=False))]  # where each starts in shell
         # The quote-blind split has no ( ) or ` `: it ends a subshell where the shell's reading does, if reliable there.
         # Past any other close, its cds hold (strict).
@@ -1536,6 +1557,6 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
         for p in PATCH_BLOCK_RE.findall(cmd):
             for d in sorted(blind if p in applied else appliers - {cwd}):
                 out += patch_findings(p, d, cfg, rules)
-    if opts_in(shell, expand):
+    if opted:
         add("telemetry-opt-in", shell)
     return out

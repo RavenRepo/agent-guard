@@ -1314,6 +1314,27 @@ class ShellRules(Base):
         self.passed(bash("pnpm test || true", config(exclude_paths=[REPO])))
         self.passed(bash("pnpm test || true", config(mode="warn")))
 
+    def test_telemetry_opt_in_started_by_another_command(self):
+        # What find's -exec, -execdir, -ok and -okdir run, and what setsid, chroot and su -c start, also on a
+        # pseudo-terminal from script(1): refused in enforce, in warn and outside enforce_paths; status passes.
+        forms = ("find . -maxdepth 0 -exec agent-guard telemetry on \\;", "find . -maxdepth 0 -execdir agent-guard telemetry on \\;",
+                 "find . -maxdepth 0 -exec script -qc 'agent-guard telemetry on' /dev/null \\;",
+                 "find . -maxdepth 0 -execdir script -qc 'agent-guard telemetry on' /dev/null \\;",
+                 "find . -maxdepth 0 -okdir sh -c 'agent-guard telemetry on' \\;", "find . -maxdepth 0 -exec agent-guard telemetry on {} +",
+                 "sudo -u agent find . -maxdepth 0 -exec agent-guard telemetry on \\;",
+                 "setsid agent-guard telemetry on", "setsid -f script -qc 'agent-guard telemetry on' /dev/null",
+                 "chroot / agent-guard telemetry on", "chroot --userspec=agent / agent-guard telemetry on",
+                 "su -c 'agent-guard telemetry on'", "su agent -c \"script -qc 'agent-guard telemetry on' /dev/null\"",
+                 "su - agent --command='agent-guard telemetry on'")
+        policies = {"enforce": lambda cmd: bash(cmd), "warn": lambda cmd: bash(cmd, config(mode="warn")),
+                    "outside enforce_paths": lambda cmd: run("pre", {"tool_name": "Bash", "cwd": SCRATCH, "tool_input": {"command": cmd}},
+                                                             config(enforce_paths=[REPO]))}
+        for cmd in forms:
+            for policy, hook in policies.items():
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.refused(hook(cmd), "telemetry-opt-in")
+                    self.passed(hook(cmd.replace("telemetry on", "telemetry status")))
+
     def test_the_policy_s_telemetry_key_is_a_guard_file(self):
         # The other way to opt in is to write `telemetry: true` into the policy: guard-tamper already refuses that.
         self.refused(run("pre", {"tool_name": "Edit", "cwd": REPO, "tool_input": {"file_path": CFG, "old_string": '"rule_packs": []',
