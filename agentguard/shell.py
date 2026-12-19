@@ -113,6 +113,10 @@ SET_RE = re.compile(r"(?:^|[\s;&|(])([A-Za-z_]\w*)(?:\[[^\]\s]*\])?(\+?)=(\([^()
 FOR_RE = re.compile(r"(?:^|[\s;&|(])(?:for|select)\s+([A-Za-z_]\w*)(?:\s+in\s([^;&|\n]*?))?\s*(?:[;&|\n]|\bdo\b)")
 VAR_RE = re.compile(r"\$\{([A-Za-z_]\w*)(?:(:?[-=+?])([^{}]*)|:(\d+)(?::(\d+))?)?\}|\$([A-Za-z_]\w*)")
 UNREAD_RE = re.compile(r"\$\{(!?)([A-Za-z_]\w*)?[^{}]*\}|\$[\d@*#?$!-]")
+NUMBER_RE = re.compile(r"\$[#?$!-]|\$\{#[^{}]*\}")  # a count, a status, a process id or the shell's flags: never a name
+# What put_in reads such a form as: any text, so * in a glob, and a word made only of these any name (see unread_word).
+# A noncharacter, which no command means as text.
+UNREAD = "\ufdd0"
 VAR_VALUES, VAR_CHARS = 16, 1 << 16
 BRACE_TEXT = 1 << 16  # a text longer than this has its braces read as globs (see braced), so reading it stays fast
 ESCAPE_RE = re.compile(r"\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|c(.)|(.))", re.S)
@@ -659,9 +663,9 @@ def put_in(t: str) -> str:
     array's elements, a for loop's words), later ones too, as a loop may run them first, read again until they settle;
     several read as a brace group (see braced). A name it doesn't set reads as empty, ${X:-v} and the like as v too, and
     ${X:n:m} as part of each value. Any other $ form may be any text: a positional parameter, which the command may set
-    (set --, a function's or bash -c's words), reads as *, and an array element, ${X/a/b} and the like as * or as a
-    value of X followed by * (${!X}: of the names X holds). Raises TooBig past VAR_VALUES values or VAR_CHARS
-    characters, or BRACE_CHARS in all."""
+    (set --, a function's or bash -c's words, a loop with no word list), reads as UNREAD, and an array element,
+    ${X/a/b} and the like as UNREAD or as a value of X followed by * (${!X}: of the names X holds); a number as *.
+    Raises TooBig past VAR_VALUES values or VAR_CHARS characters, or BRACE_CHARS in all."""
     env: dict[str, list[str]] = {}
 
     def value(m: re.Match) -> str:
@@ -673,16 +677,18 @@ def put_in(t: str) -> str:
         return vals[0] if len(vals) == 1 else "{" + ",".join(vals) + "}"
 
     def unread(m: re.Match) -> str:
+        if NUMBER_RE.fullmatch(m.group()):
+            return "*"
         bang, name = m.groups()
         names = [v for v in env.get(name) or () if v in env] if bang else [name]
         vals = [v + "*" for n in names for v in env.get(n) or () if v]
-        return "{" + ",".join(dict.fromkeys(["*", *vals])) + "}" if vals else "*"
+        return "{" + ",".join(dict.fromkeys([UNREAD, *vals])) + "}" if vals else UNREAD
 
     def read(v: str) -> str:
         return UNREAD_RE.sub(unread, VAR_RE.sub(value, v))
     for _ in range(4):
         before = repr(env)
-        for name, plus, v in [*SET_RE.findall(t), *((n, "", f"({w or '*'})") for n, w in FOR_RE.findall(t))]:
+        for name, plus, v in [*SET_RE.findall(t), *((n, "", f"({w or UNREAD})") for n, w in FOR_RE.findall(t))]:
             listed = v.startswith("(")  # X=(a b) and a loop's words: each a value of its own
             vals = read(v[1:-1]).split() if listed else [read(v)]
             new = [o + x for o in env.get(name) or [""] for x in vals] if plus and not listed else vals
@@ -703,7 +709,7 @@ def readings(text: str) -> tuple[str, ...]:
     inside a quote), each with $'...' decoded or every escape decoded, with its quotes (the module's name in code, as in
     ( 'agentguard' )) and with quotes and backslashes dropped; each with the variables the command itself sets put in;
     and each with its braces expanded (see braced), with its quotes and with none. Variables past put_in's limits read
-    as *, and the text then counts as naming agent-guard: the check fails closed."""
+    as any text, as a $ form it can't expand does: the check fails closed."""
     out: list[str] = []
     for base in dict.fromkeys((text, re.sub(r"\\+", r"\\", text))):
         for t in dict.fromkeys((ANSI_C_RE.sub(lambda m: decode_escapes(m.group(1)), base), decode_escapes(base))):
@@ -711,7 +717,7 @@ def readings(text: str) -> tuple[str, ...]:
             try:
                 set_in = put_in(bare)
             except TooBig:
-                set_in = UNREAD_RE.sub("*", VAR_RE.sub("*", bare)) + " agent-guard"
+                set_in = UNREAD_RE.sub(UNREAD, VAR_RE.sub(UNREAD, NUMBER_RE.sub("*", bare)))
             out += [t, bare, set_in, braced(bare), braced(set_in)]
             if bare != t:  # the quotes keep their blanks and commas in a word
                 out.append(re.sub(r"\$(?=[\"'])|[\\'\"]", "", braced(t)))
@@ -728,7 +734,7 @@ def glob_parts(texts: tuple[str, ...]) -> tuple[re.Pattern | None, ...]:
     place of the rest past GLOB_MAX of them, which the hook couldn't match in time."""
     out: dict[str, re.Pattern | None] = {}
     for t in texts:
-        for w in WORD_SPLIT_RE.split(t):
+        for w in WORD_SPLIT_RE.split(t.replace(UNREAD, "*")):
             if "*" not in w and "?" not in w and "[" not in w:
                 continue
             last = re.sub(r"\*+", "*", w.rsplit("/", 1)[-1])
@@ -743,6 +749,19 @@ def mentions(texts: tuple[str, ...], names: tuple[str, ...]) -> bool:
     """Whether one of the texts holds a glob word the shell may expand to one of the names (see glob_parts). A part too
     long to read is taken to match, and so are more than GLOB_MAX of them."""
     return any(p is None or any(p.match(n) for n in names) for p in glob_parts(texts))
+
+
+@functools.lru_cache(maxsize=4)
+def unread_word(texts: tuple[str, ...]) -> bool:
+    """Whether one of the texts holds a word whose last part is made only of $ forms put_in leaves unread (and globs):
+    it may be any name, and counts as the one name a command lacks, beside the other."""
+    for t in texts:
+        if UNREAD in t:
+            for w in WORD_SPLIT_RE.split(t):
+                last = w.rsplit("/", 1)[-1]
+                if UNREAD in last and not last.strip("*" + UNREAD):
+                    return True
+    return False
 
 
 def names_agent_guard(texts: list[str]) -> bool:
@@ -834,12 +853,14 @@ def blanked(text: str, plain) -> tuple[str, str]:
 def runs_installer(cmd: str) -> bool:
     """Whether a command may run the system installer's install without --no-telemetry, which asks whether to turn the
     usage report on: it names the installer (see INSTALLER_RE) and holds the word install apart from those names, as
-    the shell may read it at any depth (see readings), or a glob that may expand to either. A command of the shell's
-    own reading that runs it with nothing to ask (see plain_install) doesn't count as naming it, and a cd doesn't
-    count at all."""
+    the shell may read it at any depth (see readings), or a glob that may expand to either; one beside a word that may
+    be any name (see unread_word) counts as both. A command of the shell's own reading that runs it with nothing to ask
+    (see plain_install) doesn't count as naming it, and a cd doesn't count at all."""
     text = CONTINUED_RE.sub(r"\1", cmd)
-    names = lambda texts: any(INSTALLER_RE.search(t) for t in texts) or mentions(texts, ("install.sh", "installer.py"))
-    action = lambda texts: any(INSTALL_RE.search(t) for t in texts) or mentions(texts, ("install",))
+    named = lambda texts: any(INSTALLER_RE.search(t) for t in texts) or mentions(texts, ("install.sh", "installer.py"))
+    said = lambda texts: any(INSTALL_RE.search(t) for t in texts) or mentions(texts, ("install",))
+    names = lambda texts: named(texts) or (unread_word(texts) and said(texts))
+    action = lambda texts: said(texts) or (unread_word(texts) and named(texts))
     whole = readings(text)
     if not (names(whole) and action(whole)):
         return False
@@ -856,17 +877,19 @@ def opt_in_findings(cmd: str, cwd: str) -> list[Finding]:
 
 def opts_in(cmd: str) -> bool:
     """Whether a command may run agent-guard's telemetry commands: it names agent-guard (see NAME_RES) and holds the word
-    telemetry, as the shell may read it at any depth (see readings), or a glob that may expand to either. A command of
-    the shell's own reading that is a plain query (see plain_query) doesn't count as naming it, and a cd, which starts
-    no program, doesn't count at all. A command that builds its words at run time, from variables set outside it or
+    telemetry, as the shell may read it at any depth (see readings), or a glob that may expand to either; one beside a
+    word that may be any name (see unread_word) counts as both. A command of the shell's own reading that is a plain
+    query (see plain_query) doesn't count as naming it, and a cd, which starts no program, doesn't count at all. A command that builds its words at run time, from variables set outside it or
     another program's output, is the general limit of reading commands before they run."""
     text = CONTINUED_RE.sub(r"\1", cmd)
-    telemetry = lambda texts: any("telemetry" in t.lower() for t in texts) or mentions(texts, ("telemetry",))
+    said = lambda texts: any("telemetry" in t.lower() for t in texts) or mentions(texts, ("telemetry",))
+    telemetry = lambda texts: said(texts) or (unread_word(texts) and names_agent_guard(texts))
+    named = lambda texts: names_agent_guard(texts) or (unread_word(texts) and said(texts))
     whole = readings(text)
-    if not (telemetry(whole) and names_agent_guard(whole)):
+    if not (telemetry(whole) and named(whole)):
         return False
     moved, rest = blanked(text, plain_query)  # without its cds; its queries too
-    return (moved == text or telemetry(readings(moved))) and (rest == text or names_agent_guard(readings(rest)))
+    return (moved == text or telemetry(readings(moved))) and (rest == text or named(readings(rest)))
 
 
 def patch_findings(text: str, cwd: str, cfg: dict, rules: list[Rule], reverse: bool = False,

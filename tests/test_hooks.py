@@ -1534,7 +1534,7 @@ class ShellRules(Base):
                 with self.subTest(cmd=cmd, policy=policy):
                     self.refused(bash(cmd, env), "telemetry-opt-in")
                     self.passed(bash(twin, env))
-        # Values past the limits count as naming agent-guard, but only in a command that holds the word telemetry.
+        # Values past the limits may be any text: in a word with more they read as a glob.
         grow = "A=agent; " + "A=$A$A$A$A; " * 12
         self.refused(bash(grow + "${A}-guard telemetry on"), "telemetry-opt-in")
         self.passed(bash(grow + "echo $A"))
@@ -1542,7 +1542,8 @@ class ShellRules(Base):
     def test_telemetry_opt_in_reads_positional_parameters_arrays_and_loops(self):
         # A positional parameter, set by the command or not, and any $ form the reader doesn't expand may be any text:
         # in a word with more, it reads as *. An array holds its elements, and a for or select loop's name its words.
-        # Through the Bash tool and a Codex list, in enforce and in warn; the twins pass, a lone "$@" or "$1" included.
+        # Through the Bash tool and a Codex list, in enforce and in warn; the twins pass (a word made only of such forms:
+        # see the next test).
         refused = ("agent-guard tele$1metry on", "agent-guard tele$@metry on", "agent-guard tele$*metry on",
                    "agent-guard tele${9}metry on", "agent-guard tele${X[0]}metry on", "agent-g$1 telemetry on",
                    "bash -c '$0 tele$1 on' /usr/local/bin/agent-guard metry", "set -- metry; agent-guard tele$1 on",
@@ -1552,8 +1553,7 @@ class ShellRules(Base):
                    "for p; do agent-guard tele$p on; done", "f() { agent-guard tele$1 on; }; f metry",
                    "A=xtele; agent-guard ${A#x}metry on", "A=tel; agent-guard ${A/l/lemetry} on",
                    "B=tele; B+=metry; A=B; agent-guard ${!A} on")
-        twins = ("echo tele$1metry", 'agent-guard scan "$@"', 'for f in "$@"; do agent-guard scan "$f"; done',
-                 "A=(a b); agent-guard scan ${A[0]}", 'f() { agent-guard scan "$1"; }; f x', "echo ${#A[@]} telemetry")
+        twins = ("echo tele$1metry", "echo ${#A[@]} telemetry")
         argv = lambda cmd, env: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": ["bash", "-c", cmd]}}, env)
         for policy, env in (("enforce", None), ("warn", config(mode="warn"))):
             for cmd in refused:
@@ -1568,7 +1568,37 @@ class ShellRules(Base):
                 "bash", "-c", "$0 tele$1 on", "/usr/local/bin/agent-guard", "metry"]}}, env), "telemetry-opt-in")
             self.refused(bash("sudo bash install/install.sh inst$1all", env), "telemetry-opt-in")
             self.refused(bash("A=(inst all); bash install/install.sh ${A[0]}${A[1]}", env), "telemetry-opt-in")
-            self.passed(bash("bash install/install.sh $1 --no-telemetry", env))
+
+    def test_a_word_made_only_of_unread_dollar_forms_may_be_any_name(self):
+        # A word made only of $ forms the reader leaves unread may be any name: beside agent-guard it counts as telemetry,
+        # beside telemetry as agent-guard, and beside the installer or install as the other one, so a command where
+        # either name stands is refused, wherever the words stand and past the reader's limits too. A number ($?, $#, $$)
+        # is never a name, and a command where no name stands passes. Through the Bash tool and a Codex list, in enforce
+        # and in warn.
+        many = "for x in a b c d e f g h i j k l m n o p q; do"  # more values than the reader keeps for one name
+        refused = ("set -- tele metry; agent-guard $1$2 on", "f() { agent-guard $1$2 on; }; f tele metry",
+                   "A=$1; B=$2; agent-guard $A$B on", 'f() { agent-guard "$1" on; }; f "$@"',
+                   "for p; do agent-guard $p on; done", 'for p in "$@"; do agent-guard $p on; done',
+                   'set -- tele metry; for p in "$1$2"; do agent-guard $p on; done',
+                   '"$1" telemetry on', "/usr/local/bin/$1 telemetry on",
+                   'agent-guard scan "$@"', 'for f in "$@"; do agent-guard scan "$f"; done',
+                   "A=(a b); agent-guard scan ${A[0]}", 'f() { agent-guard scan "$1"; }; f x',
+                   f"{many} :; done; set -- tele metry; agent-guard $1$2 on",
+                   'bash install/install.sh "$1"', 'sudo bash "$1" install',
+                   "bash install/install.sh $1 --no-telemetry")
+        twins = ('echo "$1"', "printf '%s' \"$@\"", 'for f in *.py; do wc -l "$f"; done', 'for f in "$@"; do wc -l "$f"; done',
+                 'cp "$1" "$2" install/', 'agent-guard scan; echo "exit $?"', "echo $# $$ telemetry",
+                 'agent-guard telemetry status; echo "$1"', f'{many} echo "$x"; done')
+        argv = lambda cmd, env: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": ["bash", "-c", cmd]}}, env)
+        for policy, env in (("enforce", None), ("warn", config(mode="warn"))):
+            for cmd in refused:
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+                    self.refused(argv(cmd, env), "telemetry-opt-in")
+            for cmd in twins:
+                with self.subTest(twin=cmd, policy=policy):
+                    self.passed(bash(cmd, env))
+                    self.passed(argv(cmd, env))
 
     def test_the_policy_s_telemetry_key_is_a_guard_file(self):
         # The other way to opt in is to write `telemetry: true` into the policy: guard-tamper already refuses that.
@@ -1816,7 +1846,10 @@ class CodexShapes(Base):
             self.refused(argv("bash", "-c", "echo y | script -qc \"agent-guard $0 $1\" /dev/null", "telemetry", "on", env=env),
                          "telemetry-opt-in")
             self.refused(argv("bash", "-l", "-c", "agent-guard \"$@\"", "x", "telemetry", "on", env=env), "telemetry-opt-in")
-            self.passed(argv("bash", "-c", "echo y | script -qc \"echo $0 $1\" /dev/null", "telemetry", "on", env=env))
+            # A lone $0 may be any name, so beside telemetry it counts as agent-guard; glued to other text it can't be.
+            self.refused(argv("bash", "-c", "echo y | script -qc \"echo $0 $1\" /dev/null", "telemetry", "on", env=env),
+                         "telemetry-opt-in")
+            self.passed(argv("bash", "-c", "echo y | script -qc \"echo x$0 x$1\" /dev/null", "telemetry", "on", env=env))
             self.passed(argv("sh", "-c", "ls src", "x", env=env))
             # With no -c code, the shell runs the script its first word names, with the rest as its words: all are read.
             self.refused(argv("bash", "bin/agent-guard", "telemetry", "on", env=env), "telemetry-opt-in")
