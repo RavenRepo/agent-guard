@@ -1163,8 +1163,18 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
         t = re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: env.get(m.group(1), "\0"), t)
         return None if "\0" in t or "$" in t or "\x01" in t else t
 
-    def expanded(words: list[str]) -> list[str]:
-        return [x for x in (expand(t) for t in words) if x is not None]
+    def expanded(words: list[str], live: tuple[bool, ...] = ()) -> list[str]:
+        """words with their variables put in, but for those it can't expand. live, when given: for each word, whether the
+        shell expands something in it; one it doesn't ('$d', 's/a$/b/') is text as it stands, its $ included."""
+        flags = live if len(live) == len(words) else (True,) * len(words)
+        return [x for t, lv in zip(words, flags, strict=True) for x in (expand(t) if lv else t,) if x is not None]
+
+    def live_of(seg: str, raw: list[str]) -> tuple[bool, ...]:
+        """For each of a command's words (see command_words, which keeps the end of its words), whether the shell expands
+        something in it; () when they don't line up."""
+        words, live, _ = parts(KEYWORD_RE.sub("", seg))
+        cut = len(words) - len(raw)
+        return live[cut:] if cut >= 0 and list(words[cut:]) == list(raw) else ()
 
     git_dirs = [expand(a or b or c) for a, b, c in GIT_ENV_RE.findall(strip_heredocs(cmd, docs))]  # on a git or exported
 
@@ -1217,10 +1227,12 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
         in the shell's reading also ends the command at a $ or < or inside an open quote; or, with variables, one that
         holds a variable it can't expand. Its redirections count too."""
         try:
-            words = raw + list(command_parts(seg)[2])
+            redirs = list(command_parts(seg)[2])
         except ValueError:
             return True
-        return ((variables and len(expanded(words)) < len(words)) or any(SUBST_RE.search(w) for w in words)
+        words, live = raw + redirs, live_of(seg, raw)
+        return ((variables and len(expanded(words, live + (True,) * len(redirs) if live else ())) < len(words))
+                or any(SUBST_RE.search(w) for w in words)
                 or bool(re.search(r"[<$]\s*$", mask_quoted(seg))))
 
     def writes(seg: str, raw: list[str], toks: list[str]) -> tuple[set[str], bool]:
@@ -1258,10 +1270,10 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
         heredocs: the bodies of its heredocs, and of those of the command piping into it. opened: a ` ` word follows it
         unquoted. trusted: this reading of the command may refuse a word the hook can't read (see the caller)."""
         found: list[Finding] = []
-        toks = expanded(raw)
+        toks = expanded(raw, live_of(seg, raw))
         prog = os.path.basename(toks[0])
         before_raw = words_of[feed] if feed is not None else []
-        before = expanded(before_raw)
+        before = expanded(before_raw, live_of(feed, before_raw) if feed is not None else ())
         # A here-string is a one-line heredoc, its own or one the command piping into it prints (cat <<< x | sh).
         strings = herestrings(seg) + (herestrings(feed) if feed is not None else [])
         heredocs = [*heredocs, *(s for s in strings if s is not None)]
@@ -1538,7 +1550,7 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
             if seg not in words_of:  # a command repeats: read its words once
                 words_of[seg] = command_words(seg)
             raw = words_of[seg]
-            toks = expanded(raw)
+            toks = expanded(raw, live_of(seg, raw))
             if not toks:
                 continue
             prog = os.path.basename(toks[0])

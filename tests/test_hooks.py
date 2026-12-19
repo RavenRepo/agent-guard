@@ -1443,6 +1443,13 @@ class ShellRules(Base):
         self.refused(bash(f"sed -i 's/\"telemetry\": false/\"telemetry\": true/' {CFG}"), "guard-tamper")
         self.refused(bash(f"python3 -c \"open('{CFG}', 'w').write('{{}}')\""), "guard-tamper")
 
+    def test_a_quoted_dollar_is_text_in_a_command_s_words(self):
+        # bash expands nothing in '$d', 's/a$/b/' or \$d: each is one word holding a $, so sed's file stays its file.
+        for cmd in (f"sed -i '$d' {CFG}", f"sed -i 's/a$/b/' {CFG}", f"sed -i \\$d {CFG}", f"sed -i -e '$a x' {CFG}"):
+            with self.subTest(cmd=cmd):
+                self.refused(bash(cmd), "guard-tamper")
+                self.passed(bash(cmd.replace(CFG, "notes.txt")))
+
     def test_a_policy_write_that_may_turn_telemetry_on_is_refused_in_every_mode(self):
         # Writing the policy is the other way to opt in: refused under warn too when what it writes sets telemetry to
         # true, or when the hook can't read what it writes (any shell write, an edit it can't apply). Any other policy
@@ -1462,7 +1469,7 @@ class ShellRules(Base):
                 tool("Edit", {"file_path": policy, "old_string": "not in the policy", "new_string": '"telemetry": true'}),
                 bash(f"echo '{{\"telemetry\": true}}' > {policy}", env), bash(f"echo '{{}}' | tee {policy}", env),
                 bash(f"sed -i 's/\"rule_packs\": \\[\\]/\"rule_packs\": [], \"telemetry\": true/' {policy}", env),
-                bash(f"cp {SCRATCH}/p.json {policy}", env),
+                bash(f"sed -i 's/}}$/, \"telemetry\": true}}/' {policy}", env), bash(f"cp {SCRATCH}/p.json {policy}", env),
                 bash(f"mv {SCRATCH}/p.json {policy}", env), bash(f"python3 -c \"open('{policy}', 'w').write('{{}}')\"", env),
                 bash(f"cat > {policy} <<'EOF'\n{{\"telemetry\": true}}\nEOF", env),
                 bash(f"cat > {policy} <<EOF\n{{\"telemetry\": $ON}}\nEOF", env))
