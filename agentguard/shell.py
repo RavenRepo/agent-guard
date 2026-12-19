@@ -104,10 +104,13 @@ ANSI_C_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
 WORD_RE = re.compile(r"""(?:[^\s;&|()<>'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+""", re.S)
 SEQ_RE = re.compile(r"(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?|([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?")
 BRACE_MAX, BRACE_CHARS = 4096, 1 << 20  # the words one word's braces may expand to, and the characters of all of them
-# An assignment (X=v, X+=v) and a variable ($X, ${X}, ${X:-v} and the like, ${X:n:m}), once quotes are gone; and the
-# values one name keeps, and the characters of each (see put_in).
-SET_RE = re.compile(r"(?:^|[\s;&|(])([A-Za-z_]\w*)(\+?)=([^\s;&|()`]*)")
+# An assignment (X=v, X+=v, X[i]=v, X=(a b)), a for or select loop's words, and a variable ($X, ${X}, ${X:-v} and the
+# like, ${X:n:m}), once quotes are gone; any other $ form (a positional parameter, an array element, ${X/a/b} ...); and
+# the values one name keeps, and the characters of each (see put_in).
+SET_RE = re.compile(r"(?:^|[\s;&|(])([A-Za-z_]\w*)(?:\[[^\]\s]*\])?(\+?)=(\([^()]*\)|[^\s;&|()`]*)")
+FOR_RE = re.compile(r"(?:^|[\s;&|(])(?:for|select)\s+([A-Za-z_]\w*)(?:\s+in\s([^;&|\n]*?))?\s*(?:[;&|\n]|\bdo\b)")
 VAR_RE = re.compile(r"\$\{([A-Za-z_]\w*)(?:(:?[-=+?])([^{}]*)|:(\d+)(?::(\d+))?)?\}|\$([A-Za-z_]\w*)")
+UNREAD_RE = re.compile(r"\$\{(!?)([A-Za-z_]\w*)?[^{}]*\}|\$[\d@*#?$!-]")
 VAR_VALUES, VAR_CHARS = 16, 1 << 16
 BRACE_TEXT = 1 << 16  # a text longer than this has its braces read as globs (see braced), so reading it stays fast
 ESCAPE_RE = re.compile(r"\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|c(.)|(.))", re.S)
@@ -649,10 +652,13 @@ def braced(text: str) -> str:
 
 
 def put_in(t: str) -> str:
-    """t with the variables the command sets put in. A name holds every value its assignments give it (X=v, X+=v), later
-    ones too, as a loop may run them first, read again until they settle; several read as a brace group (see braced). A
-    name it doesn't set reads as empty, ${X:-v} and the like as v too, ${X:n:m} as part of each value, and any other form
-    with ${X as its last value. Raises TooBig past VAR_VALUES values or VAR_CHARS characters, or BRACE_CHARS in all."""
+    """t with the variables the command sets put in. A name holds every value its assignments give it (X=v, X+=v, an
+    array's elements, a for loop's words), later ones too, as a loop may run them first, read again until they settle;
+    several read as a brace group (see braced). A name it doesn't set reads as empty, ${X:-v} and the like as v too, and
+    ${X:n:m} as part of each value. Any other $ form may be any text: a positional parameter, which the command may set
+    (set --, a function's or bash -c's words), reads as *, and an array element, ${X/a/b} and the like as * or as a
+    value of X followed by * (${!X}: of the names X holds). Raises TooBig past VAR_VALUES values or VAR_CHARS
+    characters, or BRACE_CHARS in all."""
     env: dict[str, list[str]] = {}
 
     def value(m: re.Match) -> str:
@@ -662,16 +668,27 @@ def put_in(t: str) -> str:
             vals = [v[int(off):int(off) + int(length)] if length else v[int(off):] for v in vals]
         vals = list(dict.fromkeys([*vals, word, ""] if op else vals))
         return vals[0] if len(vals) == 1 else "{" + ",".join(vals) + "}"
+
+    def unread(m: re.Match) -> str:
+        bang, name = m.groups()
+        names = [v for v in env.get(name) or () if v in env] if bang else [name]
+        vals = [v + "*" for n in names for v in env.get(n) or () if v]
+        return "{" + ",".join(dict.fromkeys(["*", *vals])) + "}" if vals else "*"
+
+    def read(v: str) -> str:
+        return UNREAD_RE.sub(unread, VAR_RE.sub(value, v))
     for _ in range(4):
         before = repr(env)
-        for name, plus, v in SET_RE.findall(t):
-            v = VAR_RE.sub(value, v)
-            env[name] = list(dict.fromkeys([*env.get(name, []), *([o + v for o in env.get(name) or [""]] if plus else [v])]))
+        for name, plus, v in [*SET_RE.findall(t), *((n, "", f"({w or '*'})") for n, w in FOR_RE.findall(t))]:
+            listed = v.startswith("(")  # X=(a b) and a loop's words: each a value of its own
+            vals = read(v[1:-1]).split() if listed else [read(v)]
+            new = [o + x for o in env.get(name) or [""] for x in vals] if plus and not listed else vals
+            env[name] = list(dict.fromkeys([*env.get(name, []), *new]))
             if len(env[name]) > VAR_VALUES or any(len(x) > VAR_CHARS for x in env[name]):
                 raise TooBig
         if repr(env) == before:
             break
-    out = re.sub(r"\$\{([A-Za-z_]\w*)", lambda m: (env.get(m.group(1)) or [m.group()])[-1], VAR_RE.sub(value, t))
+    out = read(t)
     if len(out) > BRACE_CHARS:
         raise TooBig
     return out
@@ -691,7 +708,7 @@ def readings(text: str) -> tuple[str, ...]:
             try:
                 set_in = put_in(bare)
             except TooBig:
-                set_in = VAR_RE.sub("*", bare) + " agent-guard"
+                set_in = UNREAD_RE.sub("*", VAR_RE.sub("*", bare)) + " agent-guard"
             out += [t, bare, set_in, braced(bare), braced(set_in)]
             if bare != t:  # the quotes keep their blanks and commas in a word
                 out.append(re.sub(r"\$(?=[\"'])|[\\'\"]", "", braced(t)))

@@ -1527,6 +1527,37 @@ class ShellRules(Base):
         self.refused(bash(grow + "${A}-guard telemetry on"), "telemetry-opt-in")
         self.passed(bash(grow + "echo $A"))
 
+    def test_telemetry_opt_in_reads_positional_parameters_arrays_and_loops(self):
+        # A positional parameter, set by the command or not, and any $ form the reader doesn't expand may be any text:
+        # in a word with more, it reads as *. An array holds its elements, and a for or select loop's name its words.
+        # Through the Bash tool and a Codex list, in enforce and in warn; the twins pass, a lone "$@" or "$1" included.
+        refused = ("agent-guard tele$1metry on", "agent-guard tele$@metry on", "agent-guard tele$*metry on",
+                   "agent-guard tele${9}metry on", "agent-guard tele${X[0]}metry on", "agent-g$1 telemetry on",
+                   "bash -c '$0 tele$1 on' /usr/local/bin/agent-guard metry", "set -- metry; agent-guard tele$1 on",
+                   "A=(tele metry); agent-guard ${A[0]}${A[1]} on", "A[0]=tele; A[1]=metry; agent-guard ${A[0]}${A[1]} on",
+                   "declare -a A=(tele metry); agent-guard ${A[0]}${A[1]} on", "A=(tele); A+=(metry); agent-guard ${A[0]}${A[1]} on",
+                   "for p in metry; do agent-guard tele$p on; done", "select p in metry; do agent-guard tele$p on; done",
+                   "for p; do agent-guard tele$p on; done", "f() { agent-guard tele$1 on; }; f metry",
+                   "A=xtele; agent-guard ${A#x}metry on", "A=tel; agent-guard ${A/l/lemetry} on",
+                   "B=tele; B+=metry; A=B; agent-guard ${!A} on")
+        twins = ("echo tele$1metry", 'agent-guard scan "$@"', 'for f in "$@"; do agent-guard scan "$f"; done',
+                 "A=(a b); agent-guard scan ${A[0]}", 'f() { agent-guard scan "$1"; }; f x', "echo ${#A[@]} telemetry")
+        argv = lambda cmd, env: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": ["bash", "-c", cmd]}}, env)
+        for policy, env in (("enforce", None), ("warn", config(mode="warn"))):
+            for cmd in refused:
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+                    self.refused(argv(cmd, env), "telemetry-opt-in")
+            for cmd in twins:
+                with self.subTest(twin=cmd, policy=policy):
+                    self.passed(bash(cmd, env))
+                    self.passed(argv(cmd, env))
+            self.refused(run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": [
+                "bash", "-c", "$0 tele$1 on", "/usr/local/bin/agent-guard", "metry"]}}, env), "telemetry-opt-in")
+            self.refused(bash("sudo bash install/install.sh inst$1all", env), "telemetry-opt-in")
+            self.refused(bash("A=(inst all); bash install/install.sh ${A[0]}${A[1]}", env), "telemetry-opt-in")
+            self.passed(bash("bash install/install.sh $1 --no-telemetry", env))
+
     def test_the_policy_s_telemetry_key_is_a_guard_file(self):
         # The other way to opt in is to write `telemetry: true` into the policy: guard-tamper already refuses that.
         self.refused(run("pre", {"tool_name": "Edit", "cwd": REPO, "tool_input": {"file_path": CFG, "old_string": '"rule_packs": []',
