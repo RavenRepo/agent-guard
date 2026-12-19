@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format follows [Kee
 - **The installer writes its log only after the telemetry question is answered**, and on a new host writes the policy at that moment.
 - **CONTRIBUTING.md, AGENTS.md, the README and the website no longer say agent-guard never calls out.** They say exactly when it does: only with the usage report on, at most once a day, from a background process, to one fixed address.
 
+### Fixed
+- **The shell rules read a quoted `$` as text, as the shell does.** A command word holding one that the shell leaves alone was dropped like a variable the hook can't expand, so the words after it were read in the wrong places.
+
 ## [0.3.4] - 2026-12-19
 
 ### Security
