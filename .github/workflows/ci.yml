@@ -74,3 +74,15 @@ jobs:
           "$RUNNER_TEMP/build-env/bin/python" -m build --no-isolation
           python -m pip install --disable-pip-version-check --no-deps dist/*.whl
           cd /tmp && AGENT_GUARD_CONFIG=/nonexistent agent-guard selftest
+          # The usage report stays off in the installed package: with no policy, and with a policy saying true under the
+          # runner's own CI=true. With no telemetry folder there is no claim and no sender, so nothing can connect.
+          export HOME="$RUNNER_TEMP/home" AGENT_GUARD_CONFIG=/nonexistent
+          mkdir "$HOME"
+          agent-guard version
+          [[ "$(agent-guard telemetry status)" == "telemetry: off "* ]]
+          [[ "$(python -m agentguard telemetry status)" == "telemetry: off "* ]]
+          echo '{"tool_name":"Read","tool_input":{}}' | agent-guard hook pre
+          echo '{"telemetry": true}' > "$HOME/policy.json"
+          echo '{"tool_name":"Read","tool_input":{}}' | AGENT_GUARD_CONFIG="$HOME/policy.json" agent-guard hook pre
+          [[ "$(AGENT_GUARD_CONFIG="$HOME/policy.json" agent-guard telemetry send)" == "telemetry is off (CI is set)"* ]]
+          test ! -e "$HOME/.local/state/agent-guard/telemetry"

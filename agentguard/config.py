@@ -30,6 +30,7 @@ DEFAULTS = {
     "state_dir": "~/.local/state/agent-guard",
     "stop_blocks": 2,           # refusals per session or subagent before a claim is let through; a clean stop resets
     "check_wrappers": [],       # programs that run another check, e.g. a lock or queue script: "run-check pnpm test"
+    "telemetry": False,         # send the opt-in daily usage report (docs/TELEMETRY.md); the environment can only turn it off
 }
 
 
@@ -117,6 +118,9 @@ def validate(cfg: dict) -> list[str]:
     if type(cfg.get("stop_blocks")) is not int or cfg["stop_blocks"] < 1:  # bool is an int subclass: true is not 1
         errors.append("stop_blocks must be a positive integer; using 2")
         cfg["stop_blocks"] = 2
+    if type(cfg.get("telemetry")) is not bool:  # only a real yes turns the report on: "true" or 1 is not consent
+        errors.append("telemetry must be true or false; using false")
+        cfg["telemetry"] = False
     return errors
 
 

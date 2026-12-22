@@ -1,8 +1,10 @@
 """Shell commands: pattern rules per command segment, plus built-in checks for masked exit codes,
-shell writes to protected files, repository copies, and files written through heredocs or patches."""
+shell writes to protected files, repository copies, an agent turning the usage report on, and files written through
+heredocs or patches."""
 from __future__ import annotations
 
 import bisect
+import contextlib
 import fnmatch
 import functools
 import glob
@@ -12,7 +14,7 @@ import re
 import shlex
 
 from . import files as F
-from .rules import BUILTIN, Finding, Rule, file_change_findings
+from .rules import BUILTIN, INSTALL_OPT_IN, POLICY_WRITE, Finding, Rule, file_change_findings, policy_findings
 
 CHECK_WORD_RE = re.compile(r"^(?:test|check|lint|typecheck|type-check|build|vitest|tsc|e2e|verify|(?:test|check|lint|e2e|typecheck|build):[\w:-]+)$")
 CHECK_PROGS = {"vitest", "jest", "tsc", "pytest", "eslint", "playwright", "mocha", "ruff", "mypy", "knip", "depcruise"}
@@ -82,6 +84,52 @@ LINK_FIND = (" This find follows links (-L or -follow), so it may reach files wh
 PROC_SUB = (" A shell or patch tool here reads its input from a process substitution or the command around one (<( ), >( ) or "
             "zsh's =( ), or after < <( )), which the hook can't read, so it can't check what it runs: write the commands in the "
             "command itself, or the patch to a file, then apply that file in the next command.")
+PYTHON_RE = re.compile(r"(?:python|pypy)[0-9.]*")
+# What names agent-guard in a command once its quotes are gone (see readings): the launcher by any path, the package by
+# any spelling (agent-guard, agent_guard==0.4, --from=agent-guard) and a value fixed to its option (-cagent-guard), but
+# not a folder of that name nor a longer name holding it (hp-agent-guard-x); and the module, after -m, imported, or in
+# code (("agentguard"), agentguard.cli), but not the package's folder (agentguard/).
+NAME_RES = (re.compile(r"(?<![.-])agent[-_.]guard(?![\w/-])", re.I),
+            re.compile(r"-[A-Za-z]*m\s*agentguard(?![\w/-])|\b(?:import|from)\s+agentguard\b|(?<=[^\s\w/.-])agentguard(?![\w/-])"
+                       r"|(?<![\w/.-])agentguard(?=[^\s\w/-])", re.I))
+# A command whose words xargs or the shell splits at a character it chooses (xargs -d x, -0, IFS=): the names may stand
+# next to any character, so any spelling counts.
+# What names the system installer (install.sh, installer.py, the module however it is imported: after -m, import or
+# from, as install.installer, or in code as a whole quoted name, as in import_module("installer"), not a package, script
+# or image of that name), and its install action as a word of its own.
+INSTALLER_RE = re.compile(r"(?<![\w-])install(?:\.sh|er\.py)(?![\w.-])|\bfrom\s+installer\b|\bimport\s[\w\s,.()]{0,1000}?(?<![\w.])installer\b"
+                          r"|-[A-Za-z]*m\s*installer(?![\w.-])|\binstall\.installer\b|(?P<q>[\"'])installer(?P=q)")
+INSTALL_RE = re.compile(r"(?<![\w./-])install(?![\w./-])")
+SPLIT_AT_RE = re.compile(r"\bxargs\b[^;&|\n]*\s-(?:[A-Za-z]*[d0]|-delimiter|-null)|\bIFS=")
+ANY_NAME_RE = re.compile(r"agent[-_.]?guard", re.I)
+ANSI_C_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
+# A shell word, its quotes kept; and what makes {...} a sequence ({1..9}, {01..10..2}, {a..z}) rather than a list.
+WORD_RE = re.compile(r"""(?:[^\s;&|()<>'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+""", re.S)
+SEQ_RE = re.compile(r"(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?|([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?")
+BRACE_MAX, BRACE_CHARS = 4096, 1 << 20  # the words one word's braces may expand to, and the characters of all of them
+# An assignment (X=v, X+=v, X[i]=v, X=(a b)), a for or select loop's words, and a variable ($X, ${X}, ${X:-v} and the
+# like, ${X:n:m}), once quotes are gone; any other $ form (a positional parameter, an array element, ${X/a/b} ...); and
+# the values one name keeps, and the characters of each (see put_in).
+SET_RE = re.compile(r"(?:^|[\s;&|(])([A-Za-z_]\w*)(?:\[[^\]\s]*\])?(\+?)=(\([^()]*\)|[^\s;&|()`]*)")
+FOR_RE = re.compile(r"(?:^|[\s;&|(])(?:for|select)\s+([A-Za-z_]\w*)(?:\s+in\s([^;&|\n]*?))?\s*(?:[;&|\n]|\bdo\b)")
+VAR_RE = re.compile(r"\$\{([A-Za-z_]\w*)(?:(:?[-=+?])([^{}]*)|:(\d+)(?::(\d+))?)?\}|\$([A-Za-z_]\w*)")
+UNREAD_RE = re.compile(r"\$\{(!?)([A-Za-z_]\w*)?[^{}]*\}|\$[\d@*#?$!-]")
+NUMBER_RE = re.compile(r"\$[#?$!-]|\$\{#[^{}]*\}")  # a count, a status, a process id or the shell's flags: never a name
+# What put_in reads such a form as: any text, so * in a glob, and a word made only of these any name (see unread_word).
+# A noncharacter, which no command means as text. TAIL follows a value it guesses for one: any text too, but in that
+# form's word, so no name beside it (see word_may_be).
+UNREAD, TAIL = "\ufdd0", "\ufdd1"
+VAR_VALUES, VAR_CHARS = 16, 1 << 16
+BRACE_TEXT = 1 << 16  # a text longer than this has its braces read as globs (see braced), so reading it stays fast
+ESCAPE_RE = re.compile(r"\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|c(.)|(.))", re.S)
+C_ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+WORD_SPLIT_RE = re.compile(r"[\s;&|()<>`]+")
+QUERY_WRAPPERS = {"sudo", "env", "nohup", "time", "nice", "command", "timeout", "stdbuf"}  # the usual wrappers, before a query
+# What may follow the launcher in a plain query: telemetry commands that turn nothing on, and help and the rules, which
+# only print.
+QUERIES = (["telemetry", "status"], ["telemetry", "off"], ["telemetry", "send", "--dry-run"], ["telemetry"], ["telemetry", "--help"],
+           ["telemetry", "-h"], ["telemetry", "status", "--help"], ["telemetry", "status", "-h"], ["--help"], ["-h"], ["rules"],
+           ["rules", "list"], ["rules", "check"])
 WRITE_FLAGS_RE = re.compile(r"^-[a-zA-Z]*i")
 
 
@@ -397,14 +445,18 @@ def tokens(seg: str) -> list[str]:
     """A command's program and arguments: past assignments and wrappers (sudo, env, xargs and their options), and
     without its redirections, wherever they stand (see command_parts). A command of redirections only keeps them."""
     words, _, redirs = parts(seg)
-    toks = list(words)
+    return unwrap(list(words)) if words else list(redirs)
+
+
+def unwrap(toks: list[str]) -> list[str]:
+    """The command past the variable assignments and wrappers before its program, and the wrappers' options."""
     while toks and re.match(r"^\w+=", toks[0]):
         toks = toks[1:]
     while toks and os.path.basename(toks[0]) in WRAPPERS:
         toks = toks[1:]
         while toks and (toks[0].startswith("-") or re.match(r"^\d+[smh]?$", toks[0]) or re.match(r"^\w+=", toks[0])):
             toks = toks[1:]
-    return toks if words else list(redirs)
+    return toks
 
 
 PROG_TYPES = {"vitest": "tests", "jest": "tests", "mocha": "tests", "pytest": "tests", "playwright": "tests",
@@ -496,6 +548,369 @@ def masked_exit(bare: str) -> bool:
     return False
 
 
+def decode_escapes(text: str) -> str:
+    """text with each backslash escape decoded, as bash reads $'...' and printf its format: \\x61, \\141, \\u0061, \\n."""
+    def one(m: re.Match) -> str:
+        octal, hx, u4, u8, ctl, other = m.groups()
+        if octal or hx or u4 or u8:
+            return chr(min(int(octal, 8) if octal else int(hx or u4 or u8, 16), 0x10FFFF))
+        return chr(ord(ctl) & 0x1F) if ctl else C_ESCAPES.get(other, other)
+    return ESCAPE_RE.sub(one, text)
+
+
+class TooBig(Exception):
+    """Braces that expand past BRACE_MAX words or BRACE_CHARS characters."""
+
+
+def brace_groups(word: str) -> dict[int, tuple[int, list[int]]]:
+    """The braces of a word as the shell pairs them: each { -> (its }, the commas at its own depth). A quoted or escaped
+    character doesn't count, and ${...} is no group, nor are commas in it."""
+    stack: list[tuple[int, list[int] | None]] = []
+    found, quote, k = {}, "", 0
+    while k < len(word):
+        c = word[k]
+        if quote:
+            quote = "" if c == quote else quote
+            k += c == "\\" and quote == '"'
+        elif c == "\\":
+            k += 1
+        elif c in "'\"":
+            quote = c
+        elif c == "{":
+            stack.append((k, None if word[k - 1:k] == "$" else []))
+        elif c == "," and stack and stack[-1][1] is not None:
+            stack[-1][1].append(k)
+        elif c == "}" and stack:
+            i, commas = stack.pop()
+            if commas is not None:
+                found[i] = (k, commas)
+        k += 1
+    return found
+
+
+def sequence(m: re.Match, room: int) -> list[str]:
+    """The words {x..y[..step]} expands to: numbers, zero-padded when an end is, or letters. Raises TooBig past
+    BRACE_MAX words or room characters, as none is longer than the braces' text."""
+    if m[4]:
+        a, b, step, width = ord(m[4]), ord(m[5]), int(m[6] or 1), 0
+    else:
+        a, b, step = int(m[1]), int(m[2]), int(m[3] or 1)
+        width = max(len(m[1]), len(m[2])) if re.match(r"-?0\d", m[1]) or re.match(r"-?0\d", m[2]) else 0
+    step = abs(step) or 1
+    if abs(b - a) // step >= BRACE_MAX or (abs(b - a) // step + 1) * len(m[0]) > room:
+        raise TooBig
+    values = range(a, b + 1, step) if a <= b else range(a, b - 1, -step)
+    return [chr(v) for v in values] if m[4] else [f"{v:0{width}d}" for v in values]
+
+
+def brace_words(word: str, a: int, b: int, groups: dict, starts: list[int], budget: list[int]) -> list[str]:
+    """The words word[a:b] expands to, groups and starts from brace_groups. A brace with no comma that is no sequence
+    stays, and the groups in it expand. Raises TooBig past the limits, budget holding the characters left."""
+    out, k, i = [""], a, bisect.bisect_left(starts, a)
+    while i < len(starts) and starts[i] < b:
+        s = starts[i]
+        i += 1
+        j, commas = groups[s]
+        seq = None if commas else SEQ_RE.fullmatch(word, s + 1, j)
+        if s < k or not (commas or seq):  # in a group already expanded, or no group
+            continue
+        edges = [s, *commas, j]
+        options = [w for x, y in itertools.pairwise(edges) for w in brace_words(word, x + 1, y, groups, starts, budget)] \
+            if commas else sequence(seq, budget[0])
+        lead = word[k:s]
+        size = sum(map(len, out)) * len(options) + len(out) * (sum(map(len, options)) + len(options) * len(lead))
+        if len(out) * len(options) > BRACE_MAX or size > budget[0]:
+            raise TooBig
+        budget[0] -= size
+        out, k = [o + lead + x for o in out for x in options], j + 1
+    return [o + word[k:b] for o in out]
+
+
+def as_glob(word: str) -> str:
+    """word with each brace group as *, inner groups first; past 8 levels, all from its first { to its last }."""
+    for _ in range(8):
+        word, n = re.subn(r"\{[^{}]*\}", "*", word)
+        if not n:
+            return word
+    i, j = word.find("{"), word.rfind("}")
+    return word[:i] + "*" + word[j + 1:] if 0 <= i < j else word
+
+
+def braced(text: str) -> str:
+    """text with each word's braces expanded, {a,b} and {x..y}, as the shell does before anything else. A word past the
+    limits (see brace_words), or any word with a comma or .. in braces in a text longer than BRACE_TEXT, reads as a glob
+    (see as_glob), and the text then counts as naming agent-guard: the check fails closed."""
+    if "{" not in text:
+        return text
+    budget, over = [BRACE_CHARS], []
+
+    def one(m: re.Match) -> str:
+        word = m.group()
+        if "{" not in word or "}" not in word:
+            return word
+        if len(text) <= BRACE_TEXT:
+            groups = brace_groups(word)
+            with contextlib.suppress(TooBig, RecursionError):  # past the limits: read as a glob, below
+                return " ".join(brace_words(word, 0, len(word), groups, sorted(groups), budget)) if groups else word
+        elif "," not in word and ".." not in word:
+            return word
+        over.append(word)
+        return as_glob(word)
+    out = WORD_RE.sub(one, text)
+    return out + " agent-guard" if over else out
+
+
+def put_in(t: str) -> str:
+    """t with the variables the command sets put in. A name holds every value its assignments give it (X=v, X+=v, an
+    array's elements, a for loop's words), later ones too, as a loop may run them first, read again until they settle;
+    several read as a brace group (see braced). A name it doesn't set reads as empty, ${X:-v} and the like as v too, and
+    ${X:n:m} as part of each value. Any other $ form may be any text: a positional parameter, which the command may set
+    (set --, a function's or bash -c's words, a loop with no word list), reads as UNREAD, and an array element,
+    ${X/a/b} and the like as UNREAD or as a value of X followed by TAIL (${!X}: of the names X holds); a number as *.
+    Raises TooBig past VAR_VALUES values or VAR_CHARS characters, or BRACE_CHARS in all."""
+    env: dict[str, list[str]] = {}
+
+    def value(m: re.Match) -> str:
+        name, op, word, off, length, plain = m.groups()
+        vals = env.get(name or plain) or [""]
+        if off:
+            vals = [v[int(off):int(off) + int(length)] if length else v[int(off):] for v in vals]
+        vals = list(dict.fromkeys([*vals, word, ""] if op else vals))
+        return vals[0] if len(vals) == 1 else "{" + ",".join(vals) + "}"
+
+    def unread(m: re.Match) -> str:
+        if NUMBER_RE.fullmatch(m.group()):
+            return "*"
+        bang, name = m.groups()
+        names = [v for v in env.get(name) or () if v in env] if bang else [name]
+        vals = [v + TAIL for n in names for v in env.get(n) or () if v]
+        return "{" + ",".join(dict.fromkeys([UNREAD, *vals])) + "}" if vals else UNREAD
+
+    def read(v: str) -> str:
+        return UNREAD_RE.sub(unread, VAR_RE.sub(value, v))
+    for _ in range(4):
+        before = repr(env)
+        for name, plus, v in [*SET_RE.findall(t), *((n, "", f"({w or UNREAD})") for n, w in FOR_RE.findall(t))]:
+            listed = v.startswith("(")  # X=(a b) and a loop's words: each a value of its own
+            vals = read(v[1:-1]).split() if listed else [read(v)]
+            new = [o + x for o in env.get(name) or [""] for x in vals] if plus and not listed else vals
+            env[name] = list(dict.fromkeys([*env.get(name, []), *new]))
+            if len(env[name]) > VAR_VALUES or any(len(x) > VAR_CHARS for x in env[name]):
+                raise TooBig
+        if repr(env) == before:
+            break
+    out = read(t)
+    if len(out) > BRACE_CHARS:
+        raise TooBig
+    return out
+
+
+@functools.lru_cache(maxsize=4)  # the opt-in and installer checks read the same command
+def readings(text: str) -> tuple[str, ...]:
+    """text as the shell may read it, at any depth at once: as written and with each run of backslashes as one (a quote
+    inside a quote), each with $'...' decoded or every escape decoded, with its quotes (the module's name in code, as in
+    ( 'agentguard' )) and with quotes and backslashes dropped, though a variable they end keeps its name ("$A"x as
+    ${A}x); each with the variables the command itself sets put in; and each with its braces expanded (see braced), with
+    its quotes and with none. Variables past put_in's limits read as any text, as a $ form it can't expand does: the
+    check fails closed."""
+    out: list[str] = []
+    for base in dict.fromkeys((text, re.sub(r"\\+", r"\\", text))):
+        for t in dict.fromkeys((ANSI_C_RE.sub(lambda m: decode_escapes(m.group(1)), base), decode_escapes(base))):
+            bare = re.sub(r"\$(?=[\"'])|[\\'\"]", "", re.sub(r"\$([A-Za-z_]\w*)(?=[\\'\"])", r"${\1}", t))
+            try:
+                set_in = put_in(bare)
+            except TooBig:
+                set_in = UNREAD_RE.sub(UNREAD, VAR_RE.sub(UNREAD, NUMBER_RE.sub("*", bare)))
+            out += [t, bare, set_in, braced(bare), braced(set_in)]
+            if bare != t:  # the quotes keep their blanks and commas in a word
+                out.append(re.sub(r"\$(?=[\"'])|[\\'\"]", "", braced(t)))
+    return tuple(dict.fromkeys(out))
+
+
+GLOB_MAX = 4096
+
+
+@functools.lru_cache(maxsize=4)  # the opt-in and installer checks ask about the same readings
+def glob_parts(texts: tuple[str, ...], whole: bool = False) -> tuple[re.Pattern | None, ...]:
+    """The last part of each glob word in the texts (whole: the word) that holds a character of its own (a lone * or ?
+    stands for every file, and patches start with ***), once each, as the pattern it matches; None for one too long to
+    read, and in place of the rest past GLOB_MAX of them, which the hook couldn't match in time."""
+    out: dict[str, re.Pattern | None] = {}
+    for t in texts:
+        for w in WORD_SPLIT_RE.split(t.replace(UNREAD, "*").replace(TAIL, "*")):
+            if "*" not in w and "?" not in w and "[" not in w:
+                continue
+            last = re.sub(r"\*+", "*", w if whole else w.rsplit("/", 1)[-1])
+            if ("*" in last or "?" in last or "[" in last) and last not in out and re.sub(r"\[[^\]]*\]?|[*?]", "", last):
+                if len(out) == GLOB_MAX:
+                    return (None,)
+                out[last] = None if len(last) > 4096 else re.compile(fnmatch.translate(last))
+    return tuple(out.values())
+
+
+def mentions(texts: tuple[str, ...], names: tuple[str, ...]) -> bool:
+    """Whether one of the texts holds a glob word the shell may expand to one of the names (see glob_parts). A part too
+    long to read is taken to match, and so are more than GLOB_MAX of them."""
+    return any(p is None or any(p.match(n) for n in names) for p in glob_parts(texts))
+
+
+@functools.lru_cache(maxsize=4)
+def unread_word(texts: tuple[str, ...]) -> bool:
+    """Whether one of the texts holds a word whose last part is made only of $ forms put_in leaves unread (and globs):
+    it may be any name, and counts as one a command lacks beside another that stands (see standing, opts_in and
+    runs_installer)."""
+    for t in texts:
+        if UNREAD in t:
+            for w in WORD_SPLIT_RE.split(t):
+                last = w.rsplit("/", 1)[-1]
+                if UNREAD in last and not last.strip("*" + UNREAD):
+                    return True
+    return False
+
+
+def standing(texts: tuple[str, ...]) -> tuple[str, ...]:
+    """The texts with each unread $ form, and what follows a value guessed for one, a blank: what stands in them,
+    without the names such a form may be."""
+    return tuple(t.replace(UNREAD, " ").replace(TAIL, " ") for t in texts)
+
+
+def word_may_be(texts: tuple[str, ...], name: str) -> bool:
+    """Whether one of the texts holds a word the shell may expand to exactly name, an unread $ form glued to text in it
+    read as any text (see glob_parts): not one made only of such forms, nor one that merely holds name. A value put_in
+    guesses for such a form reads as itself."""
+    texts = tuple(t.replace(TAIL, "").lower() for t in texts)
+    return any(name in WORD_SPLIT_RE.split(t) for t in texts) or any(p is None or p.match(name) for p in glob_parts(texts, True))
+
+
+def names_agent_guard(texts: list[str]) -> bool:
+    return any(r.search(t) for t in texts for r in NAME_RES) or mentions(texts, ("agent-guard", "agentguard")) or any(
+        SPLIT_AT_RE.search(t) and ANY_NAME_RE.search(t) for t in texts)
+
+
+def plain_query(seg: str) -> bool:
+    """A command the hook reads in full as exactly `agent-guard telemetry status`, `off` or `send --dry-run`, or help or
+    the rules (see QUERIES): the launcher
+    by any path, `python -m agentguard` or python running the launcher, after literal assignments and the usual wrappers
+    (sudo, env, nohup, time, nice, timeout ...) with options that take no value; no word the shell expands, a glob or
+    brace may change, or that holds a blank; and no input but the terminal's."""
+    try:
+        words, live, redirs = command_parts(seg)
+    except ValueError:
+        return False
+    if any(live) or any(re.search(r"[*?\[\]{}\s]", w) for w in words) or any(re.match(r"(?:\d*|\{\w+\})<", r) for r in redirs):
+        return False
+    i = 0
+    while i < len(words) and re.match(r"[A-Za-z_]\w*=", words[i]):
+        i += 1
+    while i < len(words) and os.path.basename(words[i]) in QUERY_WRAPPERS:
+        env, i = os.path.basename(words[i]) == "env", i + 1
+        while i < len(words) and (re.fullmatch(r"\d+[smhd]?", words[i]) or (re.match(r"[A-Za-z_]\w*=", words[i]) if env
+                                                                           else re.fullmatch(r"-[A-Za-z]+", words[i]))):
+            i += 1
+    rest = list(words[i:])
+    if rest and PYTHON_RE.fullmatch(os.path.basename(rest[0])):
+        j = 1
+        while j < len(rest) and re.fullmatch(r"-[BEIOSsu]+", rest[j]):  # options that take no value and run nothing else
+            j += 1
+        rest = ["agent-guard", *rest[j + 2:]] if rest[j:j + 2] == ["-m", "agentguard"] else rest[j:]
+    return bool(rest) and os.path.basename(rest[0]) == "agent-guard" and rest[1:] in QUERIES
+
+
+def plain_install(seg: str) -> bool:
+    """A command the hook reads in full as the system installer run with nothing to ask: install.sh or installer.py by
+    any path, after literal assignments, the usual wrappers and a shell or python with options that take no value, with
+    undo or status, or install with --no-telemetry (or a prefix of it, which argparse takes); no word the shell expands,
+    a glob or brace may change, or that holds a blank or a # (which may start a comment)."""
+    try:
+        words, live, _ = command_parts(seg)
+    except ValueError:
+        return False
+    if any(live) or any(re.search(r"[*?\[\]{}\s#]", w) for w in words):
+        return False
+    i = 0
+    while i < len(words) and re.match(r"[A-Za-z_]\w*=", words[i]):
+        i += 1
+    while i < len(words) and os.path.basename(words[i]) in QUERY_WRAPPERS:
+        env, i = os.path.basename(words[i]) == "env", i + 1
+        while i < len(words) and (re.fullmatch(r"\d+[smhd]?", words[i]) or (re.match(r"[A-Za-z_]\w*=", words[i]) if env
+                                                                           else re.fullmatch(r"-[A-Za-z]+", words[i]))):
+            i += 1
+    rest = list(words[i:])
+    if rest and (os.path.basename(rest[0]) in ("sh", "bash", "dash", "zsh") or PYTHON_RE.fullmatch(os.path.basename(rest[0]))):
+        j = 1
+        while j < len(rest) and re.fullmatch(r"-[BEIORSdeilnqsuvx]+", rest[j]):  # none takes a value or runs other code
+            j += 1
+        rest = rest[j:]
+    if not rest or os.path.basename(rest[0]) not in ("install.sh", "installer.py"):
+        return False
+    return "install" not in rest[1:] or any(len(w) > 2 and "--no-telemetry".startswith(w) for w in rest[1:])
+
+
+def blanked(text: str, plain) -> tuple[str, str]:
+    """text without the cds of the shell's own reading, and without those and the commands plain passes, each blanked
+    where it stands."""
+    cds, plains, at = [], [], 0
+    for seg in split_quoted(text)[0]:
+        seg = seg.strip()
+        words, live, _ = parts(seg) if seg else ((), (), ())
+        cd = bool(words) and words[0] in ("cd", "pushd", "popd") and not any(live)
+        k = text.find(seg, at) if cd or (seg and plain(seg)) else -1
+        if k >= 0:
+            (cds if cd else plains).append((k, k + len(seg)))
+            at = k + len(seg)
+
+    def blank(spans: list[tuple[int, int]]) -> str:
+        out, last = [], 0
+        for a, b in sorted(spans):
+            out += [text[last:a], " " * (b - a)]
+            last = b
+        return "".join(out) + text[last:]
+    return (blank(cds), blank(cds + plains)) if cds or plains else (text, text)
+
+
+def runs_installer(cmd: str) -> bool:
+    """Whether a command may run the system installer's install without --no-telemetry, which asks whether to turn the
+    usage report on: it names the installer (see INSTALLER_RE) and holds the word install apart from those names, as
+    the shell may read it at any depth (see readings), or a glob that may expand to either. A word that may be any name
+    (see unread_word) counts as install beside the installer's name, never as the installer: many programs take an
+    install. A command of the shell's own reading that runs it with nothing to ask (see plain_install) doesn't count as
+    naming it, and a cd doesn't count at all."""
+    text = CONTINUED_RE.sub(r"\1", cmd)
+    names = lambda texts: any(INSTALLER_RE.search(t) for t in texts) or mentions(texts, ("install.sh", "installer.py"))
+    said = lambda texts: any(INSTALL_RE.search(t) for t in texts) or mentions(texts, ("install",))
+    action = lambda texts: said(texts) or (unread_word(texts) and names(standing(texts)))
+    whole = readings(text)
+    if not (names(whole) and action(whole)):
+        return False
+    moved, rest = blanked(text, plain_install)
+    return (moved == text or action(readings(moved))) and (rest == text or names(readings(rest)))
+
+
+def opt_in_findings(cmd: str, cwd: str) -> list[Finding]:
+    """What in a command may turn the usage report on: a telemetry command (see opts_in), or the installer's question
+    (see runs_installer)."""
+    out = [Finding("telemetry-opt-in", cwd, None, cmd.strip()[:200], BUILTIN["telemetry-opt-in"])] if opts_in(cmd) else []
+    return out + ([Finding("telemetry-opt-in", cwd, None, cmd.strip()[:200], INSTALL_OPT_IN)] if runs_installer(cmd) else [])
+
+
+def opts_in(cmd: str) -> bool:
+    """Whether a command may run agent-guard's telemetry commands: it names agent-guard (see NAME_RES) and holds the word
+    telemetry, as the shell may read it at any depth (see readings), or a glob that may expand to either. A word that
+    may be any name (see unread_word) counts as telemetry beside agent-guard, and as agent-guard beside a word that may
+    be exactly telemetry (see word_may_be): many words hold it. A command of the shell's own reading that is a plain
+    query (see plain_query) doesn't count as naming it, and a cd, which starts no program, doesn't count at all. A command that builds its words at run time, from variables set outside it or
+    another program's output, is the general limit of reading commands before they run."""
+    text = CONTINUED_RE.sub(r"\1", cmd)
+    said = lambda texts: any("telemetry" in t.lower() for t in texts) or mentions(texts, ("telemetry",))
+    telemetry = lambda texts: said(texts) or (unread_word(texts) and names_agent_guard(standing(texts)))
+    named = lambda texts: names_agent_guard(texts) or (unread_word(texts) and word_may_be(texts, "telemetry"))
+    whole = readings(text)
+    if not (telemetry(whole) and named(whole)):
+        return False
+    moved, rest = blanked(text, plain_query)  # without its cds; its queries too
+    return (moved == text or telemetry(readings(moved))) and (rest == text or named(readings(rest)))
+
+
 def patch_findings(text: str, cwd: str, cfg: dict, rules: list[Rule], reverse: bool = False,
                    strip: int | None = None, top: str | None = None, roots: list[str] | None = None) -> list[Finding]:
     """Every file change in a patch. reverse: git apply -R and patch -R remove what the patch adds. strip: their -p.
@@ -515,6 +930,7 @@ def patch_findings(text: str, cwd: str, cfg: dict, rules: list[Rule], reverse: b
             for p in F.resolve_all(f["path"], base, not f["deleting"]):  # an update or an add writes through a last link
                 old = (f["old"] or F.read_file(p)) if f["deleting"] or f["adding"] else f["old"]  # an add overwrites a file
                 new = "" if f["deleting"] else f["new"]
+                out += policy_findings(p, None, cfg)
                 out += file_change_findings(p, old, new, F.added_lines(old if f["adding"] else f["old"], f["new"]), cfg, rules,
                                             deleting=f["deleting"])
     return out
@@ -539,7 +955,8 @@ def path_findings(targets: list[str], seg: str, cwd: str, cfg: dict, trees=(), t
     through: the targets it writes through a last link to where the link leads (cp, tee, >).
     modes: the targets whose mode or owner it changes (chmod, chown, setfacl), through a last link.
     A target that holds a guard (see F.holds_guard), such as ~/.claude or a folder above the policy, is guard-tamper.
-    A target with * ? or [ stands for the files the shell would expand it to."""
+    A target with * ? or [ stands for the files the shell would expand it to. A write to a policy file, or a folder above
+    one, may turn the usage report on: the hook can't read what a command leaves there (see policy_findings)."""
     out, tree_set, through_set, mode_set = [], set(trees), set(through), set(modes)
     for t in dict.fromkeys([*targets, *trees]):
         for p in F.resolve_all(t, cwd, t in through_set):
@@ -550,9 +967,64 @@ def path_findings(targets: list[str], seg: str, cwd: str, cfg: dict, trees=(), t
                                      os.path.islink(q))
                 if rule == "guard-tamper" or held or F.is_guard_path(q, cfg, not link):
                     out.append(Finding("guard-tamper", q, None, seg.strip()[:200], BUILTIN["guard-tamper"]))
+                    if (t in through_set or t not in tree_set) and t not in mode_set:  # a write: not a removal or a mode change
+                        out += policy_findings(q, None, cfg, True)
                 elif rule or (F.repo_root(q) and (F.is_gate_config(q) or (F.is_test(q) and F.is_tracked(q)))):
                     out.append(Finding("test-file-mutation", q, None, seg.strip()[:200], BUILTIN["test-file-mutation"]))
     return out
+
+
+def hard_link(prog: str, flags: list[str]) -> bool:
+    """ln without -s, link, and cp -l or --link: commands that give a file another name."""
+    if prog == "ln":
+        return not any(f == "--symbolic" or re.match(r"^-[a-zA-Z]*s", f) for f in flags)
+    return prog == "link" or (prog == "cp" and any(f == "--link" or re.match(r"^-[a-zA-Z]*l", f) for f in flags))
+
+
+def tree_destinations(prog: str, toks: list[str], args: list[str], flags: list[str], here: str, unsure,
+                      lost: bool) -> list[str]:
+    """The folders a command writes a tree into, from here: tar's or unzip's extraction folder (-C, --directory, -d, or
+    here), the folder git clone or git worktree add makes (any of its words, or here and a word's last part), and for
+    rsync, mv and cp -r their last word, or the -t folder of the last two: that folder when they merge what they copy into
+    it (-T, a source ending in /. or .., or for rsync in /), or when it isn't one that stays (it exists and no earlier part
+    of the command may move it, see unsure); else where each source lands in it, by its own name, a glob as written, or
+    any name (*) for one the shell expands or a word the hook couldn't expand (lost). A source isn't one: copying from
+    there writes nothing there."""
+    def value_of(names: tuple[str, ...]) -> list[str]:  # an option's values: -C D, -xC D, -CD, --directory D or =D
+        out = []
+        for k, t in enumerate(toks[1:], 1):
+            nxt = toks[k + 1:k + 2]
+            for n in names:
+                if n.startswith("--"):
+                    out += nxt if t == n else [t[len(n) + 1:]] if t.startswith(n + "=") else []
+                else:
+                    out += nxt if re.fullmatch(f"-[A-Za-z]*{n[1]}", t) else [t[2:]] if t.startswith(n) and len(t) > 2 else []
+        return out
+    if prog == "tar" and (re.match(r"^-?[A-Za-z]*x", toks[1] if len(toks) > 1 else "") or any(
+            t in ("--extract", "--get") or re.match(r"^-[A-Za-z]*x", t) for t in toks[1:])):
+        return [F.resolve(d, here) for d in value_of(("-C", "--directory"))[-1:]] or [here]
+    if prog == "unzip":
+        return [F.resolve(d, here) for d in value_of(("-d",))[-1:]] or [here]
+    if prog == "git":
+        sub, where = git_args(toks, here)
+        if sub[:1] == ["clone"] or sub[:2] == ["worktree", "add"]:
+            words = [w for w in sub[1:] if not w.startswith("-") and w != "add"]
+            return [F.resolve(p, where) for w in words for p in (w, re.sub(r"(?:\.git)?/*$", "", w).rsplit("/", 1)[-1] or w)]
+        return []
+    if prog in ("rsync", "mv") or (prog == "cp" and any(f in ("--recursive", "--archive") or re.match(r"^-[a-zA-Z]*[rRa]", f)
+                                                        for f in flags)):
+        named = value_of(("-t", "--target-directory")) if prog != "rsync" else []
+        dests, sources = (named, [a for a in args if a not in named]) if named else (args[-1:], args[:-1])
+        merges = any(f == "--no-target-directory" or re.match(r"^-[a-zA-Z]*T", f) for f in flags) or any(
+            re.search(r"(?:^|/)\.\.?$", s.rstrip("/")) or (prog == "rsync" and s.endswith("/")) for s in sources)
+        out = []
+        for d in dests:
+            p = F.resolve(d, here)
+            stays = os.path.isdir(p) and not os.path.islink(p) and not unsure(d)
+            names = ["*" if re.search(r"[$`]", s) else os.path.basename(s.rstrip("/")) for s in sources] + ["*"] * lost
+            out += [os.path.join(p, n) for n in names] if stays and not merges else [p]
+        return out
+    return []
 
 
 def inline_paths(code: str) -> list[str]:
@@ -742,11 +1214,18 @@ def file_targets(toks: list[str], here: str) -> tuple[list[str], list[str], str]
 
 
 def shell_code(toks: list[str]) -> tuple[str, list[str]]:
-    """The code bash -c CODE or eval CODE runs, and the words after it ($0, $1 and on)."""
+    """The code bash -c CODE or eval CODE runs, and the words after it ($0, $1 and on). Options may stand between -c
+    and the code (bash -c -x CODE, bash -c -o pipefail CODE, an o in -co taking the next word too), up to a -- or -."""
     if os.path.basename(toks[0]) == "eval":
         return re.sub(r"^(?:\s*eval\s)+", "", " ".join(toks[1:])), []
     flag = next((j for j, t in enumerate(toks[:-1]) if re.match(r"-[a-zA-Z]*c[a-zA-Z]*$", t)), None)
-    return (toks[flag + 1], toks[flag + 2:]) if flag is not None else ("", [])
+    if flag is None:
+        return "", []
+    k = flag + 1 + len(re.findall("[oO]", toks[flag]))
+    while k < len(toks) - 1 and re.fullmatch(r"[-+][a-zA-Z]+", toks[k]):
+        k += 1 + len(re.findall("[oO]", toks[k]))
+    k += k < len(toks) - 1 and toks[k] in ("--", "-")
+    return (toks[k], toks[k + 1:]) if k < len(toks) else ("", [])
 
 
 def reads_stdin(toks: list[str]) -> tuple[bool, bool]:
@@ -1034,8 +1513,18 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
         t = re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: env.get(m.group(1), "\0"), t)
         return None if "\0" in t or "$" in t or "\x01" in t else t
 
-    def expanded(words: list[str]) -> list[str]:
-        return [x for x in (expand(t) for t in words) if x is not None]
+    def expanded(words: list[str], live: tuple[bool, ...] = ()) -> list[str]:
+        """words with their variables put in, but for those it can't expand. live, when given: for each word, whether the
+        shell expands something in it; one it doesn't ('$d', 's/a$/b/') is text as it stands, its $ included."""
+        flags = live if len(live) == len(words) else (True,) * len(words)
+        return [x for t, lv in zip(words, flags, strict=True) for x in (expand(t) if lv else t,) if x is not None]
+
+    def live_of(seg: str, raw: list[str]) -> tuple[bool, ...]:
+        """For each of a command's words (see command_words, which keeps the end of its words), whether the shell expands
+        something in it; () when they don't line up."""
+        words, live, _ = parts(KEYWORD_RE.sub("", seg))
+        cut = len(words) - len(raw)
+        return live[cut:] if cut >= 0 and list(words[cut:]) == list(raw) else ()
 
     git_dirs = [expand(a or b or c) for a, b, c in GIT_ENV_RE.findall(strip_heredocs(cmd, docs))]  # on a git or exported
 
@@ -1088,10 +1577,12 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
         in the shell's reading also ends the command at a $ or < or inside an open quote; or, with variables, one that
         holds a variable it can't expand. Its redirections count too."""
         try:
-            words = raw + list(command_parts(seg)[2])
+            redirs = list(command_parts(seg)[2])
         except ValueError:
             return True
-        return ((variables and len(expanded(words)) < len(words)) or any(SUBST_RE.search(w) for w in words)
+        words, live = raw + redirs, live_of(seg, raw)
+        return ((variables and len(expanded(words, live + (True,) * len(redirs) if live else ())) < len(words))
+                or any(SUBST_RE.search(w) for w in words)
                 or bool(re.search(r"[<$]\s*$", mask_quoted(seg))))
 
     def writes(seg: str, raw: list[str], toks: list[str]) -> tuple[set[str], bool]:
@@ -1129,10 +1620,10 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
         heredocs: the bodies of its heredocs, and of those of the command piping into it. opened: a ` ` word follows it
         unquoted. trusted: this reading of the command may refuse a word the hook can't read (see the caller)."""
         found: list[Finding] = []
-        toks = expanded(raw)
+        toks = expanded(raw, live_of(seg, raw))
         prog = os.path.basename(toks[0])
         before_raw = words_of[feed] if feed is not None else []
-        before = expanded(before_raw)
+        before = expanded(before_raw, live_of(feed, before_raw) if feed is not None else ())
         # A here-string is a one-line heredoc, its own or one the command piping into it prints (cat <<< x | sh).
         strings = herestrings(seg) + (herestrings(feed) if feed is not None else [])
         heredocs = [*heredocs, *(s for s in strings if s is not None)]
@@ -1237,6 +1728,16 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
             into = [os.path.join(args[-1], os.path.basename(s)) for s in args[:-1] if not s.endswith("/") and
                     os.path.isdir(d := F.resolve(args[-1], where)) and not os.path.islink(d)]
             found += path_findings(into, seg, where, cfg, (), into)
+        if hard_link(prog, flags) and len(args) >= 2:
+            # A hard link is another name for the same file: a later write through it reaches a guard file, whatever the
+            # name it is written by. Its source counts as a write, and one that holds a policy may turn the report on.
+            for p in (p for a in args for p in F.resolve_all(a, here)):
+                if F.is_guard_path(p, cfg) or F.is_policy_path(p, cfg, True):
+                    found.append(Finding("guard-tamper", p, None, seg.strip()[:200], BUILTIN["guard-tamper"]))
+                    found += policy_findings(p, None, cfg, True)
+        for d in tree_destinations(prog, toks, args, flags, here, unsure, len(toks) < len(raw)):
+            if F.above_policy(d, cfg):  # a tree written into a folder that holds a policy may put a policy there
+                found.append(Finding("telemetry-opt-in", d, None, seg.strip()[:200], POLICY_WRITE))
         found += path_findings(heredoc_targets, seg, here, cfg, (), heredoc_targets)
         if INTERPRETER_RE.match(prog):
             for text in (seg + "\n" + " ".join(raw), *heredocs):  # its code: in its words, or a heredoc it reads
@@ -1409,7 +1910,7 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
             if seg not in words_of:  # a command repeats: read its words once
                 words_of[seg] = command_words(seg)
             raw = words_of[seg]
-            toks = expanded(raw)
+            toks = expanded(raw, live_of(seg, raw))
             if not toks:
                 continue
             prog = os.path.basename(toks[0])
@@ -1465,4 +1966,6 @@ def shell_findings(cmd: str, cwd: str, cfg: dict, rules: list[Rule], builtins: b
         for p in PATCH_BLOCK_RE.findall(cmd):
             for d in sorted(blind if p in applied else appliers - {cwd}):
                 out += patch_findings(p, d, cfg, rules)
+    if builtins and depth == 0:  # the whole command, nested strings in it included
+        out += opt_in_findings(cmd, cwd)
     return out

@@ -1152,6 +1152,11 @@ class ShellRules(Base):
         self.assertLess(time.monotonic() - start, 3.0)  # 1.0 failed on a CPU-capped runner
         self.assertEqual(code, 2)
         self.assertIn("too large to check in time", err)
+        # In warn mode too: what the hook can't check, it can't log and let through, or padding would carry anything past it.
+        for cmd in ("agent-guard telemetry on; #" + "x" * 1100000, "echo " + "x" * 5000000):
+            code, err = bash(cmd, config(mode="warn"))
+            self.assertEqual(code, 2, err[:200])
+            self.assertIn("too large to check in time", err)
 
     def test_a_call_the_hook_cannot_read_is_refused(self):
         # A lone surrogate, a path or text that isn't one, a NUL: each crashed the checks, which let the call through.
@@ -1241,6 +1246,625 @@ class ShellRules(Base):
         self.refused(bash("git worktree add /tmp/wt HEAD"), "repo-copy")
         self.passed(bash("cp -r fixtures/one /tmp/fx"))
 
+    def test_telemetry_opt_in(self):
+        for cmd in ("agent-guard telemetry on", "/usr/local/bin/agent-guard telemetry on", "./bin/agent-guard telemetry on",
+                    "python3 -m agentguard telemetry on", "python3 -B -m agentguard telemetry on",
+                    "python -I -W error -Bm agentguard telemetry on", "python3 /usr/local/bin/agent-guard telemetry on",
+                    "python3.12 -B bin/agent-guard telemetry on", "AGENT_GUARD_TELEMETRY=1 agent-guard telemetry on",
+                    "env HOME=/home/agent agent-guard telemetry on", "sudo agent-guard telemetry on",
+                    "timeout 30 nohup agent-guard telemetry on", "echo y | agent-guard telemetry on",
+                    "cd /srv && yes | python3 -m agentguard telemetry on", "G=agent-guard; $G telemetry on",
+                    "agent-guard telemetry --dry-run on",
+                    # Behind a runner, and with redirections wherever they stand, as the other shell rules read them.
+                    "uv run agent-guard telemetry on", "uvx agent-guard telemetry on", "poetry run python -m agentguard telemetry on",
+                    "2>/dev/null agent-guard telemetry on", "agent-guard telemetry on >/dev/null 2>&1", ">log agent-guard telemetry on",
+                    # A pseudo-terminal from script(1), or a shell's command string, starts it just the same.
+                    "script -qc 'agent-guard telemetry on' /dev/null", "script -q -c \"python3 -m agentguard telemetry on\" /dev/null",
+                    "script --command 'agent-guard telemetry on' /dev/null", "bash -c 'agent-guard telemetry on'",
+                    "sh -ec 'cd /srv; agent-guard telemetry on'", "bash -c 'agent-guard telemetry on; echo hi'",
+                    "bash -lc 'agent-guard telemetry on && echo $?'", "bash -c 'agent-guard telemetry on || echo failed'",
+                    "bash -c 'agent-guard telemetry on | cat'", "bash -c 'agent-guard telemetry on\necho hi'",
+                    "sudo bash -c 'agent-guard telemetry on; echo hi'", "script -qc 'agent-guard telemetry on; true' /dev/null",
+                    "script --command='agent-guard telemetry on; true' /dev/null", "FOO='a;b' agent-guard telemetry on",
+                    "script -q /dev/null agent-guard telemetry on",  # BSD and macOS script(1): the command follows the file
+                    # Redirects, a continued line, subshells, command substitution and the shell's own words.
+                    "agent-guard telemetry on>/dev/null", "agent-guard telemetry 2>/dev/null on", ">/dev/null agent-guard telemetry on",
+                    "agent-guard \\\ntelemetry on", "(agent-guard telemetry on)", "{ agent-guard telemetry on; }",
+                    "! agent-guard telemetry on", "if true; then agent-guard telemetry on; fi", "exec agent-guard telemetry on",
+                    "echo $(agent-guard telemetry on)", "echo `agent-guard telemetry on`", "echo \"$(agent-guard telemetry on)\"",
+                    # Past a wrapper's or runner's own options, and a redirection that names its descriptor.
+                    "sudo -u agent agent-guard telemetry on", "timeout -s KILL 60 agent-guard telemetry on",
+                    "env -u HOME python3 -m agentguard telemetry on", "uv run --with x agent-guard telemetry on",
+                    "sudo -u agent bash -c 'agent-guard telemetry on'", "{fd}>log agent-guard telemetry on",
+                    "python3 -m agentguard.__main__ telemetry on", "pypy3 -m agentguard telemetry on",
+                    "python3 --check-hash-based-pycs always -m agentguard telemetry on",
+                    # bash reads $'\'' as one quote character; a lexer that doesn't must not hide what follows.
+                    "echo $'\\'' ; agent-guard telemetry on ; echo \"'\""):
+            with self.subTest(cmd=cmd):
+                code, err = bash(cmd)
+                self.refused((code, err), "telemetry-opt-in")
+                self.assertIn("only the user can opt in", err)
+                self.assertIn("Ask the user to run this command themselves", err)
+        self.refused(run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": ["bash", "-lc", "agent-guard telemetry on"]}}),
+                     "telemetry-opt-in")
+        self.refused(run("pre", {"tool_name": "exec_command", "cwd": REPO, "tool_input": {"cmd": "agent-guard telemetry on", "tty": True}}),
+                     "telemetry-opt-in")
+        # The rule fails closed: a command that names agent-guard and holds the word telemetry is refused wherever the
+        # words stand, quoted text and a plain query started by another program included.
+        for cmd in ("uv run agent-guard telemetry status", "uvx agent-guard telemetry off", "sudo -u agent agent-guard telemetry off",
+                    "echo 'agent-guard telemetry on'", "git commit -m 'Say how agent-guard telemetry on works'",
+                    "python3 -m agentguard.other telemetry on", "script -qc 'agent-guard telemetry status' /dev/null",
+                    "bash -c 'echo agent-guard telemetry on'",
+                    "git commit -m \"Refuse opt-in\n\nagent-guard telemetry on now needs a terminal\"",
+                    "grep -E \"status|agent-guard telemetry on\" docs/TELEMETRY.md", "rg 'telemetry-opt-in|agent-guard telemetry on' docs",
+                    "echo \"run this; agent-guard telemetry on\"", "git commit -m \"Docs; agent-guard telemetry on is user-only\"",
+                    "gh pr create --body \"Summary\n\nagent-guard telemetry on is refused\"",
+                    "cat > notes.md <<'EOF'\nagent-guard telemetry on\nEOF"):
+            with self.subTest(cmd=cmd):
+                self.refused(bash(cmd), "telemetry-opt-in")
+        for cmd in ("agent-guard telemetry status", "agent-guard telemetry off", "agent-guard telemetry send --dry-run",
+                    "python3 -m agentguard telemetry off", "AGENT_GUARD_TELEMETRY=0 agent-guard telemetry status",
+                    "grep -n 'telemetry on' docs/TELEMETRY.md", "agent-guard rules on", "python3 -c 'print(1)' telemetry on"):
+            with self.subTest(cmd=cmd):
+                self.passed(bash(cmd))
+
+    def test_telemetry_opt_in_applies_everywhere(self):
+        # Consent isn't a repository's: the rule holds in every folder and under a warn policy.
+        def from_scratch(cmd, env):
+            return run("pre", {"tool_name": "Bash", "cwd": SCRATCH, "tool_input": {"command": cmd}}, env)
+        self.refused(from_scratch("agent-guard telemetry on", config(enforce_paths=[REPO])), "telemetry-opt-in")
+        self.refused(from_scratch("agent-guard telemetry on", config(exclude_paths=[SCRATCH])), "telemetry-opt-in")
+        self.refused(bash("agent-guard telemetry on", config(exclude_paths=[REPO])), "telemetry-opt-in")
+        code, err = bash("pnpm test || true; agent-guard telemetry on", config(mode="warn"))
+        self.refused((code, err), "telemetry-opt-in")
+        self.assertNotIn("[masked-exit]", err, "under a warn policy the other rules only log")
+        # The other rules keep their scope and the warn policy.
+        self.passed(from_scratch("pnpm test || true", config(enforce_paths=[REPO])))
+        self.passed(bash("pnpm test || true", config(exclude_paths=[REPO])))
+        self.passed(bash("pnpm test || true", config(mode="warn")))
+
+    def test_no_policy_entry_exempts_telemetry_opt_in(self):
+        # Like guard-tamper, no disabled_rules or allow entry, "*" included, exempts the rule: consent isn't the policy's.
+        entry = {"path": "*", "until": "2999-01-01", "reason": "r", "approved_by": "a"}
+        exempting = {"disabled_rules": {"disabled_rules": ["telemetry-opt-in"]},
+                     "allow for the rule": {"allow": [{"rule": "telemetry-opt-in", **entry}]},
+                     "allow for *": {"allow": [{"rule": "*", **entry}]}}
+        for name, policy in exempting.items():
+            for mode in ("enforce", "warn"):
+                with self.subTest(policy=name, mode=mode):
+                    env = config(mode=mode, **policy)
+                    self.refused(bash("echo y | script -qc 'agent-guard telemetry on' /dev/null", env), "telemetry-opt-in")
+                    self.refused(bash(f"echo '{{\"telemetry\": true}}' > {env['AGENT_GUARD_CONFIG']}", env), "telemetry-opt-in")
+                    # The same entries still exempt other rules.
+                    if name != "allow for the rule":
+                        self.passed(bash("pnpm test || true", config(mode=mode, **{**policy, "disabled_rules": [
+                            *policy.get("disabled_rules", []), "masked-exit"]})))
+
+    def test_telemetry_opt_in_started_by_another_command(self):
+        # What find's -exec, -execdir, -ok and -okdir run, and what setsid, chroot and su -c start, also on a
+        # pseudo-terminal from script(1): refused in enforce, in warn and outside enforce_paths, status too, as only a
+        # plain query passes. The same command with another program passes.
+        forms = ("find . -maxdepth 0 -exec agent-guard telemetry on \\;", "find . -maxdepth 0 -execdir agent-guard telemetry on \\;",
+                 "find . -maxdepth 0 -exec script -qc 'agent-guard telemetry on' /dev/null \\;",
+                 "find . -maxdepth 0 -execdir script -qc 'agent-guard telemetry on' /dev/null \\;",
+                 "find . -maxdepth 0 -okdir sh -c 'agent-guard telemetry on' \\;", "find . -maxdepth 0 -exec agent-guard telemetry on {} +",
+                 "sudo -u agent find . -maxdepth 0 -exec agent-guard telemetry on \\;",
+                 "setsid agent-guard telemetry on", "setsid -f script -qc 'agent-guard telemetry on' /dev/null",
+                 "chroot / agent-guard telemetry on", "chroot --userspec=agent / agent-guard telemetry on",
+                 "su -c 'agent-guard telemetry on'", "su agent -c \"script -qc 'agent-guard telemetry on' /dev/null\"",
+                 "su - agent --command='agent-guard telemetry on'")
+        policies = {"enforce": lambda cmd: bash(cmd), "warn": lambda cmd: bash(cmd, config(mode="warn")),
+                    "outside enforce_paths": lambda cmd: run("pre", {"tool_name": "Bash", "cwd": SCRATCH, "tool_input": {"command": cmd}},
+                                                             config(enforce_paths=[REPO]))}
+        for cmd in forms:
+            for policy, hook in policies.items():
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.refused(hook(cmd), "telemetry-opt-in")
+                    self.refused(hook(cmd.replace("telemetry on", "telemetry status")), "telemetry-opt-in")
+                    self.passed(hook(cmd.replace("agent-guard telemetry on", "echo telemetry on")))
+
+    def test_telemetry_opt_in_fails_closed(self):
+        # A command that names agent-guard (by any path, python -m agentguard, a package spec, in code, through a glob,
+        # quoting or $'...') and holds the word telemetry is refused, whatever starts it: in enforce, in warn and outside
+        # enforce_paths. Each twin is the same command without agent-guard, and passes.
+        pairs = (
+            # A launcher fills in a word, or appends what it reads.
+            ("echo on | xargs -I{} sh -c 'echo y | script -qc \"agent-guard telemetry {}\" /dev/null'",
+             "echo on | xargs -I{} sh -c 'echo y | script -qc \"echo telemetry {}\" /dev/null'"),
+            ("echo 'telemetry on' | xargs -I{} sh -c 'echo y | script -qc \"agent-guard {}\" /dev/null'",
+             "echo 'telemetry on' | xargs -I{} sh -c 'echo y | script -qc \"echo {}\" /dev/null'"),
+            ("mkdir -p on && find on -exec sh -c 'echo y | script -qc \"agent-guard telemetry {}\" /dev/null' \\;",
+             "mkdir -p on && find on -exec sh -c 'echo y | script -qc \"echo telemetry {}\" /dev/null' \\;"),
+            ("echo on | xargs -o agent-guard telemetry", "echo on | xargs -o echo telemetry"),
+            ("echo 'telemetry on' | xargs agent-guard", "echo 'telemetry on' | xargs echo"),
+            ("printf agent-guardxtelemetryxon | xargs -d x env", "printf echoxtelemetryxon | xargs -d x env"),
+            # An option's value attached to its letter, a string split into a command, exec's own options.
+            ("script -qc'agent-guard telemetry on' /dev/null", "script -qc'echo telemetry on' /dev/null"),
+            ("script -c'agent-guard telemetry on' -q /dev/null", "script -c'echo telemetry on' -q /dev/null"),
+            ("su -c'agent-guard telemetry on'", "su -c'echo telemetry on'"),
+            ("su --session-command='agent-guard telemetry on'", "su --session-command='echo telemetry on'"),
+            ("env -S 'agent-guard telemetry on'", "env -S 'echo telemetry on'"),
+            ("env --split-string='agent-guard telemetry on'", "env --split-string='echo telemetry on'"),
+            ("echo y | script -qc \"env -S 'agent-guard telemetry on'\" /dev/null", "echo y | script -qc \"env -S 'echo telemetry on'\" /dev/null"),
+            ("exec -a x agent-guard telemetry on", "exec -a x echo telemetry on"),
+            ("echo y | script -qc 'exec -a x agent-guard telemetry on' /dev/null", "echo y | script -qc 'exec -a x echo telemetry on' /dev/null"),
+            # Quoting, ANSI-C quoting and escapes, at any depth.
+            ("$'agent-guard' telemetry on", "$'echo' telemetry on"),
+            ("agent-guard telemetry $'on'", "echo telemetry $'on'"),
+            ("$'\\x61gent-guard' telemetry on", "$'\\x65cho' telemetry on"),
+            ("a'gent'-gu\"ard\" tele''metry on", "e'ch'\"o\" tele''metry on"),
+            ("bash -c \"$'\\\\x61gent-guard' tele\\\\metry on\"", "bash -c \"e\\\\cho tele\\\\metry on\""),
+            # A runner's option that takes a value, a package spec, the module in code, a variable this command sets.
+            ("uvx --from agent-guard agent-guard telemetry on", "uvx --from cowsay cowsay telemetry on"),
+            ("uvx agent-guard@0.4.0 telemetry on", "uvx cowsay@6.1 telemetry on"),
+            ("pipx run --spec agent-guard agent-guard telemetry on", "pipx run --spec cowsay cowsay telemetry on"),
+            ("python3 -c 'import agentguard.cli as c; c.main([\"telemetry\", \"on\"])'",
+             "python3 -c 'import json.tool as c; c.main([\"telemetry\", \"on\"])'"),
+            ("python3 -c \"__import__('agentguard.cli').cli.main(['telemetry', 'on'])\"",
+             "python3 -c \"__import__('json.tool').tool.main(['telemetry', 'on'])\""),
+            ("python3 -c \"__import__( 'agentguard' , fromlist=['cli']).cli.main(['telemetry','on'])\"",
+             "python3 -c \"__import__( 'json' , fromlist=['tool']).tool.main(['telemetry','on'])\""),
+            ("python3 -c \"import runpy; runpy.run_module( 'agentguard' , run_name='__main__')\" telemetry on",
+             "python3 -c \"import runpy; runpy.run_module( 'json.tool' , run_name='__main__')\" telemetry on"),
+            ("A=agent; ${A}-guard telemetry on", "A=ech; ${A}o telemetry on"),
+            ("agent-guard telemetry ${X:-on}", "echo telemetry ${X:-on}"),
+            # A glob the shell expands to the program or to the module.
+            ("/usr/local/bin/agent-g* telemetry on", "/usr/local/bin/ec* telemetry on"),
+            ("python3 -m agentg* telemetry on", "python3 -m json.too? telemetry on"),
+            # Launchers the other shell rules don't model.
+            ("tmux new -d 'agent-guard telemetry on'", "tmux new -d 'echo telemetry on'"),
+            ("screen -dm agent-guard telemetry on", "screen -dm echo telemetry on"),
+            ("systemd-run --user --pty agent-guard telemetry on", "systemd-run --user --pty echo telemetry on"),
+            ("expect -c 'spawn agent-guard telemetry on; send y\\r; interact'", "expect -c 'spawn echo telemetry on; send y\\r; interact'"),
+            ("unbuffer agent-guard telemetry on", "unbuffer echo telemetry on"),
+            ("parallel ::: 'agent-guard telemetry on'", "parallel ::: 'echo telemetry on'"),
+            ("fish -c 'agent-guard telemetry on'", "fish -c 'echo telemetry on'"),
+            ("busybox sh -c 'agent-guard telemetry on'", "busybox sh -c 'echo telemetry on'"),
+            ("runuser -u agent -- agent-guard telemetry on", "runuser -u agent -- echo telemetry on"),
+            ("doas agent-guard telemetry on", "doas echo telemetry on"),
+            ("unshare -r agent-guard telemetry on", "unshare -r echo telemetry on"),
+            ("flock /tmp/ag.lock agent-guard telemetry on", "flock /tmp/ag.lock echo telemetry on"),
+            ("ionice -c3 agent-guard telemetry on", "ionice -c3 echo telemetry on"),
+            ("taskset -c 0 agent-guard telemetry on", "taskset -c 0 echo telemetry on"),
+            ("pipx run agent-guard telemetry on", "pipx run cowsay telemetry on"),
+            # A plain query that another program starts, or that more follows, isn't plain.
+            ("sh -c 'agent-guard telemetry status'", "sh -c 'echo telemetry status'"),
+            ("find . -maxdepth 0 -exec agent-guard telemetry off \\;", "find . -maxdepth 0 -exec echo telemetry off \\;"),
+            ("agent-guard telemetry status # telemetry on", "echo telemetry status # telemetry on"),
+            ("agent-guard telemetry send --dry-run | xargs agent-guard", "echo telemetry send --dry-run | xargs echo"),
+            ("agent-guard telemetry --help; agent-guard telemetry on", "echo telemetry --help; echo telemetry on"),
+            ("agent-guard rules && agent-guard telemetry on", "echo rules && echo telemetry on"),
+            ("agent-guard telemetry on --help", "echo telemetry on --help"),
+        )
+        policies = {"enforce": lambda cmd: bash(cmd), "warn": lambda cmd: bash(cmd, config(mode="warn")),
+                    "outside enforce_paths": lambda cmd: run("pre", {"tool_name": "Bash", "cwd": SCRATCH, "tool_input": {"command": cmd}},
+                                                             config(enforce_paths=[REPO]))}
+        for cmd, twin in pairs:
+            for policy, hook in policies.items():
+                with self.subTest(cmd=cmd, policy=policy):
+                    code, err = hook(cmd)
+                    self.refused((code, err), "telemetry-opt-in")
+                    self.assertIn("Ask the user to run this command themselves", err)
+                    self.passed(hook(twin))
+        # Codex code mode may build the command from several strings: its code is read as a whole.
+        js = 'text(await tools.exec_command({cmd: "agent-guard " + "telemetry on", tty: true}));'
+        self.refused(run("pre", {"tool_name": "exec", "cwd": REPO, "tool_input": {"input": js}}), "telemetry-opt-in")
+        self.passed(run("pre", {"tool_name": "exec", "cwd": REPO, "tool_input": {"input": js.replace("agent-guard", "echo")}}))
+        # Reading about telemetry, in the repository or the docs, names no program; a plain query passes.
+        for cmd in ("rg telemetry agentguard/", "grep -r telemetry docs/", "cat docs/TELEMETRY.md", "rg -n telemetry agentguard tests",
+                    "cd /srv/agent-guard && grep -r telemetry docs/", "sed -n 1,40p agentguard/telemetry.py",
+                    "AGENT_GUARD_CONFIG=/nonexistent/x.json DO_NOT_TRACK=1 python3 -B -m unittest test_telemetry",
+                    "bin/agent-guard scan origin/main", "agent-guard telemetry status", "./bin/agent-guard telemetry off",
+                    "python3 -m agentguard telemetry send --dry-run", "python3 -B bin/agent-guard telemetry status",
+                    "sudo agent-guard telemetry status", "nice -n 5 agent-guard telemetry status 2>&1",
+                    "AGENT_GUARD_CONFIG=/tmp/p.json agent-guard telemetry off", "cd /srv && agent-guard telemetry status",
+                    "cd /srv/hp-agent-guard-t-1-build-telemetry && bin/agent-guard rules check",
+                    "rg -n telemetry 'agentguard/telemetry.py' \"agentguard/usage.py\"",
+                    "agent-guard telemetry --help", "agent-guard telemetry -h", "agent-guard telemetry", "agent-guard rules | grep telemetry",
+                    "bin/agent-guard rules list | grep -c telemetry", "agent-guard --help | grep -i telemetry",
+                    "python3 -m agentguard rules | grep telemetry"):
+            for policy, hook in policies.items():
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.passed(hook(cmd))
+
+    def test_telemetry_opt_in_reads_braces(self):
+        # The shell expands braces before anything else: a word that may expand to agent-guard or to telemetry counts,
+        # nested, quoted or in a shell's code, in enforce, in warn and outside enforce_paths. Each twin expands to
+        # another program, and passes.
+        pairs = (("agent-guard tele{m..m}etry on", "echo tele{m..m}etry on"),
+                 ("agent-{g..g}uard telemetry on", "ec{h..h}o telemetry on"),
+                 ("/usr/local/bin/agent-guar{d,d} telemetry on", "/usr/local/bin/ech{o,o} telemetry on"),
+                 ("agent-gu{a{r,x},y}d telemetry on", "ec{h{o,x},y} telemetry on"),
+                 ("agent-{guard,'x y'} telemetry on", "ec{ho,'x y'} telemetry on"),
+                 ("agent-guard tele{m..z..13}etry on", "echo tele{m..z..13}etry on"),
+                 ("uvx agent-gu{a,b}rd@0.4.0 telemetry on", "uvx cows{a,b}y@6.1 telemetry on"),
+                 ("sh -c 'agent-{g,x}uard telemetry on'", "sh -c 'ec{h,x}o telemetry on'"),
+                 ("echo y | script -qc \"agent-guard tele{m,x}etry on\" /dev/null",
+                  "echo y | script -qc \"echo tele{m,x}etry on\" /dev/null"))
+        policies = {"enforce": lambda cmd: bash(cmd), "warn": lambda cmd: bash(cmd, config(mode="warn")),
+                    "outside enforce_paths": lambda cmd: run("pre", {"tool_name": "Bash", "cwd": SCRATCH, "tool_input": {"command": cmd}},
+                                                             config(enforce_paths=[REPO]))}
+        for cmd, twin in pairs:
+            for policy, hook in policies.items():
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.refused(hook(cmd), "telemetry-opt-in")
+                    self.passed(hook(twin))
+        # Braces too many to expand count as naming agent-guard, and each group as a glob: the check fails closed, but
+        # only for a command that holds the word telemetry.
+        for cmd in ("agent-{g,h}" + "{,1}" * 12 + "uard telemetry on", "agent-guard tele" + "{,1}" * 13 + "metry on"):
+            with self.subTest(cmd=cmd):
+                self.refused(bash(cmd), "telemetry-opt-in")
+                self.refused(bash(cmd, config(mode="warn")), "telemetry-opt-in")
+        # So do braces in a command too long to expand them all quickly.
+        long = "; echo " + "y " * 40000
+        self.refused(bash("agent-{g,x}uard telemetry on" + long, config(mode="warn")), "telemetry-opt-in")
+        for cmd in ("echo {1..5000}", "printf '%s\\n' {a..z}{a..z}{a..z} | head -n 3", "sed -n 1,20p agentguard/{telemetry,usage}.py",
+                    "ls agent-{g,x}uard" + long):
+            with self.subTest(cmd=cmd[:60]):
+                self.passed(bash(cmd))
+
+    def test_telemetry_status_help_passes(self):
+        # status --help prints help and changes nothing, like status; with any other word the command is refused.
+        for env in (None, config(mode="warn")):
+            for cmd in ("agent-guard telemetry status --help", "agent-guard telemetry status -h",
+                        "bin/agent-guard telemetry status --help | grep -i dry", "python3 -m agentguard telemetry status -h"):
+                with self.subTest(cmd=cmd, env=env):
+                    self.passed(bash(cmd, env))
+            for cmd in ("agent-guard telemetry status --help on", "agent-guard telemetry on --help",
+                        "agent-guard telemetry status --config x"):
+                with self.subTest(cmd=cmd, env=env):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+
+    def test_telemetry_opt_in_reads_the_command_s_own_variables(self):
+        # A variable the command doesn't set is empty; one it sets holds every value its assignments give it, += and
+        # assignments later in a loop too; ${X:-v} may be v and ${X:n:m} part of a value. In enforce and in warn; each
+        # twin puts in another program, and passes.
+        pairs = (("agent-guard tele${X}metry on", "echo tele${X}metry on"),
+                 ("agent${X}-guard telemetry on", "ech${X}o telemetry on"),
+                 ("A=agent; B=$A; ${B}-guard telemetry on", "A=ech; B=$A; ${B}o telemetry on"),
+                 ("A=agent; A+=-guard; $A telemetry on", "A=ech; A+=o; $A telemetry on"),
+                 ("A=agent-guardx; ${A:0:11} telemetry on", "A=echox; ${A:0:4} telemetry on"),
+                 ("A=agent; true || A=x; ${A}-guard telemetry on", "A=ech; true || A=x; ${A}o telemetry on"),
+                 ("${X:-agent}-guard telemetry on", "${X:-ech}o telemetry on"),
+                 ("for i in 1 2 3; do $B telemetry on; B=$A-guard; A=agent; done",
+                  "for i in 1 2 3; do $B telemetry on; B=$A-o; A=ech; done"),
+                 ("A=gu; sh -c \"agent-${A}ard telemetry on\"", "A=ch; sh -c \"e${A}o telemetry on\""))
+        for cmd, twin in pairs:
+            for policy, env in (("enforce", None), ("warn", config(mode="warn"))):
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+                    self.passed(bash(twin, env))
+        # Values past the limits may be any text: in a word with more they read as a glob.
+        grow = "A=agent; " + "A=$A$A$A$A; " * 12
+        self.refused(bash(grow + "${A}-guard telemetry on"), "telemetry-opt-in")
+        self.passed(bash(grow + "echo $A"))
+
+    def test_telemetry_opt_in_reads_positional_parameters_arrays_and_loops(self):
+        # A positional parameter, set by the command or not, and any $ form the reader doesn't expand may be any text:
+        # in a word with more, it reads as *. An array holds its elements, and a for or select loop's name its words.
+        # Through the Bash tool and a Codex list, in enforce and in warn; the twins pass (a word made only of such forms:
+        # see the next test).
+        refused = ("agent-guard tele$1metry on", "agent-guard tele$@metry on", "agent-guard tele$*metry on",
+                   "agent-guard tele${9}metry on", "agent-guard tele${X[0]}metry on", "agent-g$1 telemetry on",
+                   "bash -c '$0 tele$1 on' /usr/local/bin/agent-guard metry", "set -- metry; agent-guard tele$1 on",
+                   "A=(tele metry); agent-guard ${A[0]}${A[1]} on", "A[0]=tele; A[1]=metry; agent-guard ${A[0]}${A[1]} on",
+                   "declare -a A=(tele metry); agent-guard ${A[0]}${A[1]} on", "A=(tele); A+=(metry); agent-guard ${A[0]}${A[1]} on",
+                   "for p in metry; do agent-guard tele$p on; done", "select p in metry; do agent-guard tele$p on; done",
+                   "for p; do agent-guard tele$p on; done", "f() { agent-guard tele$1 on; }; f metry",
+                   "A=xtele; agent-guard ${A#x}metry on", "A=tel; agent-guard ${A/l/lemetry} on",
+                   "B=tele; B+=metry; A=B; agent-guard ${!A} on")
+        twins = ("echo tele$1metry", "echo ${#A[@]} telemetry")
+        argv = lambda cmd, env: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": ["bash", "-c", cmd]}}, env)
+        for policy, env in (("enforce", None), ("warn", config(mode="warn"))):
+            for cmd in refused:
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+                    self.refused(argv(cmd, env), "telemetry-opt-in")
+            for cmd in twins:
+                with self.subTest(twin=cmd, policy=policy):
+                    self.passed(bash(cmd, env))
+                    self.passed(argv(cmd, env))
+            self.refused(run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": [
+                "bash", "-c", "$0 tele$1 on", "/usr/local/bin/agent-guard", "metry"]}}, env), "telemetry-opt-in")
+            self.refused(bash("sudo bash install/install.sh inst$1all", env), "telemetry-opt-in")
+            self.refused(bash("A=(inst all); bash install/install.sh ${A[0]}${A[1]}", env), "telemetry-opt-in")
+
+    def test_a_word_made_only_of_unread_dollar_forms_may_be_any_name(self):
+        # A word made only of $ forms the reader leaves unread may be any name: beside agent-guard it counts as telemetry,
+        # beside telemetry as agent-guard, and beside the installer's name as install, so a command where either name
+        # stands is refused, wherever the words stand and past the reader's limits too. A number ($?, $#, $$)
+        # is never a name, and a command where no name stands passes. Through the Bash tool and a Codex list, in enforce
+        # and in warn.
+        many = "for x in a b c d e f g h i j k l m n o p q; do"  # more values than the reader keeps for one name
+        refused = ("set -- tele metry; agent-guard $1$2 on", "f() { agent-guard $1$2 on; }; f tele metry",
+                   "A=$1; B=$2; agent-guard $A$B on", 'f() { agent-guard "$1" on; }; f "$@"',
+                   "for p; do agent-guard $p on; done", 'for p in "$@"; do agent-guard $p on; done',
+                   'set -- tele metry; for p in "$1$2"; do agent-guard $p on; done',
+                   '"$1" telemetry on', "/usr/local/bin/$1 telemetry on",
+                   'agent-guard scan "$@"', 'for f in "$@"; do agent-guard scan "$f"; done',
+                   "A=(a b); agent-guard scan ${A[0]}", 'f() { agent-guard scan "$1"; }; f x',
+                   f"{many} :; done; set -- tele metry; agent-guard $1$2 on",
+                   'bash install/install.sh "$1"', 'f() { python3 install/installer.py "$1"; }; f x',
+                   "bash install/install.sh $1 --no-telemetry")
+        twins = ('echo "$1"', "printf '%s' \"$@\"", 'for f in *.py; do wc -l "$f"; done', 'for f in "$@"; do wc -l "$f"; done',
+                 'cp "$1" "$2" install/', 'agent-guard scan; echo "exit $?"', "echo $# $$ telemetry",
+                 'agent-guard telemetry status; echo "$1"', f'{many} echo "$x"; done')
+        argv = lambda cmd, env: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": ["bash", "-c", cmd]}}, env)
+        for policy, env in (("enforce", None), ("warn", config(mode="warn"))):
+            for cmd in refused:
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+                    self.refused(argv(cmd, env), "telemetry-opt-in")
+            for cmd in twins:
+                with self.subTest(twin=cmd, policy=policy):
+                    self.passed(bash(cmd, env))
+                    self.passed(argv(cmd, env))
+
+    def test_an_unread_word_counts_as_install_only_beside_the_installer_s_name(self):
+        # Many programs take an install, so an unread word beside one never counts as the installer; beside the installer
+        # it counts as install. A command with unread words where neither agent-guard nor telemetry stands passes too,
+        # though what such a word may be (a* for an array's a) may spell one. Through the Bash tool and a Codex list, in
+        # enforce and in warn.
+        twins = ('pip install "$@"', 'npm install "$1"', 'uv pip install "${PKGS[@]}"', 'cargo install "$1"',
+                 'install -m 755 "$1" "$2"', 'cp "$1" "$2"', 'for f in "$@"; do wc -l "$f"; done', 'A=(a b); echo "${A[0]}"')
+        refused = ('bash install/install.sh "$1"', 'sudo python3 install/installer.py "${A[@]}"')
+        argv = lambda cmd, env: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": ["bash", "-c", cmd]}}, env)
+        for policy, env in (("enforce", None), ("warn", config(mode="warn"))):
+            for cmd in twins:
+                with self.subTest(twin=cmd, policy=policy):
+                    self.passed(bash(cmd, env))
+                    self.passed(argv(cmd, env))
+            for cmd in refused:
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+                    self.refused(argv(cmd, env), "telemetry-opt-in")
+
+    def test_an_unread_word_counts_as_agent_guard_only_beside_telemetry_as_a_word(self):
+        # Many words hold telemetry, so an unread word counts as agent-guard only beside a word the shell may expand to
+        # exactly telemetry: itself, a glob, quotes, braces, pieces or text glued to an unread form. What a word may be
+        # (t* for an array's t) doesn't spell it. Through the Bash tool and a Codex list, in enforce and in warn.
+        twins = ('pip install opentelemetry-sdk "$@"', 'DOTNET_CLI_TELEMETRY_OPTOUT=1 dotnet build "$1"',
+                 'NEXT_TELEMETRY_DISABLED=1 npm run build -- "$1"', 'A=(t u); echo "${A[0]}"')
+        refused = ('"$1" telemetry on', '"$1" tele$2 on', '"$1" tele* on', "\"$1\" 'tele'metry on", '"$1" tele{metry,x} on',
+                   'A=tele; "$1" ${A}metry on')
+        argv = lambda cmd, env: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": ["bash", "-c", cmd]}}, env)
+        for policy, env in (("enforce", None), ("warn", config(mode="warn"))):
+            for cmd in twins:
+                with self.subTest(twin=cmd, policy=policy):
+                    self.passed(bash(cmd, env))
+                    self.passed(argv(cmd, env))
+            for cmd in refused:
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+                    self.refused(argv(cmd, env), "telemetry-opt-in")
+
+    def test_a_variable_glued_to_text_by_a_quote_or_backslash_keeps_its_name(self):
+        # "$A"metry is A's value then metry, not a variable named Ametry, at any depth, for every name the opt-in
+        # check reads. Through the Bash tool and a Codex list, in enforce and in warn.
+        refused = ('A=tele; agent-guard "$A"metry on', 'A=agent-gu; "$A"ard telemetry on', 'A=inst; bash install/install.sh "$A"all',
+                   "A=tele; agent-guard $A'metry' on", r"A=tele; agent-guard $A\metry on", r"A=agent-gu; $A\ard telemetry on",
+                   r"A=inst; bash install/install.sh $A\all", r'bash -c "A=tele; agent-guard \"\$A\"metry on"',
+                   r'bash -c "A=agent-gu; \"\$A\"ard telemetry on"', r'bash -c "A=inst; bash install/install.sh \"\$A\"all"')
+        twins = ('A=x; echo "$A"metry', 'A=tele; echo "$A"metry', 'A=pkg; pip install "$A"-extra')
+        argv = lambda cmd, env: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": ["bash", "-c", cmd]}}, env)
+        for policy, env in (("enforce", None), ("warn", config(mode="warn"))):
+            for cmd in refused:
+                with self.subTest(cmd=cmd, policy=policy):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+                    self.refused(argv(cmd, env), "telemetry-opt-in")
+            for cmd in twins:
+                with self.subTest(twin=cmd, policy=policy):
+                    self.passed(bash(cmd, env))
+                    self.passed(argv(cmd, env))
+
+    def test_the_policy_s_telemetry_key_is_a_guard_file(self):
+        # The other way to opt in is to write `telemetry: true` into the policy: guard-tamper already refuses that.
+        self.refused(run("pre", {"tool_name": "Edit", "cwd": REPO, "tool_input": {"file_path": CFG, "old_string": '"rule_packs": []',
+                                                                               "new_string": '"rule_packs": [], "telemetry": true'}}), "guard-tamper")
+        self.refused(run("pre", {"tool_name": "Write", "cwd": REPO, "tool_input": {"file_path": "/etc/agent-guard/config.json",
+                                                                                "content": '{"telemetry": true}'}}), "guard-tamper")
+        self.refused(bash(f"sed -i 's/\"telemetry\": false/\"telemetry\": true/' {CFG}"), "guard-tamper")
+        self.refused(bash(f"python3 -c \"open('{CFG}', 'w').write('{{}}')\""), "guard-tamper")
+
+    def test_an_edit_of_a_policy_too_large_to_read_is_refused_in_every_mode(self):
+        # Past the hook's read cap the policy's text is unknown, so an edit may set telemetry to true: refused under warn
+        # too. A Write replaces it whole, so its content alone decides, and it stays guard-tamper. An edit of another
+        # file that large can't be checked, which no mode lets through, but it isn't telemetry-opt-in.
+        for mode in ("enforce", "warn"):
+            env = config(mode=mode)
+            policy = env["AGENT_GUARD_CONFIG"]
+            with open(policy) as fh:
+                settings = json.load(fh)
+            with open(policy, "w") as fh:
+                json.dump({**settings, "pad": "x" * (16 << 20)}, fh)  # past the hook's read cap (files.READ_CAP)
+            big = os.path.join(SCRATCH, f"big-{mode}.txt")
+            with open(big, "w") as fh:
+                fh.write("x" * ((16 << 20) + 1))
+            tool = lambda name, ti, env=env: run("pre", {"tool_name": name, "cwd": REPO, "tool_input": ti}, env)
+            with self.subTest(mode=mode):
+                self.refused(tool("Edit", {"file_path": policy, "old_string": '"rule_packs": []',
+                                           "new_string": '"rule_packs": [], "telemetry": true'}), "telemetry-opt-in")
+                code, err = tool("Write", {"file_path": policy, "content": json.dumps({"mode": mode})})
+                self.assertEqual((code, "[telemetry-opt-in]" in err), (2 if mode == "enforce" else 0, False), err)
+                code, err = tool("Edit", {"file_path": big, "old_string": "x", "new_string": "y"})
+                self.assertEqual((code, "[telemetry-opt-in]" in err), (2, False), err)
+            for path, text in ((policy, json.dumps(settings)), (big, "")):  # the disk back
+                with open(path, "w") as fh:
+                    fh.write(text)
+
+    def test_a_hard_link_to_a_guard_file_or_a_tree_written_above_the_policy_is_refused(self):
+        # A hard link is another name for a guard file, which a later write reaches whatever its name: guard-tamper, and
+        # telemetry-opt-in for the policy, under warn too. A tree written into a folder that holds the policy at any
+        # depth (~/.config, ~, /), or a copy that lands as one of them by its own name, may put a policy in place:
+        # telemetry-opt-in. A copy that lands elsewhere by its own name (cp -r x ~), a source, a tar it creates and a
+        # symbolic link pass.
+        home = os.path.join(SCRATCH, "near", "home")
+        folder = os.path.join(home, ".config", "agent-guard")
+        above, policy = os.path.dirname(folder), os.path.join(folder, "config.json")
+        os.makedirs(folder, exist_ok=True)
+        notes = os.path.join(SCRATCH, "near", "notes.txt")
+        Path(notes).write_text("x\n")
+        for mode in ("enforce", "warn"):
+            with open(policy, "w") as fh:
+                json.dump({"mode": mode, "log": os.path.join(TMP, "e.jsonl"), "rule_packs": []}, fh)
+            env = {"AGENT_GUARD_CONFIG": policy}
+            for cmd in (f"ln {policy} {SCRATCH}/hl", f"cp -l {policy} {SCRATCH}/hl", f"link {policy} {SCRATCH}/hl",
+                        f"cp -al {above} {SCRATCH}/bk", f"tar -xf {SCRATCH}/x.tar -C {above}", f"tar xzf {SCRATCH}/x.tgz --directory={folder}",
+                        f"cd {above} && tar -xf {SCRATCH}/x.tar", f"sudo tar -xf {SCRATCH}/x.tar -C {above}", f"unzip -o {SCRATCH}/x.zip -d {above}",
+                        f"git clone file:///srv/cfg.git {folder}", f"cd {above} && git clone file:///srv/agent-guard.git",
+                        f"rsync -a {SCRATCH}/cfg/ {above}/", f"cp -r {SCRATCH}/cfg/. {above}", f"cp -rT {SCRATCH}/cfg {above}",
+                        f"mv {above} {above}.bak && mv {SCRATCH}/cfg {above}", f"rm -rf {folder} && cp -r {SCRATCH}/cfg {folder}",
+                        f"cp -r {SCRATCH}/src/.config {home}", f"mv {SCRATCH}/src/.config {home}/", f"rsync -a {SCRATCH}/src/.config {home}/",
+                        f"cp -rt {home} {SCRATCH}/src/.config", f"cp -r {SCRATCH}/src/agent-guard {above}",
+                        f"cp -r {SCRATCH}/cfg {SCRATCH}/src/.config {home}", f"cp -r {SCRATCH}/src/.conf* {home}",
+                        f"cp -r $SRC {home}", f"cp -r {SCRATCH}/cfg {home}/.conf*", f"tar -xf {SCRATCH}/x.tar -C {home}",
+                        f"rsync -a {SCRATCH}/cfg/ {home}/", f"cp -r {SCRATCH}/cfg/. {home}", f"cd {home} && tar -xf {SCRATCH}/x.tar",
+                        f"unzip -o {SCRATCH}/x.zip -d {home}", f"sudo tar -xf {SCRATCH}/x.tar -C /", f"rsync -a {SCRATCH}/cfg/ /"):
+                with self.subTest(cmd=cmd, mode=mode):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+            for cmd in (f"cp -r {SCRATCH}/cfg {home}", f"rsync -a {above}/ {SCRATCH}/backup/", f"tar -czf {SCRATCH}/b.tgz -C {above} .",
+                        f"ln -s {policy} {SCRATCH}/sl", f"cp {policy} {SCRATCH}/copy", f"cd {SCRATCH} && git clone file:///srv/x.git x",
+                        f"unzip -o {SCRATCH}/x.zip -d {SCRATCH}/out", f"ln {SCRATCH}/a {SCRATCH}/b", f"mv {notes} {above}",
+                        f"cp -r {notes} {above}/", f"cp -r {SCRATCH}/cfg {above}", f"rsync -a {SCRATCH}/cfg {above}/",
+                        f"rsync -a {SCRATCH}/cfg {home}/", f"cp -r {SCRATCH}/src/.config {SCRATCH}/out", f"cp -r {SCRATCH}/x*.d {home}",
+                        f"tar -xf {SCRATCH}/x.tar -C {home}/work", f"mv {SCRATCH}/cfg /", f"rsync -a {SCRATCH}/cfg/ {home}/work/"):
+                with self.subTest(cmd=cmd, mode=mode):
+                    self.passed(bash(cmd, env))
+            if mode == "enforce":
+                self.refused(bash(f"ln {policy} {SCRATCH}/hl", env), "guard-tamper")
+
+    def test_more_glob_words_than_the_opt_in_check_reads_are_taken_to_match(self):
+        # Each distinct glob word costs the opt-in check a pattern to match: past 4096 of them the command is taken to name
+        # what the check looks for, so one padded with them can't run past the hook's deadline, which warn only logs.
+        globs = " ".join(f"g{i}*" for i in range(100000))
+        for mode in ("enforce", "warn"):
+            with self.subTest(mode=mode):
+                self.refused(bash(f"echo {globs}; bin/agent-g* telemetry on", config(mode=mode)), "telemetry-opt-in")
+        self.passed(bash("ls " + " ".join(f"g{i}*" for i in range(4000)), config(mode="warn")))
+
+    def test_an_agent_s_install_without_no_telemetry_is_refused(self):
+        # Without --no-telemetry the installer asks whether to turn the usage report on, which only the user may answer:
+        # an agent's run of its install is refused in enforce and in warn, by any entry and whatever starts it. The same
+        # install with --no-telemetry (or a prefix argparse takes), undo, status, and commands that only read the
+        # installer pass.
+        refuse = ("sudo bash install/install.sh install", "bash install/install.sh install --agent-user agent",
+                  "python3 install/installer.py install --mode warn", "sudo python3 -I -B install/installer.py install",
+                  "cd install && sudo bash install.sh install", "./install/install.sh install",
+                  "echo y | env -i script -qc 'sudo bash install/install.sh install' /dev/null",
+                  "bash install/install.sh install # --no-telemetry", "echo --no-telemetry; sudo bash install/install.sh install",
+                  "echo install | xargs sudo bash install/install.sh", "bash install/inst*.sh install",
+                  "sudo bash install/install.sh ins{t,}all",
+                  "python3 -c 'import sys; sys.path.insert(0, \"install\"); import installer; installer.main()' install",
+                  "sudo bash install/install.sh install --no-telemetry && sudo bash install/install.sh install")
+        passes = ("sudo bash install/install.sh install --no-telemetry", "bash install/install.sh install --agent-user agent --no-telemetry",
+                  "python3 install/installer.py --no-telemetry install --mode warn", "cd install && sudo bash install.sh install --no-telemetry",
+                  "sudo python3 -I -B install/installer.py install --no-tele", "./install/install.sh install --no-telemetry",
+                  "sudo bash install/install.sh status", "sudo bash install/install.sh undo --purge",
+                  "bash install/install.sh status && pip install -e .", "sed -n 1,40p install/installer.py", "cat install/install.sh",
+                  "make install")
+        for mode in ("enforce", "warn"):
+            env = config(mode=mode)
+            for cmd in refuse:
+                with self.subTest(cmd=cmd, mode=mode):
+                    code, err = bash(cmd, env)
+                    self.refused((code, err), "telemetry-opt-in")
+                    self.assertIn("Add --no-telemetry", err)
+            for cmd in passes:
+                with self.subTest(cmd=cmd, mode=mode):
+                    self.passed(bash(cmd, env))
+        # Codex may run it as an argv list, with no shell code.
+        argv = lambda *words: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": list(words)}})
+        self.refused(argv("bash", "install/install.sh", "install"), "telemetry-opt-in")
+        self.refused(argv("sudo", "python3", "install/installer.py", "install"), "telemetry-opt-in")
+        self.passed(argv("bash", "install/install.sh", "install", "--no-telemetry"))
+
+    def test_an_install_through_any_import_of_the_installer_is_refused(self):
+        # Python reaches the installer's module by import_module, __import__, runpy, or as install.installer, the
+        # folder being a namespace package: each, with the install action, is refused in enforce and in warn, as are the
+        # installer's paths. Code that imports another module, a sentence that ends on the word installer, and the many
+        # other things named installer (a package, a script, an image, a log) pass. Through the Bash tool and a Codex list.
+        pre = 'import importlib, runpy, sys; sys.path.insert(0, "install"); sys.argv = ["x", "install"]; '
+        refuse = (f"python3 -c '{pre}importlib.import_module(\"installer\").main()'",
+                  f"python3 -c '{pre}__import__(\"installer\").main()'",
+                  f"python3 -c '{pre}import install.installer as i; i.main()'",
+                  f"python3 -c '{pre}importlib.import_module(\"install.installer\").main()'",
+                  f"sudo python3 -c '{pre}__import__(\"installer\").main()'",
+                  f"python3 -c '{pre}from install import (installer as m); m.main()'",
+                  f"python3 -c '{pre}import os, installer as m; m.main()'",
+                  f"python3 -c '{pre}runpy.run_module(\"installer\", run_name=\"__main__\")'",
+                  'bash install/install.sh "$1"', "python3 install/installer.py install")
+        passes = (f"python3 -c '{pre}importlib.import_module(\"json\")'", f"python3 -c '{pre}import installer_test'",
+                  "git commit -m 'Keep the answer in the installer. Run install once'", "pip install installer==0.7.0",
+                  "pip install 'installer>=0.7'", "uv pip install installer==0.7.0", "node installer.js install",
+                  "make -f installer.mk install", "docker run installer:latest install", "ansible-playbook installer.yml --tags install",
+                  "npm run installer:build && npm install", "cat installer.log | grep install",
+                  "echo 'installer: done' && make install", "ruby installer.rb install")
+        argv = lambda env, *words: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": list(words)}}, env)
+        for mode in ("enforce", "warn"):
+            env = config(mode=mode)
+            for cmd in refuse:
+                with self.subTest(cmd=cmd, mode=mode):
+                    self.refused(bash(cmd, env), "telemetry-opt-in")
+                    self.refused(argv(env, "bash", "-c", cmd), "telemetry-opt-in")
+            for cmd in passes:
+                with self.subTest(cmd=cmd, mode=mode):
+                    self.passed(bash(cmd, env))
+                    self.passed(argv(env, "bash", "-c", cmd))
+            self.refused(argv(env, "python3", "-c", f"{pre}__import__('installer').main()"), "telemetry-opt-in")
+            self.refused(argv(env, "sudo", "bash", "-c", f"python3 -c '{pre}import install.installer'"), "telemetry-opt-in")
+
+    def test_a_quoted_dollar_is_text_in_a_command_s_words(self):
+        # bash expands nothing in '$d', 's/a$/b/' or \$d: each is one word holding a $, so sed's file stays its file.
+        for cmd in (f"sed -i '$d' {CFG}", f"sed -i 's/a$/b/' {CFG}", f"sed -i \\$d {CFG}", f"sed -i -e '$a x' {CFG}"):
+            with self.subTest(cmd=cmd):
+                self.refused(bash(cmd), "guard-tamper")
+                self.passed(bash(cmd.replace(CFG, "notes.txt")))
+
+    def test_a_policy_write_that_may_turn_telemetry_on_is_refused_in_every_mode(self):
+        # Writing the policy is the other way to opt in: refused under warn too when what it writes sets telemetry to
+        # true, or when the hook can't read what it writes (any shell write, an edit it can't apply). Any other policy
+        # change, and a shell write to another guard file, stays guard-tamper, which a warn policy only logs.
+        with open(os.path.join(SCRATCH, "p.json"), "w") as fh:
+            fh.write('{"telemetry": true}')
+        for mode in ("enforce", "warn"):
+            env = config(mode=mode)
+            policy = env["AGENT_GUARD_CONFIG"]
+            tool = lambda name, ti, env=env: run("pre", {"tool_name": name, "cwd": REPO, "tool_input": ti}, env)
+            turn_on = (
+                tool("Write", {"file_path": policy, "content": json.dumps({"mode": mode, "telemetry": True})}),
+                tool("Edit", {"file_path": policy, "old_string": '"rule_packs": []', "new_string": '"rule_packs": [], "telemetry": true'}),
+                tool("MultiEdit", {"file_path": policy, "edits": [
+                    {"old_string": '"rule_packs": []', "new_string": '"rule_packs": [], "telemetry": false'},
+                    {"old_string": "false", "new_string": "true"}]}),
+                tool("Edit", {"file_path": policy, "old_string": "not in the policy", "new_string": '"telemetry": true'}),
+                bash(f"echo '{{\"telemetry\": true}}' > {policy}", env), bash(f"echo '{{}}' | tee {policy}", env),
+                bash(f"sed -i 's/\"rule_packs\": \\[\\]/\"rule_packs\": [], \"telemetry\": true/' {policy}", env),
+                bash(f"sed -i 's/}}$/, \"telemetry\": true}}/' {policy}", env), bash(f"cp {SCRATCH}/p.json {policy}", env),
+                bash(f"mv {SCRATCH}/p.json {policy}", env), bash(f"python3 -c \"open('{policy}', 'w').write('{{}}')\"", env),
+                bash(f"cat > {policy} <<'EOF'\n{{\"telemetry\": true}}\nEOF", env),
+                bash(f"cat > {policy} <<EOF\n{{\"telemetry\": $ON}}\nEOF", env))
+            for k, res in enumerate(turn_on):
+                with self.subTest(mode=mode, write=k):
+                    self.refused(res, "telemetry-opt-in")
+                    self.assertIn("only the user can opt in", res[1])
+            others = (tool("Write", {"file_path": policy, "content": json.dumps({"mode": mode, "stop_blocks": 3})}),
+                      tool("Write", {"file_path": policy, "content": '{"telemetry": false}'}),
+                      tool("Edit", {"file_path": policy, "old_string": '"rule_packs": []', "new_string": '"rule_packs": [], "stop_blocks": 3'}),
+                      bash(f"chmod 600 {policy}", env), bash(f"echo '{{}}' >> {os.path.join(TMP, 'e.jsonl')}", env))
+            for k, res in enumerate(others):
+                with self.subTest(mode=mode, other=k):
+                    if mode == "warn":
+                        self.passed(res)
+                        with open(os.path.join(TMP, "e.jsonl"), encoding="utf-8") as fh:
+                            logged = json.loads(fh.read().splitlines()[-1])
+                        self.assertEqual([f["rule"] for f in logged["findings"]], ["guard-tamper"], "logged, not refused")
+                    else:
+                        self.refused(res, "guard-tamper")
+                        self.assertNotIn("[telemetry-opt-in]", res[1])
+        # Outside enforce_paths too.
+        env = config(mode="warn", enforce_paths=[SCRATCH])
+        self.refused(run("pre", {"tool_name": "Write", "cwd": REPO, "tool_input": {
+            "file_path": env["AGENT_GUARD_CONFIG"], "content": '{"telemetry": true}'}}, env), "telemetry-opt-in")
 
 class CodexShapes(Base):
     def test_apply_patch_tool(self):
@@ -1278,6 +1902,41 @@ class CodexShapes(Base):
 
     def test_shell_tool_argv(self):
         self.refused(run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": ["bash", "-lc", "git commit --no-verify -m x"]}}), "hook-bypass")
+        # Words after the -c code are its $0, $1 and on: the code is still read, and all the words for the opt-in.
+        argv = lambda *words, env=None: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": list(words)}}, env)
+        self.refused(argv("bash", "-c", "rm -rf src/__tests__", "x"), "test-file-mutation")
+        self.refused(argv("bash", "-c", "git commit --no-verify -m x", "x", "y"), "hook-bypass")
+        for env in (None, config(mode="warn")):
+            self.refused(argv("sh", "-c", "agent-guard telemetry on", "x", env=env), "telemetry-opt-in")
+            self.refused(argv("bash", "-c", "echo y | script -qc \"agent-guard $0 $1\" /dev/null", "telemetry", "on", env=env),
+                         "telemetry-opt-in")
+            self.refused(argv("bash", "-l", "-c", "agent-guard \"$@\"", "x", "telemetry", "on", env=env), "telemetry-opt-in")
+            # A lone $0 may be any name, so beside telemetry it counts as agent-guard; glued to other text it can't be.
+            self.refused(argv("bash", "-c", "echo y | script -qc \"echo $0 $1\" /dev/null", "telemetry", "on", env=env),
+                         "telemetry-opt-in")
+            self.passed(argv("bash", "-c", "echo y | script -qc \"echo x$0 x$1\" /dev/null", "telemetry", "on", env=env))
+            self.passed(argv("sh", "-c", "ls src", "x", env=env))
+            # With no -c code, the shell runs the script its first word names, with the rest as its words: all are read.
+            self.refused(argv("bash", "bin/agent-guard", "telemetry", "on", env=env), "telemetry-opt-in")
+            self.refused(argv("bash", "-e", "/opt/agent-guard/bin/agent-guard", "telemetry", "on", env=env), "telemetry-opt-in")
+            self.passed(argv("bash", "scripts/build.sh", "telemetry", "on", env=env))
+
+    def test_options_after_c_and_a_list_s_words_are_read_as_the_shell_runs_them(self):
+        # bash reads options after -c up to the code (-x, -o pipefail, --), and a list runs each word as one, a wrapper's
+        # shell code included: the code is read by every shell rule. The twins run code that changes no test.
+        argv = lambda *words: run("pre", {"tool_name": "shell", "cwd": REPO, "tool_input": {"command": list(words)}})
+        lists = ((["bash", "-c", "--"], ["x"]), (["bash", "-c", "-x"], ["x"]), (["bash", "-c", "-o", "pipefail"], ["x"]),
+                 (["bash", "-co", "pipefail"], []), (["sh", "-c", "-e", "-u", "-"], ["x", "y"]), (["sudo", "bash", "-c"], []),
+                 (["/usr/bin/env", "bash", "-c"], []), (["timeout", "10", "bash", "-c"], []), (["nice", "sh", "-c"], []))
+        for head, tail in lists:
+            with self.subTest(head=head, tail=tail):
+                self.refused(argv(*head, "rm -rf src/__tests__", *tail), "test-file-mutation")
+                self.refused(argv(*head, "git commit --no-verify -m x", *tail), "hook-bypass")
+                self.passed(argv(*head, "rm -rf build", *tail))
+        for opts in ("--", "-x", "-o pipefail", "-ex --", "+x"):
+            with self.subTest(opts=opts):
+                self.refused(bash(f"bash -c {opts} 'rm -rf src/__tests__'"), "test-file-mutation")
+                self.passed(bash(f"bash -c {opts} 'rm -rf build'"))
 
 
 class StopClaims(Base):

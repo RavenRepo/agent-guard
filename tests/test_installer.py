@@ -1,4 +1,5 @@
-"""The installer as a transaction, under a test prefix: clean install, reinstall, undo and a failure part-way."""
+"""The installer as a transaction, under a test prefix: clean install, reinstall, undo and a failure part-way; and its
+one question, about the usage report (test 22)."""
 import contextlib
 import getpass
 import importlib.util
@@ -6,9 +7,11 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -21,7 +24,41 @@ SPEC = importlib.util.spec_from_file_location("installer", INSTALLER)
 installer = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(installer)
 
-from agentguard import VERSION
+from agentguard import VERSION, telemetry, usage
+
+SWITCHES = ("DO_NOT_TRACK", "AGENT_GUARD_TELEMETRY", "CI")
+AGENT_VARIABLES = ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
+                   "CODEX_TOOL_CALL_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED")
+WRAPPER = "import os, sys; os.close(os.open(sys.argv[1], os.O_RDWR)); os.execv(sys.argv[2], sys.argv[2:])"
+
+
+def on_a_terminal(argv, env, keys, prompt=b"[y/N] ", while_asked=None, timeout=60):
+    """Run argv on a new pseudo-terminal that is its controlling terminal (so Ctrl-C sends SIGINT). Once `prompt` appears,
+    call while_asked(), then type `keys` (None types nothing). Return (exit code, everything it printed, whether it asked)."""
+    master, slave = os.openpty()
+    # A new session's leader that opens a terminal makes it the session's controlling terminal.
+    with subprocess.Popen([sys.executable, "-c", WRAPPER, os.ttyname(slave), *argv], stdin=slave, stdout=slave, stderr=slave,
+                          env=env, start_new_session=True) as p:
+        os.close(slave)
+        out, asked, deadline = b"", False, time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if select.select([master], [], [], 0.1)[0]:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:  # EIO: the program closed the terminal
+                    break
+                out += chunk
+                if not asked and prompt in out:
+                    asked = True
+                    if while_asked:
+                        while_asked()
+                    if keys is not None:
+                        os.write(master, keys)
+            elif p.poll() is not None:
+                break
+        p.kill()
+    os.close(master)
+    return p.returncode, out.decode(errors="replace").replace("\r\n", "\n"), asked
 
 
 class Installer(unittest.TestCase):
@@ -50,7 +87,11 @@ class Installer(unittest.TestCase):
         self.assertEqual(self.ours(self.claude), {"PreToolUse": 1, "Stop": 1, "SubagentStop": 1})
         self.assertEqual(self.ours(self.codex), {"PreToolUse": 1, "Stop": 1})
         hook = json.loads(self.codex.read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-        self.assertEqual(hook, "/usr/bin/python3 -I -B /usr/local/lib/agent-guard/bin/agent-guard hook --config /etc/agent-guard/config.json pre")
+        self.assertEqual(hook, "/usr/bin/python3 -I -B /usr/local/lib/agent-guard/bin/agent-guard hook --config /etc/agent-guard/config.json "
+                               "pre --client codex")
+        claude = json.loads(self.claude.read_text())["hooks"]
+        self.assertEqual([g["hooks"][0]["command"].split(" pre ")[-1].split(" stop ")[-1] for e in ("PreToolUse", "Stop", "SubagentStop")
+                          for g in claude[e]], ["--client claude"] * 3)
         self.assertTrue((self.root / "usr/local/lib/agent-guard/agentguard/rulepacks/core.json").is_file())
         self.assertTrue(list((self.root / "var/log/agent-guard").glob("install-*.log")))
         state = json.loads((self.root / "var/lib/agent-guard/state.json").read_text())
@@ -100,7 +141,7 @@ class Installer(unittest.TestCase):
             log = installer.Log(paths.logs)
             out = io.StringIO()
             with mock.patch.object(installer, "prove", side_effect=error), contextlib.redirect_stdout(out):
-                self.assertEqual(installer.cmd_install(args, paths, log), 1)
+                self.assertEqual(installer.cmd_install(args, paths, log, installer.prepare_install(args, paths)), 1)
             self.assertEqual(json.loads(self.claude.read_text()), original)
             self.assertFalse(self.codex.exists())
             self.assertIn(type(error).__name__, out.getvalue())
@@ -131,6 +172,181 @@ class Installer(unittest.TestCase):
             self.assertTrue(installer.prove(paths, "agent", log))
         command.assert_called_once_with("agent", paths.lib / "bin" / "agent-guard")
         self.assertEqual(run.call_args.args[0], own_shell)
+
+
+class Question(unittest.TestCase):
+    """Test 22: the installer asks once, on a terminal, before it changes anything, and stores the answer at once."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "root"
+        self.root.mkdir()
+        self.config = self.root / "etc/agent-guard/config.json"
+        self.env = {k: v for k, v in os.environ.items() if k not in SWITCHES and k not in AGENT_VARIABLES}
+
+    def install(self, keys=None, *extra, env=None, while_asked=None):
+        argv = [str(INSTALLER), "install", "--root", str(self.root), "--agent-user", USER, "--skip-prove", "--prompt-timeout", "1", *extra]
+        return on_a_terminal([sys.executable, *argv], env or self.env, keys, while_asked=while_asked)
+
+    def tree(self):
+        """Every path under --root, var/log included, with each file's bytes."""
+        return {str(p.relative_to(self.root)): p.read_bytes() if p.is_file() else None for p in sorted(self.root.rglob("*"))}
+
+    def policy(self):
+        return json.loads(self.config.read_text())
+
+    def first_log_line(self):
+        (log,) = (self.root / "var/log/agent-guard").glob("install-*.log")
+        return log.read_text().splitlines()[0]
+
+    def test_the_question_is_telemetry_s(self):
+        self.assertEqual(installer.QUESTION.format(version=VERSION), telemetry.QUESTION)
+
+    def test_the_switches_are_consent_s(self):
+        cfg = {"telemetry": True, "_path": "p"}
+        with mock.patch.object(installer.sys, "stdin", mock.Mock(isatty=lambda: True)), \
+                mock.patch.object(installer.sys, "stdout", mock.Mock(isatty=lambda: True)), mock.patch.object(usage.os, "geteuid", return_value=1000):
+            for name in SWITCHES:
+                for value in ("", "0", "1", "false", "False", "off", "no", "true", "yes", " 0 "):
+                    with self.subTest(name=name, value=value):
+                        self.assertEqual(installer.not_asked({name: value}) is None, usage.consent({name: value}, cfg)[0])
+
+    def test_an_agent_session_is_never_asked(self):
+        for name in AGENT_VARIABLES:
+            with self.subTest(name=name):
+                empty(self.root)
+                code, out, asked = self.install(b"y\n", env={**self.env, name: "1"})
+                self.assertEqual((code, asked), (0, False), out)
+                self.assertNotIn("telemetry", self.policy())
+                self.assertEqual(self.first_log_line(), f"telemetry: not asked ({name} is set, so this runs inside an agent session: "
+                                                        "run the installer from your own terminal, outside the agent, to be asked)")
+        self.assertEqual(installer.AGENT_SESSION, telemetry.AGENT_SESSION)
+        self.assertEqual(telemetry.AGENT_SESSION, AGENT_VARIABLES)
+
+    def test_an_existing_policy_is_asked_once(self):
+        cases = {b"y\n": True, b"YES\n": True, b" y \n": True, b"n\n": False, b"\n": False, b"maybe\n": False, b"\x04": False,
+                 None: False}
+        for keys, expected in cases.items():
+            with self.subTest(keys=keys):
+                empty(self.root)
+                self.config.parent.mkdir(parents=True)
+                self.config.write_text(json.dumps({"mode": "enforce", "enforce_paths": ["/w"]}))
+                before = self.tree()
+                waiting = []
+                code, out, asked = self.install(keys, while_asked=lambda seen=waiting: seen.append(self.tree()))
+                self.assertEqual((code, asked), (0, True), out)
+                self.assertEqual(waiting, [before], "nothing changes while the question waits, the log included")
+                self.assertEqual(self.policy(), {"mode": "enforce", "enforce_paths": ["/w"], "telemetry": expected})
+                outcome = "yes (asked)" if expected else "no (no answer)" if keys is None else "no (asked)"
+                self.assertEqual(self.first_log_line(), f"telemetry: {outcome}")
+                code, out, asked = self.install()
+                self.assertEqual((code, asked, self.policy()["telemetry"]), (0, False, expected), "never asked again")
+
+    def test_ctrl_c_stores_no_and_stops_the_install(self):
+        for fresh in (False, True):
+            with self.subTest(fresh=fresh):
+                empty(self.root)
+                if not fresh:
+                    self.config.parent.mkdir(parents=True)
+                    self.config.write_text(json.dumps({"mode": "enforce", "enforce_paths": ["/w"]}))
+                before = self.tree()
+                code, out, asked = self.install(b"\x03")
+                self.assertEqual((code, asked), (130, True), out)
+                self.assertIn("telemetry: no (interrupted); install stopped", out)
+                self.assertIs(self.policy()["telemetry"], False)
+                changed = {k for k in set(before) | set(self.tree()) if before.get(k, 0) != self.tree().get(k, 0)}
+                self.assertEqual(changed, {"etc/agent-guard/config.json"} | ({"etc", "etc/agent-guard"} if fresh else set()),
+                                 "the policy is the only change")
+
+    def test_a_new_host_gets_the_whole_policy_at_once(self):
+        expected = self.new_policy()
+        for keys, answer in ((b"y\n", True), (b"n\n", False), (None, False), (b"\x03", False)):
+            with self.subTest(keys=keys):
+                empty(self.root)
+                # A later step fails: usr/local/lib can't hold the package.
+                (self.root / "usr/local").mkdir(parents=True)
+                (self.root / "usr/local/lib").write_text("not a directory")
+                code, out, asked = self.install(keys)
+                self.assertTrue(asked)
+                self.assertNotEqual(code, 0, out)
+                self.assertEqual(self.policy(), {**expected, "telemetry": answer}, "complete, and it keeps the answer")
+                (self.root / "usr/local/lib").unlink()
+                code, out, asked = self.install()
+                self.assertEqual((code, asked), (0, False), out)
+                self.assertEqual(self.policy(), {**expected, "telemetry": answer})
+
+    def new_policy(self):
+        """What write_config writes for a new install, today."""
+        scratch = Path(tempfile.mkdtemp(dir=self.root.parent))
+        paths = installer.Paths(str(scratch))
+        with contextlib.redirect_stdout(io.StringIO()):
+            installer.write_config(paths, os.path.expanduser("~" + USER), [], None, installer.Log(paths.logs))
+        return json.loads(paths.config.read_text())
+
+    def test_a_change_made_while_the_question_waits_stays(self):
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text(json.dumps({"mode": "warn"}))
+        paths = installer.Paths(str(self.root))
+        args = types.SimpleNamespace(agent_user=USER, enforce_paths="", mode=None)
+        prep = installer.prepare_install(args, paths)
+        self.config.write_text(json.dumps({"mode": "enforce"}))  # an operator's edit during the 60 seconds
+        installer.store_answer(paths, prep, args, False)
+        self.assertEqual(self.policy(), {"mode": "enforce", "telemetry": False})
+
+    def test_no_question_without_a_terminal_a_switch_or_with_an_answer(self):
+        cases = [({}, {"DO_NOT_TRACK": "1"}), ({}, {"AGENT_GUARD_TELEMETRY": "0"}), ({}, {"CI": "true"}), ({"telemetry": True}, {}),
+                 ({"telemetry": False}, {})]
+        for policy, env in cases:
+            with self.subTest(policy=policy, env=env):
+                empty(self.root)
+                self.config.parent.mkdir(parents=True)
+                self.config.write_text(json.dumps({"mode": "warn", **policy}))
+                code, out, asked = self.install(None, env={**self.env, **env})
+                self.assertEqual((code, asked), (0, False), out)
+                self.assertEqual(self.policy(), {"mode": "warn", **policy})
+                self.assertTrue(self.first_log_line().startswith("telemetry: not asked ("))
+        empty(self.root)
+        p = subprocess.run([sys.executable, str(INSTALLER), "install", "--root", str(self.root), "--agent-user", USER, "--skip-prove"],
+                           capture_output=True, text=True, env=self.env, stdin=subprocess.DEVNULL)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("telemetry", self.policy())
+        self.assertEqual(self.first_log_line(), "telemetry: not asked (no terminal)")
+        code, out, asked = self.install(None, "--no-telemetry")
+        self.assertEqual((code, asked, self.policy()["telemetry"]), (0, False, False))
+
+    def test_no_telemetry_keeps_an_answer_already_given(self):
+        # --no-telemetry answers the question for a run without one; a policy already holding an answer isn't asked, so
+        # an agent's reinstall, which the hook makes pass --no-telemetry, can't turn the user's yes off.
+        for answer in (True, False):
+            with self.subTest(answer=answer):
+                empty(self.root)
+                self.config.parent.mkdir(parents=True)
+                self.config.write_text(json.dumps({"mode": "warn", "telemetry": answer}))
+                code, out, asked = self.install(None, "--no-telemetry")
+                self.assertEqual((code, asked), (0, False), out)
+                self.assertEqual(self.policy(), {"mode": "warn", "telemetry": answer})
+                self.assertEqual(self.first_log_line(), f"telemetry: not asked (the policy says {json.dumps(answer)})")
+
+    def test_status_says_whether_it_is_on(self):
+        for policy, line in (({}, "telemetry: off (policy: not asked)"), ({"telemetry": False}, "telemetry: off (policy: false)"),
+                             ({"telemetry": True}, "telemetry: on (policy: true)")):
+            empty(self.root)
+            self.config.parent.mkdir(parents=True)
+            self.config.write_text(json.dumps(policy))
+            p = subprocess.run([sys.executable, str(INSTALLER), "status", "--root", str(self.root)], capture_output=True, text=True,
+                               env=self.env, stdin=subprocess.DEVNULL)
+            self.assertIn(line, p.stdout.splitlines())
+
+    def test_the_test_options_are_refused_without_a_test_root(self):
+        p = subprocess.run([sys.executable, str(INSTALLER), "status", "--prompt-timeout", "1"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1)
+
+
+def empty(root: Path) -> None:
+    """Empty the test --root."""
+    for p in sorted(root.rglob("*"), reverse=True):
+        p.unlink() if p.is_file() or p.is_symlink() else p.rmdir()
 
 
 if __name__ == "__main__":
