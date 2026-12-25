@@ -337,6 +337,15 @@ class Installer(unittest.TestCase):
         self.assertEqual(self.run_installer("undo").returncode, 0)
         self.assertEqual(status(), [current.format(0)])
 
+    def test_status_warns_about_bytecode_with_no_source_beside_it(self):
+        self.assertEqual(self.run_installer("install").returncode, 0)
+        package = self.root / "usr/local/lib/agent-guard/agentguard"
+        compiled = Path(importlib.util.cache_from_source(package / "rules.py")).read_bytes()
+        for name in ("extra.pyc", "rules.pyc"):  # rules.py sits beside rules.pyc, and Python loads the .py
+            (package / name).write_bytes(compiled)
+        warnings = [line for line in self.run_installer("status").stdout.splitlines() if line.startswith("bytecode WARNING")]
+        self.assertEqual(warnings, ["bytecode WARNING: Python runs these without checking them against their source: agentguard/extra.pyc"])
+
     def test_undo_removes_the_bytecode(self):
         lib = self.root / "usr/local/lib/agent-guard"
         self.assertEqual(self.run_installer("install").returncode, 0)

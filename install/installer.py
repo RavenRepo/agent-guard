@@ -277,7 +277,10 @@ def bytecode(lib: Path) -> list[str]:
             unchecked.append(str(pyc.relative_to(lib)))  # timestamp or unchecked-hash: Python doesn't hash the source
         else:
             ignored.append(str(source.relative_to(lib)))
-    loose = [str(p.relative_to(lib)) for p in sorted(lib.rglob("*")) if "__pycache__" in p.parts
+    # Outside __pycache__, Python loads a .pyc as it is when no .py sits beside it.
+    unchecked += [str(p.relative_to(lib)) for p in sorted(lib.rglob("*.pyc"))
+                  if "__pycache__" not in p.parts and not p.with_suffix(".py").exists()]
+    loose =[str(p.relative_to(lib)) for p in sorted(lib.rglob("*")) if "__pycache__" in p.parts
              and (p.lstat().st_uid != os.geteuid() or p.lstat().st_mode & 0o022)]  # root's, except under a test --root
     lines = [f"bytecode: {current} of {len(sources)} modules current for {sys.implementation.cache_tag}, checked against their "
              "source on every import" + (f"; compiled from source on every call, as their bytecode doesn't match: {', '.join(ignored)}"
