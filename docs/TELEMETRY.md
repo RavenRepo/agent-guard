@@ -50,7 +50,7 @@ An environment variable acts on the processes started with it, so set it where y
 - **Exit 0** means no telemetry byte will leave for that policy.
 - **Exit 1** means telemetry is off, but a send that started earlier hadn't ended. At most that one report may still leave. Run `agent-guard telemetry off` again to confirm.
 
-For a system policy, run `sudo /usr/local/lib/agent-guard/bin/agent-guard telemetry off`. It turns the report off for every agent user on the host and waits for running sends to end; each agent user's own `agent-guard telemetry off` deletes their folder. `off` never contacts the server, so it works offline.
+For a system policy, run `sudo /usr/bin/python3 -I -B /usr/local/lib/agent-guard/bin/agent-guard telemetry off`, the interpreter and options the hooks use. It turns the report off for every agent user on the host and waits for running sends to end; each agent user's own `agent-guard telemetry off` deletes their folder. `off` never contacts the server, so it works offline.
 
 ## What is sent
 

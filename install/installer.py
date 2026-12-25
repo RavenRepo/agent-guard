@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Install, prove, inspect and undo agent-guard on one host.
 
-  sudo python3 install/installer.py install --agent-user dev --enforce-paths /home/dev/work:/home/dev/repos
-  sudo python3 install/installer.py status
-  sudo python3 install/installer.py undo [--purge]
+  sudo /usr/bin/python3 -I -B install/installer.py install --agent-user dev --enforce-paths /home/dev/work:/home/dev/repos
+  sudo /usr/bin/python3 -I -B install/installer.py status
+  sudo /usr/bin/python3 -I -B install/installer.py undo [--purge]
+(as install/install.sh runs it: the interpreter the hooks use, so the bytecode is compiled for it).
 
 Install first asks, once and on a terminal only, whether to send the usage report (docs/TELEMETRY.md). It asks before
 it changes anything, its log included, and stores the answer in the policy at once.
 
 Install is a transaction:
-- it stages the package in a root-owned directory and installs from there;
+- it stages the package's own files (its Python source, its rule pack and the launcher) in a root-owned directory and
+  installs from there, compiled to checked-hash bytecode as root (the hooks run with -B, so they never write any);
 - it records each registration file's original content, or its absence, the first time it touches it (a reinstall
   never overwrites that record);
 - it writes every file atomically;
@@ -23,19 +25,28 @@ registration file it created when nothing else is left in it.
 from __future__ import annotations
 
 import argparse
+import compileall
 import datetime as _dt
+import fnmatch
 import hashlib
+import importlib.util
 import json
 import os
 import pwd
+import py_compile
 import re
 import select
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent.parent
+# What the package ships, by folder of the checkout (pyproject.toml's package and package data, and the launcher). The
+# installer copies only these, as regular files, and compiles the bytecode itself. Names starting with a dot aren't
+# part of the package and are skipped.
+SHIPPED = {"agentguard": "*.py", "agentguard/rulepacks": "*.json", "bin": "agent-guard"}
 MARK = "agent-guard"
 HOOK_EVENTS = {
     "claude": [("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit|Bash", "pre"), ("Stop", None, "stop"), ("SubagentStop", None, "stop")],
@@ -166,20 +177,90 @@ def manifest(folder: Path) -> dict[str, str]:
     return out
 
 
+def shipped_kind(rel: str) -> str | None:
+    """What the package ships at this path of the checkout ("agentguard/rules.py"): "folder" for a folder on the way to
+    one SHIPPED names, "file" for a file name SHIPPED admits there, None for anything else. A name that starts with a
+    dot is never part of the package."""
+    if rel.rpartition("/")[2].startswith("."):
+        return None
+    if any(folder == rel or folder.startswith(rel + "/") for folder in SHIPPED):
+        return "folder"
+    folder, _, name = rel.rpartition("/")
+    return "file" if folder in SHIPPED and fnmatch.fnmatchcase(name, SHIPPED[folder]) else None
+
+
+def copy_folder(folder_fd: int, rel: str, target: Path) -> int:
+    """Copy what the package ships from the folder open at folder_fd (rel: its path in the package) to the new folder
+    target, as content only: this process makes each folder 0755 and each file 0644, whatever the source's modes, owner
+    or attributes. An entry is opened without following a link, and its type is checked on the descriptor it is read
+    from. An entry the package ships that is not of its kind stops the install; any other entry stays behind and is
+    counted. Returns that count."""
+    os.mkdir(target, 0o755)
+    left = 0
+    for name in sorted(os.listdir(folder_fd)):
+        sub = f"{rel}/{name}"
+        kind = shipped_kind(sub)
+        if kind is None:
+            left += 1
+            continue
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder_fd)
+        except OSError as exc:
+            raise RuntimeError(f"{sub} can't be opened as a {kind} of the package: {exc.strerror}") from exc
+        try:
+            mode = os.fstat(fd).st_mode
+            if kind == "folder" and stat.S_ISDIR(mode):
+                left += copy_folder(fd, sub, target / name)
+            elif kind == "file" and stat.S_ISREG(mode):
+                with os.fdopen(fd, "rb", closefd=False) as src:
+                    data = src.read()
+                with os.fdopen(os.open(target / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644),
+                               "wb") as out:
+                    out.write(data)
+            else:
+                raise RuntimeError(f"{sub} is not a regular {kind}, as the package's {kind}s are")
+        finally:
+            os.close(fd)
+    return left
+
+
+def copy_package(source: Path, dest: Path) -> int:
+    """Copy what the package ships from source, a checkout or a staged copy, into the folder dest (see copy_folder)."""
+    left = 0
+    for part in ("agentguard", "bin"):
+        fd = os.open(source / part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            left += copy_folder(fd, part, dest / part)
+        finally:
+            os.close(fd)
+    return left
+
+
 def install_package(paths: Paths, stamp: str, log: Log) -> dict[str, str]:
     staging = paths.state / f"staging-{stamp}"
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True)
-    for part in ("agentguard", "bin"):
-        shutil.copytree(SOURCE / part, staging / part, ignore=shutil.ignore_patterns("__pycache__"))
-    staged = manifest(staging)
     fresh = paths.lib.with_name("agent-guard.new")
-    shutil.rmtree(fresh, ignore_errors=True)
-    shutil.copytree(staging, fresh)
-    if manifest(fresh) != staged:
-        raise RuntimeError("the installed copy differs from the staged copy")
-    for p in fresh.rglob("*"):
-        os.chmod(p, 0o755 if p.is_dir() or p.name == "agent-guard" else 0o644)
+    for folder in (staging, fresh):
+        shutil.rmtree(folder, ignore_errors=True)
+    try:
+        for folder in (staging, fresh):
+            folder.mkdir(0o755, parents=True)
+        left = copy_package(SOURCE, staging)
+        staged = manifest(staging)
+        copy_package(staging, fresh)
+        if manifest(fresh) != staged:
+            raise RuntimeError("the installed copy differs from the staged copy")
+        # Bytecode made here, as root, in the root-owned tree, is the only bytecode the hooks load: none comes from the
+        # checkout (see SHIPPED), and the hooks run with -B, so they never write any. Checked-hash: Python hashes the
+        # source on every import and compiles the source itself when the .pyc doesn't match it, so a stale .pyc can't
+        # decide.
+        if not compileall.compile_dir(fresh / "agentguard", quiet=1, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH):
+            raise RuntimeError("the installed copy does not compile")
+        for p in (fresh, *fresh.rglob("*")):  # after the compile: this also sets the bytecode's modes
+            os.chmod(p, 0o755 if p.is_dir() or p.name == "agent-guard" else 0o644)
+    except BaseException:  # nothing of this run stays, and the live install, untouched so far, stays as it was
+        for folder in (staging, fresh):
+            shutil.rmtree(folder, ignore_errors=True)
+        raise
     old = paths.lib.with_name("agent-guard.old")
     shutil.rmtree(old, ignore_errors=True)
     if paths.lib.exists():
@@ -187,8 +268,40 @@ def install_package(paths: Paths, stamp: str, log: Log) -> dict[str, str]:
     os.replace(fresh, paths.lib)
     shutil.rmtree(old, ignore_errors=True)
     shutil.rmtree(staging, ignore_errors=True)
-    log("installed", paths.lib, f"({len(staged)} files)")
+    log("installed", paths.lib, f"({len(staged)} files; {left} other entries in the checkout's package folders not copied)")
     return staged
+
+
+def bytecode(lib: Path) -> list[str]:
+    """What this interpreter (the hooks', /usr/bin/python3, when run by install.sh) does with the installed bytecode, read
+    from the disk: the modules it loads from a .pyc that matches their source, the ones it compiles from source instead,
+    and bytecode it would run without checking it against its source, or that someone other than root could change."""
+    sources = sorted((lib / "agentguard").rglob("*.py"))
+    current, ignored, unchecked = 0, [], []
+    for source in sources:
+        pyc = Path(importlib.util.cache_from_source(source))
+        if not pyc.is_file():
+            continue
+        head = pyc.read_bytes()[:16]
+        if head == importlib.util.MAGIC_NUMBER + b"\3\0\0\0" + importlib.util.source_hash(source.read_bytes()):
+            current += 1
+        elif head[:8] in (importlib.util.MAGIC_NUMBER + b"\0\0\0\0", importlib.util.MAGIC_NUMBER + b"\1\0\0\0"):
+            unchecked.append(str(pyc.relative_to(lib)))  # timestamp or unchecked-hash: Python doesn't hash the source
+        else:
+            ignored.append(str(source.relative_to(lib)))
+    # Outside __pycache__, Python loads a .pyc as it is when no .py sits beside it.
+    unchecked += [str(p.relative_to(lib)) for p in sorted(lib.rglob("*.pyc"))
+                  if "__pycache__" not in p.parts and not p.with_suffix(".py").exists()]
+    loose =[str(p.relative_to(lib)) for p in sorted(lib.rglob("*")) if "__pycache__" in p.parts
+             and (p.lstat().st_uid != os.geteuid() or p.lstat().st_mode & 0o022)]  # root's, except under a test --root
+    lines = [f"bytecode: {current} of {len(sources)} modules current for {sys.implementation.cache_tag}, checked against their "
+             "source on every import" + (f"; compiled from source on every call, as their bytecode doesn't match: {', '.join(ignored)}"
+                                         if ignored else "")]
+    if unchecked:
+        lines.append(f"bytecode WARNING: Python runs these without checking them against their source: {', '.join(unchecked)}")
+    if loose:
+        lines.append(f"bytecode WARNING: not owned by root, or writable by group or others: {', '.join(loose)}")
+    return lines
 
 
 def new_policy(paths: Paths, agent_home: str, enforce_paths: list[str], mode: str | None) -> dict:
@@ -313,11 +426,16 @@ def cmd_install(args, paths: Paths, log: Log, prep) -> int:
     # Each command names its client (hook pre --client codex), so the usage report can tell the two apart.
     plan = {c: registration(read_text(paths.registrations[c]), c, hook) for c in paths.registrations}
     before = write_registrations(paths, plan, log)
+    # Each folder the install makes or writes in ends 0755, whatever made it: another umask, or an earlier install's.
+    for folder in (paths.etc, paths.rules_d, paths.state, *(target.parent for target in paths.registrations.values())):
+        os.chmod(folder, 0o755)
     try:
         proved = args.skip_prove or prove(paths, args.agent_user, log)
     except Exception as exc:  # a proof that times out or can't start proves nothing either
         log(f"activation proof raised {type(exc).__name__}: {exc}")
         proved = False
+    for line in bytecode(paths.lib):  # as the proof's hook calls left it
+        log(line)
     if not proved:
         log("activation proof FAILED: rolling back the registrations")
         restore(paths, before, log)
@@ -344,6 +462,10 @@ def cmd_undo(args, paths: Paths, log: Log) -> int:
         else:
             atomic_write(target, json.dumps(data, indent=2) + "\n")
             log("cleaned", target)
+    caches = sorted(paths.lib.rglob("__pycache__"))
+    for cache in caches:
+        shutil.rmtree(cache)
+    log("removed the bytecode from", paths.lib, f"({len(caches)} folders)")
     if args.purge:
         for p in (paths.lib, paths.etc, paths.state):
             shutil.rmtree(p, ignore_errors=True)
@@ -362,10 +484,13 @@ def cmd_status(args, paths: Paths, log: Log) -> int:
     log(f"mode: {cfg.get('mode', 'not configured')}; enforce paths: {cfg.get('enforce_paths')}")
     setting = json.dumps(cfg["telemetry"]) if "telemetry" in cfg else "not asked"
     log(f"telemetry: {'on' if cfg.get('telemetry') is True else 'off'} (policy: {setting})")
+    for line in bytecode(paths.lib):
+        log(line)
     return 0
 
 
 def main() -> int:
+    os.umask(0o022)  # what every file and folder the installer makes starts from, whatever the caller's umask
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("action", choices=["install", "undo", "status"])
     p.add_argument("--agent-user", default="dev")
