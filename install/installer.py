@@ -236,19 +236,26 @@ def install_package(paths: Paths, stamp: str, log: Log) -> dict[str, str]:
     fresh = paths.lib.with_name("agent-guard.new")
     for folder in (staging, fresh):
         shutil.rmtree(folder, ignore_errors=True)
-        folder.mkdir(0o755, parents=True)
-    left = copy_package(SOURCE, staging)
-    staged = manifest(staging)
-    copy_package(staging, fresh)
-    if manifest(fresh) != staged:
-        raise RuntimeError("the installed copy differs from the staged copy")
-    # Bytecode made here, as root, in the root-owned tree, is the only bytecode the hooks load: none comes from the
-    # checkout (see SHIPPED), and the hooks run with -B, so they never write any. Checked-hash: Python hashes the
-    # source on every import and compiles the source itself when the .pyc doesn't match it, so a stale .pyc can't decide.
-    if not compileall.compile_dir(fresh / "agentguard", quiet=1, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH):
-        raise RuntimeError("the installed copy does not compile")
-    for p in (fresh, *fresh.rglob("*")):  # after the compile: this also sets the bytecode's modes
-        os.chmod(p, 0o755 if p.is_dir() or p.name == "agent-guard" else 0o644)
+    try:
+        for folder in (staging, fresh):
+            folder.mkdir(0o755, parents=True)
+        left = copy_package(SOURCE, staging)
+        staged = manifest(staging)
+        copy_package(staging, fresh)
+        if manifest(fresh) != staged:
+            raise RuntimeError("the installed copy differs from the staged copy")
+        # Bytecode made here, as root, in the root-owned tree, is the only bytecode the hooks load: none comes from the
+        # checkout (see SHIPPED), and the hooks run with -B, so they never write any. Checked-hash: Python hashes the
+        # source on every import and compiles the source itself when the .pyc doesn't match it, so a stale .pyc can't
+        # decide.
+        if not compileall.compile_dir(fresh / "agentguard", quiet=1, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH):
+            raise RuntimeError("the installed copy does not compile")
+        for p in (fresh, *fresh.rglob("*")):  # after the compile: this also sets the bytecode's modes
+            os.chmod(p, 0o755 if p.is_dir() or p.name == "agent-guard" else 0o644)
+    except BaseException:  # nothing of this run stays, and the live install, untouched so far, stays as it was
+        for folder in (staging, fresh):
+            shutil.rmtree(folder, ignore_errors=True)
+        raise
     old = paths.lib.with_name("agent-guard.old")
     shutil.rmtree(old, ignore_errors=True)
     if paths.lib.exists():

@@ -203,6 +203,27 @@ class Installer(unittest.TestCase):
                           and b"not from the checkout" in p.read_bytes()]
                 self.assertEqual(copied, [])
 
+    def test_a_failed_install_leaves_the_live_install_and_nothing_else(self):
+        self.assertEqual(self.run_installer("install").returncode, 0)
+        lib = self.root / "usr/local/lib/agent-guard"
+        live = installer.manifest(lib)
+        for failure in ("copy", "compile"):
+            with self.subTest(failure=failure):
+                checkout = self.checkout()
+                if failure == "copy":  # a folder where the package has a file
+                    (checkout / "agentguard" / "rulepacks" / "core.json").unlink()
+                    (checkout / "agentguard" / "rulepacks" / "core.json").mkdir()
+                else:
+                    with open(checkout / "agentguard" / "files.py", "a", encoding="utf-8") as fh:
+                        fh.write("\ndef unfinished(:\n")
+                p = self.run_installer("install", installer_file=checkout / "install" / "installer.py")
+                self.assertNotEqual(p.returncode, 0)
+                self.assertEqual(installer.manifest(lib), live)
+                self.assertEqual(sorted(p.name for p in lib.parent.iterdir()), ["agent-guard"], "no agent-guard.new or .old")
+                self.assertEqual(list((self.root / "var/lib/agent-guard").glob("staging-*")), [])
+                code, trace = self.hook_runner(lib)()
+                self.assertEqual(code, 2, trace[-2000:])
+
     def test_every_folder_ends_with_its_mode_whatever_the_umask(self):
         modes = {"usr/local/lib/agent-guard": 0o755, "etc/agent-guard": 0o755, "etc/agent-guard/rules.d": 0o755, "etc/claude-code": 0o755,
                  "etc/codex": 0o755, "var/lib/agent-guard": 0o755, "var/log/agent-guard": 0o750, "etc/agent-guard/config.json": 0o644,
