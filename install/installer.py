@@ -9,8 +9,8 @@ Install first asks, once and on a terminal only, whether to send the usage repor
 it changes anything, its log included, and stores the answer in the policy at once.
 
 Install is a transaction:
-- it stages the package in a root-owned directory and installs from there, compiled to checked-hash bytecode as root
-  (the hooks run with -B, so they never write any);
+- it stages the package's own files (its Python source, its rule pack and the launcher) in a root-owned directory and
+  installs from there, compiled to checked-hash bytecode as root (the hooks run with -B, so they never write any);
 - it records each registration file's original content, or its absence, the first time it touches it (a reinstall
   never overwrites that record);
 - it writes every file atomically;
@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import compileall
 import datetime as _dt
+import fnmatch
 import hashlib
 import importlib.util
 import json
@@ -40,6 +41,9 @@ import sys
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent.parent
+# What the package ships, by folder of the checkout (pyproject.toml's package and package data, and the launcher). The
+# installer copies only these, as regular files, and compiles the bytecode itself.
+SHIPPED = {"agentguard": "*.py", "agentguard/rulepacks": "*.json", "bin": "agent-guard"}
 MARK = "agent-guard"
 HOOK_EVENTS = {
     "claude": [("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit|Bash", "pre"), ("Stop", None, "stop"), ("SubagentStop", None, "stop")],
@@ -170,20 +174,38 @@ def manifest(folder: Path) -> dict[str, str]:
     return out
 
 
+def ships(path: Path) -> bool:
+    """Whether the package ships this path of the checkout: a regular file SHIPPED names, or a folder on the way to one."""
+    rel = path.relative_to(SOURCE).as_posix()
+    if path.is_symlink():
+        return False
+    if path.is_dir():
+        return any(folder == rel or folder.startswith(rel + "/") for folder in SHIPPED)
+    folder, _, name = rel.rpartition("/")
+    return path.is_file() and folder in SHIPPED and fnmatch.fnmatchcase(name, SHIPPED[folder])
+
+
 def install_package(paths: Paths, stamp: str, log: Log) -> dict[str, str]:
     staging = paths.state / f"staging-{stamp}"
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
+    left: list[str] = []
+
+    def ignore(folder: str, names: list[str]) -> list[str]:
+        out = [name for name in names if not ships(Path(folder, name))]
+        left.extend(out)
+        return out
+
     for part in ("agentguard", "bin"):
-        shutil.copytree(SOURCE / part, staging / part, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(SOURCE / part, staging / part, ignore=ignore)
     staged = manifest(staging)
     fresh = paths.lib.with_name("agent-guard.new")
     shutil.rmtree(fresh, ignore_errors=True)
     shutil.copytree(staging, fresh)
     if manifest(fresh) != staged:
         raise RuntimeError("the installed copy differs from the staged copy")
-    # Bytecode made here, as root, in the root-owned tree, is the only bytecode the hooks load: the checkout's
-    # __pycache__ is never copied, and the hooks run with -B, so they never write any. Checked-hash: Python hashes the
+    # Bytecode made here, as root, in the root-owned tree, is the only bytecode the hooks load: none comes from the
+    # checkout (see SHIPPED), and the hooks run with -B, so they never write any. Checked-hash: Python hashes the
     # source on every import and compiles the source itself when the .pyc doesn't match it, so a stale .pyc can't decide.
     if not compileall.compile_dir(fresh / "agentguard", quiet=1, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH):
         raise RuntimeError("the installed copy does not compile")
@@ -196,7 +218,7 @@ def install_package(paths: Paths, stamp: str, log: Log) -> dict[str, str]:
     os.replace(fresh, paths.lib)
     shutil.rmtree(old, ignore_errors=True)
     shutil.rmtree(staging, ignore_errors=True)
-    log("installed", paths.lib, f"({len(staged)} files)")
+    log("installed", paths.lib, f"({len(staged)} files; {len(left)} other entries in the checkout's package folders not copied)")
     return staged
 
 

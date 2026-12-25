@@ -2,6 +2,7 @@
 one question, about the usage report (test 22)."""
 import contextlib
 import getpass
+import importlib.machinery
 import importlib.util
 import io
 import json
@@ -77,11 +78,63 @@ class Installer(unittest.TestCase):
         return subprocess.run([sys.executable, str(installer_file), *args, "--root", str(self.root), "--agent-user", USER, "--skip-prove"],
                               capture_output=True, text=True, env={**os.environ, "PYTHONWARNINGS": "error::ResourceWarning"}, umask=umask)
 
-    def test_install_compiles_the_package_in_the_root_owned_tree_only(self):
-        # From a checkout that holds unchecked bytecode of other source, under a umask that lets anyone write.
+    def checkout(self) -> Path:
+        """A copy of the checkout, without bytecode, to install from."""
         checkout = Path(tempfile.mkdtemp(dir=self.root))
         for part in ("agentguard", "bin", "install"):
             shutil.copytree(ROOT / part, checkout / part, ignore=shutil.ignore_patterns("__pycache__"))
+        return checkout
+
+    def hook_runner(self, lib: Path):
+        """A function that runs lib's hook as the registrations do, plus -v (Python then says where each module's code
+        came from), on a Write the core rules refuse in enforce mode, and returns its exit code and stderr."""
+        tmp = Path(tempfile.mkdtemp(dir=self.root))
+        policy = tmp / "policy.json"
+        policy.write_text(json.dumps({"mode": "enforce", "rule_packs": [], "log": str(tmp / "log"), "state_dir": str(tmp / "state")}))
+        subprocess.run(["git", "init", "-q", str(tmp / "repo")], check=True)
+        event = json.dumps({"tool_name": "Write", "cwd": str(tmp / "repo"),
+                            "tool_input": {"file_path": str(tmp / "repo" / "a.ts"), "content": "export const x = y as any;\n"}})
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}, "HOME": str(tmp), "DO_NOT_TRACK": "1"}
+
+        def decide():
+            p = subprocess.run([sys.executable, "-I", "-B", "-v", str(lib / "bin" / "agent-guard"), "hook", "pre", "--config", str(policy)],
+                               input=event, capture_output=True, text=True, env=env)
+            return p.returncode, p.stderr
+        return decide
+
+    def test_install_copies_only_the_packages_own_files(self):
+        checkout = self.checkout()
+        extra = [checkout / "agentguard" / f"extra{importlib.machinery.EXTENSION_SUFFIXES[0]}", checkout / "agentguard" / "extra.pth",
+                 checkout / "agentguard" / "extra.pyc", checkout / "agentguard" / "notes.txt", checkout / "agentguard" / "rulepacks" / "notes.txt",
+                 checkout / "agentguard" / "extra" / "mod.py", checkout / "bin" / "notes.txt"]
+        for path in extra:
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"x\n")
+        (checkout / "agentguard" / "link.py").symlink_to(checkout / "agentguard" / "hook.py")
+        p = self.run_installer("install", installer_file=checkout / "install" / "installer.py")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lib = Path(os.path.realpath(self.root)) / "usr/local/lib/agent-guard"
+        installed = {f.relative_to(lib) for f in lib.rglob("*") if f.is_file() and "__pycache__" not in f.parts}
+        shipped = {f.relative_to(ROOT) for f in (*(ROOT / "agentguard").glob("*.py"), *(ROOT / "agentguard" / "rulepacks").glob("*.json"),
+                                                  ROOT / "bin" / "agent-guard")}
+        self.assertEqual(installed, shipped)
+        # Each entry left behind counts once: the extra folder, not the file in it, and the link.
+        self.assertIn(f"; {len(extra) + 1} other entries in the checkout's package folders not copied)", p.stdout)
+        code, trace = self.hook_runner(lib)()
+        self.assertEqual(code, 2, trace[-2000:])
+
+    def test_shipped_names_every_file_of_the_package(self):
+        # A new kind of package file goes into installer.SHIPPED, as into pyproject.toml's package data, or the system
+        # install leaves it out.
+        for part in ("agentguard", "bin"):
+            for path in sorted((ROOT / part).rglob("*")):
+                if path.is_file() and "__pycache__" not in path.parts:
+                    with self.subTest(path=str(path.relative_to(ROOT))):
+                        self.assertTrue(installer.ships(path))
+
+    def test_install_compiles_the_package_in_the_root_owned_tree_only(self):
+        # From a checkout that holds unchecked bytecode of other source, under a umask that lets anyone write.
+        checkout = self.checkout()
         stray = Path(importlib.util.cache_from_source(checkout / "agentguard" / "hook.py"))
         variant = checkout / "allow.py"
         variant.write_text("def run(kind, config_file=None):\n    return 0\n")
@@ -109,17 +162,7 @@ class Installer(unittest.TestCase):
         original = source.read_bytes()
         allow_all = original + b"\n\ndef run(kind, config_file=None):  # every tool call passes\n    return 0\n"
         tmp = Path(tempfile.mkdtemp(dir=self.root))
-        policy = tmp / "policy.json"
-        policy.write_text(json.dumps({"mode": "enforce", "rule_packs": [], "log": str(tmp / "log"), "state_dir": str(tmp / "state")}))
-        subprocess.run(["git", "init", "-q", str(tmp / "repo")], check=True)
-        event = json.dumps({"tool_name": "Write", "cwd": str(tmp / "repo"),
-                            "tool_input": {"file_path": str(tmp / "repo" / "a.ts"), "content": "export const x = y as any;\n"}})
-        env = {**{k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}, "HOME": str(tmp), "DO_NOT_TRACK": "1"}
-
-        def decide():  # as the registrations run the hook, with -v: Python then says where each module's code came from
-            p = subprocess.run([sys.executable, "-I", "-B", "-v", str(lib / "bin" / "agent-guard"), "hook", "pre", "--config", str(policy)],
-                               input=event, capture_output=True, text=True, env=env)
-            return p.returncode, p.stderr
+        decide = self.hook_runner(lib)
 
         def bytecode():
             return {p: p.read_bytes() for p in sorted(lib.rglob("*")) if p.is_file() and "__pycache__" in p.parts}
