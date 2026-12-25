@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Install, prove, inspect and undo agent-guard on one host.
 
-  sudo python3 install/installer.py install --agent-user dev --enforce-paths /home/dev/work:/home/dev/repos
-  sudo python3 install/installer.py status
-  sudo python3 install/installer.py undo [--purge]
+  sudo /usr/bin/python3 -I -B install/installer.py install --agent-user dev --enforce-paths /home/dev/work:/home/dev/repos
+  sudo /usr/bin/python3 -I -B install/installer.py status
+  sudo /usr/bin/python3 -I -B install/installer.py undo [--purge]
+(as install/install.sh runs it: the interpreter the hooks use, so the bytecode is compiled for it).
 
 Install first asks, once and on a terminal only, whether to send the usage report (docs/TELEMETRY.md). It asks before
 it changes anything, its log included, and stores the answer in the policy at once.

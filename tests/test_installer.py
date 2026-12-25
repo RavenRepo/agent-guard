@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import py_compile
+import re
 import select
 import shutil
 import stat
@@ -366,6 +367,16 @@ class Installer(unittest.TestCase):
             (package / name).write_bytes(compiled)
         warnings = [line for line in self.run_installer("status").stdout.splitlines() if line.startswith("bytecode WARNING")]
         self.assertEqual(warnings, ["bytecode WARNING: Python runs these without checking them against their source: agentguard/extra.pyc"])
+
+    def test_the_documented_root_commands_run_python_as_the_hooks_do(self):
+        # As root, the installer and the installed launcher run as install.sh and the hooks run them, /usr/bin/python3 -I -B:
+        # another python3 compiles for another interpreter, and without -B Python may write bytecode into the install.
+        texts = [ROOT / "README.md", ROOT / "SECURITY.md", *sorted((ROOT / "docs").glob("*.md")), ROOT / "site" / "index.html",
+                 INSTALLER, ROOT / "install" / "install.sh"]
+        commands = [(path.name, line.strip()) for path in texts for line in path.read_text(encoding="utf-8").splitlines()
+                    if re.search(r"\bsudo\b.*(bin/agent-guard|installer\.py)", line)]
+        self.assertGreaterEqual(len(commands), 4)
+        self.assertEqual([c for c in commands if "/usr/bin/python3 -I -B " not in c[1] and "install.sh" not in c[1]], [])
 
     def test_undo_removes_the_bytecode(self):
         lib = self.root / "usr/local/lib/agent-guard"

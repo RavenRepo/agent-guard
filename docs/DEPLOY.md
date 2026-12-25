@@ -2,7 +2,7 @@
 
 ## Before the first install
 
-1. **Review the version you install.** The installer runs as root, and the hooks run in every agent session, so read that release first. See [Verifying what you install](../SECURITY.md#verifying-what-you-install).
+1. **Review the version you install.** The installer runs as root, and the hooks run in every agent session, so read that release first. See [Verifying what you install](../SECURITY.md#verifying-what-you-install). Install from a checkout the agent user can't write, such as a clone of the release tag in a folder owned by root: the installer runs as root from that checkout and copies the package from it.
 2. **Check the host.**
    - `/usr/bin/python3` (3.10+), `git` and `sudo` are needed.
    - Both clients, `claude` and `codex`, on the agent user's login `PATH`: the installer runs the proof with `sudo -i`, in that user's own shell as a non-interactive login shell, so a `PATH` set in a startup file that shell reads for a login counts (such as zsh's `~/.zshenv`, or Bash's `~/.profile` when there is no `~/.bash_profile`), and one set only for interactive shells doesn't. An account whose shell is `nologin`, `false`, missing or not executable is proved in a Bash login shell instead. The installer runs `agent-guard prove --installed` for both, and rolls back the registrations if either is missing. It has no option to prove one client, so it can't complete on a host with only one of them.
@@ -49,7 +49,7 @@ The log is written to `/var/log/agent-guard/install-<time>.log`, which only admi
 | `sudo bash install/install.sh status` | Shows the registrations, the effective mode, whether telemetry is on, and how many modules load from bytecode that matches their source. It warns about bytecode Python would run without that check, or that someone other than root could change. The install log ends with the same bytecode lines. |
 | `sudo bash install/install.sh undo` | Removes only agent-guard's entries. It deletes a registration file that agent-guard created once nothing else is left in it, and keeps other hooks. It also removes the installed bytecode. |
 | `undo --purge` | Also removes the package, the policy and the state, including the telemetry answer. Each agent user's `~/.local/state/agent-guard/telemetry` stays, like the event log. `agent-guard telemetry off`, run as that user, prints its install id and deletes it. |
-| `sudo /usr/local/lib/agent-guard/bin/agent-guard telemetry off` | Turns the usage report off for every agent user on this host. It exits 0 once no send is still running (it waits up to 25 seconds), and 1 if it couldn't confirm that. |
+| `sudo /usr/bin/python3 -I -B /usr/local/lib/agent-guard/bin/agent-guard telemetry off` | Turns the usage report off for every agent user on this host. It exits 0 once no send is still running (it waits up to 25 seconds), and 1 if it couldn't confirm that. |
 
 ## Configuration
 
