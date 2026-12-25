@@ -44,7 +44,8 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent.parent
 # What the package ships, by folder of the checkout (pyproject.toml's package and package data, and the launcher). The
-# installer copies only these, as regular files, and compiles the bytecode itself.
+# installer copies only these, as regular files, and compiles the bytecode itself. Names starting with a dot aren't
+# part of the package and are skipped.
 SHIPPED = {"agentguard": "*.py", "agentguard/rulepacks": "*.json", "bin": "agent-guard"}
 MARK = "agent-guard"
 HOOK_EVENTS = {
@@ -178,7 +179,10 @@ def manifest(folder: Path) -> dict[str, str]:
 
 def shipped_kind(rel: str) -> str | None:
     """What the package ships at this path of the checkout ("agentguard/rules.py"): "folder" for a folder on the way to
-    one SHIPPED names, "file" for a file name SHIPPED admits there, None for anything else."""
+    one SHIPPED names, "file" for a file name SHIPPED admits there, None for anything else. A name that starts with a
+    dot is never part of the package."""
+    if rel.rpartition("/")[2].startswith("."):
+        return None
     if any(folder == rel or folder.startswith(rel + "/") for folder in SHIPPED):
         return "folder"
     folder, _, name = rel.rpartition("/")

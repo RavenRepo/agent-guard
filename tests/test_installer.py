@@ -126,6 +126,23 @@ class Installer(unittest.TestCase):
         code, trace = self.hook_runner(lib)()
         self.assertEqual(code, 2, trace[-2000:])
 
+    def test_names_starting_with_a_dot_are_skipped(self):
+        # Not part of the package, whatever they are: skipped and counted, never installed, and they never stop the install.
+        checkout = self.checkout()
+        outside = Path(tempfile.mkdtemp(dir=self.root)) / "outside.py"
+        outside.write_text("x = 1\n", encoding="utf-8")
+        package = checkout / "agentguard"
+        (package / ".#hook.py").symlink_to("nobody@example.invalid.1:0")  # an editor's lock: a link to nothing
+        (package / ".#rules.py").symlink_to(outside)
+        (package / ".hidden.py").write_text("x = 1\n", encoding="utf-8")
+        (package / ".hook.py.swp").write_bytes(b"x\n")
+        (package / "rulepacks" / ".core.json").write_text("{}\n", encoding="utf-8")
+        p = self.run_installer("install", installer_file=checkout / "install" / "installer.py")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("; 5 other entries in the checkout's package folders not copied)", p.stdout)
+        lib = Path(os.path.realpath(self.root)) / "usr/local/lib/agent-guard"
+        self.assertEqual(sorted(str(f.relative_to(lib)) for f in lib.rglob(".*")), [])
+
     def test_shipped_names_every_file_of_the_package(self):
         # A new kind of package file goes into installer.SHIPPED, as into pyproject.toml's package data, or the system
         # install leaves it out.
