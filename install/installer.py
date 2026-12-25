@@ -36,6 +36,7 @@ import py_compile
 import re
 import select
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -174,34 +175,71 @@ def manifest(folder: Path) -> dict[str, str]:
     return out
 
 
-def ships(path: Path) -> bool:
-    """Whether the package ships this path of the checkout: a regular file SHIPPED names, or a folder on the way to one."""
-    rel = path.relative_to(SOURCE).as_posix()
-    if path.is_symlink():
-        return False
-    if path.is_dir():
-        return any(folder == rel or folder.startswith(rel + "/") for folder in SHIPPED)
+def shipped_kind(rel: str) -> str | None:
+    """What the package ships at this path of the checkout ("agentguard/rules.py"): "folder" for a folder on the way to
+    one SHIPPED names, "file" for a file name SHIPPED admits there, None for anything else."""
+    if any(folder == rel or folder.startswith(rel + "/") for folder in SHIPPED):
+        return "folder"
     folder, _, name = rel.rpartition("/")
-    return path.is_file() and folder in SHIPPED and fnmatch.fnmatchcase(name, SHIPPED[folder])
+    return "file" if folder in SHIPPED and fnmatch.fnmatchcase(name, SHIPPED[folder]) else None
+
+
+def copy_folder(folder_fd: int, rel: str, target: Path) -> int:
+    """Copy what the package ships from the folder open at folder_fd (rel: its path in the package) to the new folder
+    target, as content only: this process makes each folder 0755 and each file 0644, whatever the source's modes, owner
+    or attributes. An entry is opened without following a link, and its type is checked on the descriptor it is read
+    from. An entry the package ships that is not of its kind stops the install; any other entry stays behind and is
+    counted. Returns that count."""
+    os.mkdir(target, 0o755)
+    left = 0
+    for name in sorted(os.listdir(folder_fd)):
+        sub = f"{rel}/{name}"
+        kind = shipped_kind(sub)
+        if kind is None:
+            left += 1
+            continue
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder_fd)
+        except OSError as exc:
+            raise RuntimeError(f"{sub} can't be opened as a {kind} of the package: {exc.strerror}") from exc
+        try:
+            mode = os.fstat(fd).st_mode
+            if kind == "folder" and stat.S_ISDIR(mode):
+                left += copy_folder(fd, sub, target / name)
+            elif kind == "file" and stat.S_ISREG(mode):
+                with os.fdopen(fd, "rb", closefd=False) as src:
+                    data = src.read()
+                with os.fdopen(os.open(target / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644),
+                               "wb") as out:
+                    out.write(data)
+            else:
+                raise RuntimeError(f"{sub} is not a regular {kind}, as the package's {kind}s are")
+        finally:
+            os.close(fd)
+    return left
+
+
+def copy_package(source: Path, dest: Path) -> int:
+    """Copy what the package ships from source, a checkout or a staged copy, into the folder dest (see copy_folder)."""
+    left = 0
+    for part in ("agentguard", "bin"):
+        fd = os.open(source / part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            left += copy_folder(fd, part, dest / part)
+        finally:
+            os.close(fd)
+    return left
 
 
 def install_package(paths: Paths, stamp: str, log: Log) -> dict[str, str]:
     staging = paths.state / f"staging-{stamp}"
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True)
-    left: list[str] = []
-
-    def ignore(folder: str, names: list[str]) -> list[str]:
-        out = [name for name in names if not ships(Path(folder, name))]
-        left.extend(out)
-        return out
-
-    for part in ("agentguard", "bin"):
-        shutil.copytree(SOURCE / part, staging / part, ignore=ignore)
-    staged = manifest(staging)
     fresh = paths.lib.with_name("agent-guard.new")
-    shutil.rmtree(fresh, ignore_errors=True)
-    shutil.copytree(staging, fresh)
+    for folder in (staging, fresh):
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(0o755, parents=True)
+    left = copy_package(SOURCE, staging)
+    staged = manifest(staging)
+    copy_package(staging, fresh)
     if manifest(fresh) != staged:
         raise RuntimeError("the installed copy differs from the staged copy")
     # Bytecode made here, as root, in the root-owned tree, is the only bytecode the hooks load: none comes from the
@@ -209,7 +247,7 @@ def install_package(paths: Paths, stamp: str, log: Log) -> dict[str, str]:
     # source on every import and compiles the source itself when the .pyc doesn't match it, so a stale .pyc can't decide.
     if not compileall.compile_dir(fresh / "agentguard", quiet=1, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH):
         raise RuntimeError("the installed copy does not compile")
-    for p in fresh.rglob("*"):  # after the compile: this also sets the bytecode's modes, whatever root's umask
+    for p in (fresh, *fresh.rglob("*")):  # after the compile: this also sets the bytecode's modes
         os.chmod(p, 0o755 if p.is_dir() or p.name == "agent-guard" else 0o644)
     old = paths.lib.with_name("agent-guard.old")
     shutil.rmtree(old, ignore_errors=True)
@@ -218,7 +256,7 @@ def install_package(paths: Paths, stamp: str, log: Log) -> dict[str, str]:
     os.replace(fresh, paths.lib)
     shutil.rmtree(old, ignore_errors=True)
     shutil.rmtree(staging, ignore_errors=True)
-    log("installed", paths.lib, f"({len(staged)} files; {len(left)} other entries in the checkout's package folders not copied)")
+    log("installed", paths.lib, f"({len(staged)} files; {left} other entries in the checkout's package folders not copied)")
     return staged
 
 
@@ -373,6 +411,9 @@ def cmd_install(args, paths: Paths, log: Log, prep) -> int:
     # Each command names its client (hook pre --client codex), so the usage report can tell the two apart.
     plan = {c: registration(read_text(paths.registrations[c]), c, hook) for c in paths.registrations}
     before = write_registrations(paths, plan, log)
+    # Each folder the install makes or writes in ends 0755, whatever made it: another umask, or an earlier install's.
+    for folder in (paths.etc, paths.rules_d, paths.state, *(target.parent for target in paths.registrations.values())):
+        os.chmod(folder, 0o755)
     try:
         proved = args.skip_prove or prove(paths, args.agent_user, log)
     except Exception as exc:  # a proof that times out or can't start proves nothing either
@@ -434,6 +475,7 @@ def cmd_status(args, paths: Paths, log: Log) -> int:
 
 
 def main() -> int:
+    os.umask(0o022)  # what every file and folder the installer makes starts from, whatever the caller's umask
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("action", choices=["install", "undo", "status"])
     p.add_argument("--agent-user", default="dev")

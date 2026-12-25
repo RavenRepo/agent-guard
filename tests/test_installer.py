@@ -1,6 +1,8 @@
 """The installer as a transaction, under a test prefix: clean install, reinstall, undo and a failure part-way; and its
 one question, about the usage report (test 22)."""
+import compileall
 import contextlib
+import fnmatch
 import getpass
 import importlib.machinery
 import importlib.util
@@ -11,6 +13,7 @@ from pathlib import Path
 import py_compile
 import select
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -110,7 +113,6 @@ class Installer(unittest.TestCase):
         for path in extra:
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(b"x\n")
-        (checkout / "agentguard" / "link.py").symlink_to(checkout / "agentguard" / "hook.py")
         p = self.run_installer("install", installer_file=checkout / "install" / "installer.py")
         self.assertEqual(p.returncode, 0, p.stderr)
         lib = Path(os.path.realpath(self.root)) / "usr/local/lib/agent-guard"
@@ -118,8 +120,8 @@ class Installer(unittest.TestCase):
         shipped = {f.relative_to(ROOT) for f in (*(ROOT / "agentguard").glob("*.py"), *(ROOT / "agentguard" / "rulepacks").glob("*.json"),
                                                   ROOT / "bin" / "agent-guard")}
         self.assertEqual(installed, shipped)
-        # Each entry left behind counts once: the extra folder, not the file in it, and the link.
-        self.assertIn(f"; {len(extra) + 1} other entries in the checkout's package folders not copied)", p.stdout)
+        # Each entry left behind counts once: the extra folder, not the file in it.
+        self.assertIn(f"; {len(extra)} other entries in the checkout's package folders not copied)", p.stdout)
         code, trace = self.hook_runner(lib)()
         self.assertEqual(code, 2, trace[-2000:])
 
@@ -130,7 +132,98 @@ class Installer(unittest.TestCase):
             for path in sorted((ROOT / part).rglob("*")):
                 if path.is_file() and "__pycache__" not in path.parts:
                     with self.subTest(path=str(path.relative_to(ROOT))):
-                        self.assertTrue(installer.ships(path))
+                        self.assertEqual(installer.shipped_kind(path.relative_to(ROOT).as_posix()), "file")
+
+    def install_in_process(self, checkout: Path) -> int:
+        """cmd_install from checkout, in this process, under the umask the installer's main() sets."""
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        paths = installer.Paths(str(self.root))
+        args = types.SimpleNamespace(agent_user=USER, enforce_paths="", mode=None, skip_prove=True)
+        with mock.patch.object(installer, "SOURCE", checkout), contextlib.redirect_stdout(io.StringIO()):
+            return installer.cmd_install(args, paths, installer.Log(paths.logs), installer.prepare_install(args, paths))
+
+    def test_the_copy_takes_no_modes_or_attributes_from_the_checkout(self):
+        # Content only: whatever the checkout's folders and files allow, root's staged and new trees hold folders 0755 and
+        # files 0644 from the moment they exist, nothing setuid, and none of the checkout's extended attributes.
+        checkout = self.checkout()
+        os.chmod(checkout / "agentguard", 0o777)
+        os.chmod(checkout / "agentguard" / "rulepacks", 0o2777)
+        os.chmod(checkout / "agentguard" / "hook.py", 0o666)
+        os.chmod(checkout / "bin" / "agent-guard", 0o4775)
+        for path in (checkout / "agentguard", checkout / "agentguard" / "rules.py"):
+            os.setxattr(path, "user.origin", b"checkout")
+        paths = installer.Paths(str(self.root))
+        seen = {}
+        real = compileall.compile_dir
+
+        def compile_dir(folder, **kwargs):  # both copies are made, and the final modes not yet set
+            for top in (paths.state, paths.lib.with_name("agent-guard.new")):
+                for path in (top, *top.rglob("*")):
+                    seen[path] = (stat.S_IMODE(path.lstat().st_mode), os.listxattr(path, follow_symlinks=False))
+            return real(folder, **kwargs)
+
+        with mock.patch.object(installer.compileall, "compile_dir", compile_dir):
+            self.assertEqual(self.install_in_process(checkout), 0)
+        self.assertTrue(any("staging-" in str(p) for p in seen) and any("agent-guard.new" in str(p) for p in seen))
+        wrong = {str(p.relative_to(self.root)): (oct(mode), attrs) for p, (mode, attrs) in seen.items()
+                 if mode not in (0o755, 0o644, 0o600) or any(a.startswith("user.") for a in attrs)}
+        self.assertEqual(wrong, {})
+        lib = self.root / "usr/local/lib/agent-guard"
+        self.assertEqual([p for p in (lib, *lib.rglob("*")) if any(a.startswith("user.") for a in os.listxattr(p))], [])
+
+    def test_a_link_where_the_package_has_a_file_is_never_followed(self):
+        # A link in the checkout, or a file that becomes one between the check of its name and its copy: the install stops,
+        # the live install stays as it was, and nothing the link points to is copied.
+        self.assertEqual(self.run_installer("install").returncode, 0)
+        lib = self.root / "usr/local/lib/agent-guard"
+        live = installer.manifest(lib)
+        outside = Path(tempfile.mkdtemp(dir=self.root)) / "outside.json"
+        outside.write_bytes(b'{"note": "not from the checkout"}\n')
+        real = fnmatch.fnmatchcase
+        for case in ("link", "becomes a link"):
+            with self.subTest(case=case):
+                checkout = self.checkout()
+                target = checkout / "agentguard" / "rulepacks" / "core.json"
+
+                def match(name, pattern, target=target):
+                    if name == "core.json" and not target.is_symlink():
+                        target.unlink()
+                        target.symlink_to(outside)
+                    return real(name, pattern)
+
+                if case == "link":
+                    target.unlink()
+                    target.symlink_to(outside)
+                with mock.patch.object(installer.fnmatch, "fnmatchcase", match if case == "becomes a link" else real), \
+                        self.assertRaises(RuntimeError):
+                    self.install_in_process(checkout)
+                self.assertEqual(installer.manifest(lib), live)
+                copied = [p for p in self.root.rglob("*") if p.is_file() and not p.is_symlink() and p != outside
+                          and b"not from the checkout" in p.read_bytes()]
+                self.assertEqual(copied, [])
+
+    def test_every_folder_ends_with_its_mode_whatever_the_umask(self):
+        modes = {"usr/local/lib/agent-guard": 0o755, "etc/agent-guard": 0o755, "etc/agent-guard/rules.d": 0o755, "etc/claude-code": 0o755,
+                 "etc/codex": 0o755, "var/lib/agent-guard": 0o755, "var/log/agent-guard": 0o750, "etc/agent-guard/config.json": 0o644,
+                 "etc/claude-code/managed-settings.json": 0o644, "etc/codex/hooks.json": 0o644, "var/lib/agent-guard/state.json": 0o600}
+        for umask, earlier in ((0o000, False), (0o077, False), (0o022, True)):
+            with self.subTest(umask=oct(umask), earlier=earlier):
+                empty(self.root)
+                if earlier:  # folders an earlier install, under another umask, left open
+                    for name in ("usr/local/lib/agent-guard", "etc/agent-guard/rules.d", "etc/claude-code", "etc/codex",
+                                 "var/lib/agent-guard", "var/log/agent-guard"):
+                        (self.root / name).mkdir(parents=True)
+                        os.chmod(self.root / name, 0o777)
+                    os.chmod(self.root / "etc/agent-guard", 0o777)
+                p = self.run_installer("install", umask=umask)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual({name: oct(stat.S_IMODE((self.root / name).stat().st_mode)) for name in modes},
+                                 {name: oct(mode) for name, mode in modes.items()})
+                lib = self.root / "usr/local/lib/agent-guard"
+                odd = [str(p.relative_to(lib)) for p in lib.rglob("*")
+                       if stat.S_IMODE(p.stat().st_mode) != (0o755 if p.is_dir() or p.name == "agent-guard" else 0o644)]
+                self.assertEqual(odd, [])
 
     def test_install_compiles_the_package_in_the_root_owned_tree_only(self):
         # From a checkout that holds unchecked bytecode of other source, under a umask that lets anyone write.
