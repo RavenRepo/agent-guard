@@ -9,7 +9,8 @@ Install first asks, once and on a terminal only, whether to send the usage repor
 it changes anything, its log included, and stores the answer in the policy at once.
 
 Install is a transaction:
-- it stages the package in a root-owned directory and installs from there;
+- it stages the package in a root-owned directory and installs from there, compiled to checked-hash bytecode as root
+  (the hooks run with -B, so they never write any);
 - it records each registration file's original content, or its absence, the first time it touches it (a reinstall
   never overwrites that record);
 - it writes every file atomically;
@@ -26,6 +27,7 @@ import argparse
 import compileall
 import datetime as _dt
 import hashlib
+import importlib.util
 import json
 import os
 import pwd
@@ -198,6 +200,35 @@ def install_package(paths: Paths, stamp: str, log: Log) -> dict[str, str]:
     return staged
 
 
+def bytecode(lib: Path) -> list[str]:
+    """What this interpreter (the hooks', /usr/bin/python3, when run by install.sh) does with the installed bytecode, read
+    from the disk: the modules it loads from a .pyc that matches their source, the ones it compiles from source instead,
+    and bytecode it would run without checking it against its source, or that someone other than root could change."""
+    sources = sorted((lib / "agentguard").rglob("*.py"))
+    current, ignored, unchecked = 0, [], []
+    for source in sources:
+        pyc = Path(importlib.util.cache_from_source(source))
+        if not pyc.is_file():
+            continue
+        head = pyc.read_bytes()[:16]
+        if head == importlib.util.MAGIC_NUMBER + b"\3\0\0\0" + importlib.util.source_hash(source.read_bytes()):
+            current += 1
+        elif head[:8] in (importlib.util.MAGIC_NUMBER + b"\0\0\0\0", importlib.util.MAGIC_NUMBER + b"\1\0\0\0"):
+            unchecked.append(str(pyc.relative_to(lib)))  # timestamp or unchecked-hash: Python doesn't hash the source
+        else:
+            ignored.append(str(source.relative_to(lib)))
+    loose = [str(p.relative_to(lib)) for p in sorted(lib.rglob("*")) if "__pycache__" in p.parts
+             and (p.lstat().st_uid != os.geteuid() or p.lstat().st_mode & 0o022)]  # root's, except under a test --root
+    lines = [f"bytecode: {current} of {len(sources)} modules current for {sys.implementation.cache_tag}, checked against their "
+             "source on every import" + (f"; compiled from source on every call, as their bytecode doesn't match: {', '.join(ignored)}"
+                                         if ignored else "")]
+    if unchecked:
+        lines.append(f"bytecode WARNING: Python runs these without checking them against their source: {', '.join(unchecked)}")
+    if loose:
+        lines.append(f"bytecode WARNING: not owned by root, or writable by group or others: {', '.join(loose)}")
+    return lines
+
+
 def new_policy(paths: Paths, agent_home: str, enforce_paths: list[str], mode: str | None) -> dict:
     return {"mode": mode or "warn", "enforce_paths": enforce_paths or [agent_home], "exclude_paths": [], "roles": [],
             "disabled_rules": [], "allow": [], "rule_packs": [paths.system(paths.rules_d)],
@@ -325,6 +356,8 @@ def cmd_install(args, paths: Paths, log: Log, prep) -> int:
     except Exception as exc:  # a proof that times out or can't start proves nothing either
         log(f"activation proof raised {type(exc).__name__}: {exc}")
         proved = False
+    for line in bytecode(paths.lib):  # as the proof's hook calls left it
+        log(line)
     if not proved:
         log("activation proof FAILED: rolling back the registrations")
         restore(paths, before, log)
@@ -373,6 +406,8 @@ def cmd_status(args, paths: Paths, log: Log) -> int:
     log(f"mode: {cfg.get('mode', 'not configured')}; enforce paths: {cfg.get('enforce_paths')}")
     setting = json.dumps(cfg["telemetry"]) if "telemetry" in cfg else "not asked"
     log(f"telemetry: {'on' if cfg.get('telemetry') is True else 'off'} (policy: {setting})")
+    for line in bytecode(paths.lib):
+        log(line)
     return 0
 
 

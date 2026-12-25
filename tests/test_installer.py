@@ -175,6 +175,32 @@ class Installer(unittest.TestCase):
         self.assertFalse(self.claude.exists())
         self.assertFalse(self.codex.exists())
 
+    def test_status_and_the_install_log_report_the_bytecode(self):
+        lib = self.root / "usr/local/lib/agent-guard"
+        tag = sys.implementation.cache_tag
+        p = self.run_installer("install")
+        n = len(list((lib / "agentguard").rglob("*.py")))
+        current = f"bytecode: {{}} of {n} modules current for {tag}, checked against their source on every import"
+        self.assertIn(current.format(n), p.stdout.splitlines())
+        status = lambda: [line for line in self.run_installer("status").stdout.splitlines() if line.startswith("bytecode")]
+        self.assertEqual(status(), [current.format(n)])
+        # The source changed after install: the hooks compile it, and status names it.
+        with open(lib / "agentguard" / "hook.py", "a", encoding="utf-8") as fh:
+            fh.write("\n")
+        self.assertEqual(status(), [current.format(n - 1) + "; compiled from source on every call, as their bytecode doesn't match: "
+                                    "agentguard/hook.py"])
+        # Bytecode Python would run unchecked, and bytecode a non-root user could change, are warnings.
+        rules = Path(importlib.util.cache_from_source(lib / "agentguard" / "rules.py"))
+        py_compile.compile(str(lib / "agentguard" / "rules.py"), cfile=str(rules), invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        os.chmod(rules.parent, 0o775)
+        self.assertEqual(status(), [current.format(n - 2) + "; compiled from source on every call, as their bytecode doesn't match: "
+                                    "agentguard/hook.py",
+                                    f"bytecode WARNING: Python runs these without checking them against their source: "
+                                    f"agentguard/__pycache__/rules.{tag}.pyc",
+                                    "bytecode WARNING: not owned by root, or writable by group or others: agentguard/__pycache__"])
+        self.assertEqual(self.run_installer("undo").returncode, 0)
+        self.assertEqual(status(), [current.format(0)])
+
     def test_undo_removes_the_bytecode(self):
         lib = self.root / "usr/local/lib/agent-guard"
         self.assertEqual(self.run_installer("install").returncode, 0)
