@@ -351,6 +351,10 @@ def cmd_undo(args, paths: Paths, log: Log) -> int:
         else:
             atomic_write(target, json.dumps(data, indent=2) + "\n")
             log("cleaned", target)
+    caches = sorted(paths.lib.rglob("__pycache__"))
+    for cache in caches:
+        shutil.rmtree(cache)
+    log("removed the bytecode from", paths.lib, f"({len(caches)} folders)")
     if args.purge:
         for p in (paths.lib, paths.etc, paths.state):
             shutil.rmtree(p, ignore_errors=True)

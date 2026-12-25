@@ -175,6 +175,18 @@ class Installer(unittest.TestCase):
         self.assertFalse(self.claude.exists())
         self.assertFalse(self.codex.exists())
 
+    def test_undo_removes_the_bytecode(self):
+        lib = self.root / "usr/local/lib/agent-guard"
+        self.assertEqual(self.run_installer("install").returncode, 0)
+        self.assertTrue(list(lib.rglob("*.pyc")))
+        p = self.run_installer("undo")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(list(lib.rglob("__pycache__")), [])
+        self.assertTrue((lib / "agentguard" / "hook.py").is_file(), "without --purge the package itself stays")
+        self.assertEqual(self.run_installer("install").returncode, 0)
+        self.assertEqual(self.run_installer("undo", "--purge").returncode, 0)
+        self.assertFalse(lib.exists())
+
     def test_undo_keeps_other_hooks(self):
         other = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "/usr/local/bin/notify-done"}]}]}, "theme": "dark"}
         self.claude.parent.mkdir(parents=True)
