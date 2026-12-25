@@ -23,11 +23,13 @@ registration file it created when nothing else is left in it.
 from __future__ import annotations
 
 import argparse
+import compileall
 import datetime as _dt
 import hashlib
 import json
 import os
 import pwd
+import py_compile
 import re
 import select
 import shutil
@@ -178,7 +180,12 @@ def install_package(paths: Paths, stamp: str, log: Log) -> dict[str, str]:
     shutil.copytree(staging, fresh)
     if manifest(fresh) != staged:
         raise RuntimeError("the installed copy differs from the staged copy")
-    for p in fresh.rglob("*"):
+    # Bytecode made here, as root, in the root-owned tree, is the only bytecode the hooks load: the checkout's
+    # __pycache__ is never copied, and the hooks run with -B, so they never write any. Checked-hash: Python hashes the
+    # source on every import and compiles the source itself when the .pyc doesn't match it, so a stale .pyc can't decide.
+    if not compileall.compile_dir(fresh / "agentguard", quiet=1, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH):
+        raise RuntimeError("the installed copy does not compile")
+    for p in fresh.rglob("*"):  # after the compile: this also sets the bytecode's modes, whatever root's umask
         os.chmod(p, 0o755 if p.is_dir() or p.name == "agent-guard" else 0o644)
     old = paths.lib.with_name("agent-guard.old")
     shutil.rmtree(old, ignore_errors=True)

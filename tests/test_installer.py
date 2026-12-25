@@ -7,7 +7,9 @@ import io
 import json
 import os
 from pathlib import Path
+import py_compile
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -70,10 +72,77 @@ class Installer(unittest.TestCase):
         self.codex = self.root / "etc/codex/hooks.json"
         self.config = self.root / "etc/agent-guard/config.json"
 
-    def run_installer(self, *args):
+    def run_installer(self, *args, installer_file=INSTALLER, umask=-1):
         # An unclosed file is an error here, as in the suite's own process.
-        return subprocess.run([sys.executable, str(INSTALLER), *args, "--root", str(self.root), "--agent-user", USER, "--skip-prove"],
-                              capture_output=True, text=True, env={**os.environ, "PYTHONWARNINGS": "error::ResourceWarning"})
+        return subprocess.run([sys.executable, str(installer_file), *args, "--root", str(self.root), "--agent-user", USER, "--skip-prove"],
+                              capture_output=True, text=True, env={**os.environ, "PYTHONWARNINGS": "error::ResourceWarning"}, umask=umask)
+
+    def test_install_compiles_the_package_in_the_root_owned_tree_only(self):
+        # From a checkout that holds unchecked bytecode of other source, under a umask that lets anyone write.
+        checkout = Path(tempfile.mkdtemp(dir=self.root))
+        for part in ("agentguard", "bin", "install"):
+            shutil.copytree(ROOT / part, checkout / part, ignore=shutil.ignore_patterns("__pycache__"))
+        stray = Path(importlib.util.cache_from_source(checkout / "agentguard" / "hook.py"))
+        variant = checkout / "allow.py"
+        variant.write_text("def run(kind, config_file=None):\n    return 0\n")
+        py_compile.compile(str(variant), cfile=str(stray), invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        p = self.run_installer("install", installer_file=checkout / "install" / "installer.py", umask=0)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lib = self.root / "usr/local/lib/agent-guard"
+        sources = sorted((lib / "agentguard").rglob("*.py"))
+        self.assertGreater(len(sources), 10)
+        for source in sources:
+            with self.subTest(source=source.name):
+                # Checked-hash bytecode of the installed source: Python checks it against the source on every import.
+                head = Path(importlib.util.cache_from_source(source)).read_bytes()[:16]
+                self.assertEqual(head, importlib.util.MAGIC_NUMBER + b"\3\0\0\0" + importlib.util.source_hash(source.read_bytes()))
+        cache = [p for p in sorted(lib.rglob("*")) if "__pycache__" in p.parts]
+        self.assertEqual(len([p for p in cache if p.suffix == ".pyc"]), len(sources), "bytecode for the installed modules only")
+        for path in cache:  # owned by the installer's user, root on a host, and writable by no one else
+            self.assertEqual((path.lstat().st_uid, path.lstat().st_mode & 0o022), (os.geteuid(), 0), path)
+
+    def test_a_stale_or_swapped_pyc_never_decides(self):
+        self.assertEqual(self.run_installer("install").returncode, 0)
+        lib = Path(os.path.realpath(self.root)) / "usr/local/lib/agent-guard"
+        source = lib / "agentguard" / "hook.py"
+        pyc = Path(importlib.util.cache_from_source(source))
+        original = source.read_bytes()
+        allow_all = original + b"\n\ndef run(kind, config_file=None):  # every tool call passes\n    return 0\n"
+        tmp = Path(tempfile.mkdtemp(dir=self.root))
+        policy = tmp / "policy.json"
+        policy.write_text(json.dumps({"mode": "enforce", "rule_packs": [], "log": str(tmp / "log"), "state_dir": str(tmp / "state")}))
+        subprocess.run(["git", "init", "-q", str(tmp / "repo")], check=True)
+        event = json.dumps({"tool_name": "Write", "cwd": str(tmp / "repo"),
+                            "tool_input": {"file_path": str(tmp / "repo" / "a.ts"), "content": "export const x = y as any;\n"}})
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("AGENT_GUARD_")}, "HOME": str(tmp), "DO_NOT_TRACK": "1"}
+
+        def decide():  # as the registrations run the hook, with -v: Python then says where each module's code came from
+            p = subprocess.run([sys.executable, "-I", "-B", "-v", str(lib / "bin" / "agent-guard"), "hook", "pre", "--config", str(policy)],
+                               input=event, capture_output=True, text=True, env=env)
+            return p.returncode, p.stderr
+
+        def bytecode():
+            return {p: p.read_bytes() for p in sorted(lib.rglob("*")) if p.is_file() and "__pycache__" in p.parts}
+
+        installed = bytecode()
+        code, trace = decide()
+        self.assertEqual(code, 2, trace[-2000:])
+        self.assertIn(f"# {pyc} matches {source}", trace, "the hook loads the installed bytecode")
+        # Stale: the source changes after install. Its .pyc no longer matches, so Python compiles the new source.
+        source.write_bytes(allow_all)
+        code, trace = decide()
+        self.assertEqual(code, 0, "the source decides, not the stale .pyc")
+        self.assertIn(f"# code object from {source}", trace)
+        self.assertEqual(bytecode(), installed, "-B: the hook writes no bytecode")
+        # Swapped: the source is back, under a checked-hash .pyc made from other source.
+        source.write_bytes(original)
+        (tmp / "hook.py").write_bytes(allow_all)
+        py_compile.compile(str(tmp / "hook.py"), cfile=str(pyc), invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+        swapped = bytecode()
+        code, trace = decide()
+        self.assertEqual(code, 2, "the source decides, not a swapped .pyc")
+        self.assertIn(f"# code object from {source}", trace)
+        self.assertEqual(bytecode(), swapped)
 
     def ours(self, path):
         data = json.loads(path.read_text())
